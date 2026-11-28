@@ -261,7 +261,7 @@ internal fun SettingsTab(
                     )
                 }
                 Text(
-                    text = "Base APK stays lightweight using Media3. Add the optional Zardit FFmpeg companion plugin APK (SHA-256 verified) for 128–320 kbps MP3, embedded cover art, and fallback muxing — uninstall cleanly anytime.",
+                    text = "Base APK stays lightweight using Media3. Add our custom stripped FFmpeg plugin APK (SHA-256 verified) for 128–320 kbps MP3, embedded cover art, and fallback muxing — uninstall cleanly anytime.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

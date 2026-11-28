@@ -128,6 +128,19 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache custom slim FFmpeg binary
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: android/ffmpeg-addon/src/main/jniLibs/arm64-v8a/libffmpeg.so
+          key: custom-ffmpeg-arm64-${{ hashFiles('packaging/android/build_custom_ffmpeg.sh') }}
+
+      - name: Build custom slim arm64 FFmpeg binary
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          chmod +x packaging/android/build_custom_ffmpeg.sh
+          ./packaging/android/build_custom_ffmpeg.sh
+
       - name: Run unit tests and build Android APK
         working-directory: android
         env:

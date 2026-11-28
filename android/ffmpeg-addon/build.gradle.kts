@@ -78,5 +78,5 @@ android {
 }
 
 dependencies {
-  implementation(libs.youtubedl.ffmpeg)
+  // Zero external deps: bundles only our stripped custom arm64-v8a libffmpeg.so
 }

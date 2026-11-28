@@ -7,16 +7,15 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import com.yausername.ffmpeg.FFmpeg
 import java.io.File
 import java.util.UUID
 
 /**
  * Companion ContentProvider exposing safe, structured FFmpeg operations to Zardit.
  *
- * Keeping FFmpeg in a separate companion APK allows libffmpeg.so to reside in a
- * read-only nativeLibraryDir (W^X / SELinux compliant on Android 10–17) without
- * bloating the base Zardit APK.
+ * Uses a minimal custom arm64-v8a FFmpeg binary (`libffmpeg.so`) placed directly in
+ * nativeLibraryDir (W^X / SELinux compliant on Android 7–17 without runtime extraction
+ * or extra libraries).
  */
 class FfmpegAddonProvider : ContentProvider() {
 
@@ -29,24 +28,23 @@ class FfmpegAddonProvider : ContentProvider() {
             return failure("Unauthorized caller: ${caller ?: "unknown"}")
         }
 
+        val bin = ffmpegBinary(ctx)
+        if (!bin.isFile || !bin.canExecute()) {
+            return failure("FFmpeg binary is missing or not executable")
+        }
+
         return when (method) {
-            METHOD_PING -> handlePing(ctx)
-            METHOD_CONVERT_MP3 -> handleConvertMp3(ctx, extras)
-            METHOD_MUX_MP4 -> handleMuxMp4(ctx, extras)
+            METHOD_PING -> Bundle().apply {
+                putBoolean(KEY_OK, true)
+                putString(KEY_VERSION, BuildConfig.VERSION_NAME)
+            }
+            METHOD_CONVERT_MP3 -> handleConvertMp3(ctx, bin, extras)
+            METHOD_MUX_MP4 -> handleMuxMp4(ctx, bin, extras)
             else -> failure("Unsupported method: $method")
         }
     }
 
-    private fun handlePing(ctx: Context): Bundle {
-        ensureInitialized(ctx)
-        val bin = File(ctx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-        return Bundle().apply {
-            putBoolean(KEY_OK, bin.isFile && bin.canExecute())
-            putString(KEY_VERSION, BuildConfig.VERSION_NAME)
-        }
-    }
-
-    private fun handleConvertMp3(ctx: Context, extras: Bundle?): Bundle {
+    private fun handleConvertMp3(ctx: Context, bin: File, extras: Bundle?): Bundle {
         if (extras == null) return failure("Missing conversion arguments")
         val inputUri = readUri(extras, KEY_INPUT_URI) ?: return failure("Missing input_uri")
         val outputUri = readUri(extras, KEY_OUTPUT_URI) ?: return failure("Missing output_uri")
@@ -56,7 +54,6 @@ class FfmpegAddonProvider : ContentProvider() {
         val title = sanitizeMetadata(extras.getString(KEY_TITLE))
         val artist = sanitizeMetadata(extras.getString(KEY_ARTIST))
 
-        ensureInitialized(ctx)
         val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
         return try {
             val inputFile = File(workDir, "input.media")
@@ -74,7 +71,7 @@ class FfmpegAddonProvider : ContentProvider() {
             var lastLog = ""
             if (coverFile != null) {
                 val cmdWithCover = buildList {
-                    add(ffmpegBinary(ctx).absolutePath)
+                    add(bin.absolutePath)
                     addAll(listOf("-y", "-i", inputFile.absolutePath, "-i", coverFile.absolutePath))
                     addAll(listOf("-map", "0:a:0", "-map", "1:v:0"))
                     addAll(listOf("-c:a", "libmp3lame", "-b:a", "${bitrate}k"))
@@ -84,7 +81,7 @@ class FfmpegAddonProvider : ContentProvider() {
                     if (!artist.isNullOrBlank()) addAll(listOf("-metadata", "artist=$artist"))
                     add(outputFile.absolutePath)
                 }
-                val (exit, log) = execFfmpeg(ctx, cmdWithCover)
+                val (exit, log) = execFfmpeg(cmdWithCover)
                 lastLog = log
                 ok = exit == 0 && outputFile.isFile && outputFile.length() >= 1024L
                 if (!ok) outputFile.delete()
@@ -92,14 +89,14 @@ class FfmpegAddonProvider : ContentProvider() {
 
             if (!ok) {
                 val cmdAudioOnly = buildList {
-                    add(ffmpegBinary(ctx).absolutePath)
+                    add(bin.absolutePath)
                     addAll(listOf("-y", "-i", inputFile.absolutePath, "-vn"))
                     addAll(listOf("-c:a", "libmp3lame", "-b:a", "${bitrate}k", "-id3v2_version", "3"))
                     if (!title.isNullOrBlank()) addAll(listOf("-metadata", "title=$title"))
                     if (!artist.isNullOrBlank()) addAll(listOf("-metadata", "artist=$artist"))
                     add(outputFile.absolutePath)
                 }
-                val (exit, log) = execFfmpeg(ctx, cmdAudioOnly)
+                val (exit, log) = execFfmpeg(cmdAudioOnly)
                 lastLog = log
                 ok = exit == 0 && outputFile.isFile && outputFile.length() >= 1024L
             }
@@ -117,13 +114,12 @@ class FfmpegAddonProvider : ContentProvider() {
         }
     }
 
-    private fun handleMuxMp4(ctx: Context, extras: Bundle?): Bundle {
+    private fun handleMuxMp4(ctx: Context, bin: File, extras: Bundle?): Bundle {
         if (extras == null) return failure("Missing mux arguments")
         val videoUri = readUri(extras, KEY_VIDEO_URI) ?: return failure("Missing video_uri")
         val audioUri = readUri(extras, KEY_AUDIO_URI)
         val outputUri = readUri(extras, KEY_OUTPUT_URI) ?: return failure("Missing output_uri")
 
-        ensureInitialized(ctx)
         val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
         return try {
             val videoFile = File(workDir, "video.media")
@@ -136,24 +132,24 @@ class FfmpegAddonProvider : ContentProvider() {
             }
 
             val copyCmd = buildList {
-                add(ffmpegBinary(ctx).absolutePath)
+                add(bin.absolutePath)
                 addAll(listOf("-y", "-i", videoFile.absolutePath))
                 if (audioFile != null) addAll(listOf("-i", audioFile.absolutePath))
                 addAll(listOf("-c", "copy", "-movflags", "+faststart", outputFile.absolutePath))
             }
-            var (exit, lastLog) = execFfmpeg(ctx, copyCmd)
+            var (exit, lastLog) = execFfmpeg(copyCmd)
             var ok = exit == 0 && outputFile.isFile && outputFile.length() >= 4096L
 
             // Fallback when container rejects Opus/Vorbis/etc. on stream copy: copy video, encode audio to AAC.
             if (!ok) {
                 outputFile.delete()
                 val compatCmd = buildList {
-                    add(ffmpegBinary(ctx).absolutePath)
+                    add(bin.absolutePath)
                     addAll(listOf("-y", "-i", videoFile.absolutePath))
                     if (audioFile != null) addAll(listOf("-i", audioFile.absolutePath))
                     addAll(listOf("-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outputFile.absolutePath))
                 }
-                val retry = execFfmpeg(ctx, compatCmd)
+                val retry = execFfmpeg(compatCmd)
                 exit = retry.first
                 lastLog = retry.second
                 ok = exit == 0 && outputFile.isFile && outputFile.length() >= 4096L
@@ -172,23 +168,11 @@ class FfmpegAddonProvider : ContentProvider() {
         }
     }
 
-    @Synchronized
-    private fun ensureInitialized(ctx: Context) {
-        FFmpeg.getInstance().init(ctx)
-    }
-
     private fun ffmpegBinary(ctx: Context): File =
         File(ctx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
 
-    private fun execFfmpeg(ctx: Context, args: List<String>): Pair<Int, String> {
-        val usrLib = File(ctx.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
-        val pb = ProcessBuilder(args).redirectErrorStream(true)
-        if (usrLib.isDirectory) {
-            val env = pb.environment()
-            val cur = env["LD_LIBRARY_PATH"].orEmpty()
-            env["LD_LIBRARY_PATH"] = if (cur.isBlank()) usrLib.absolutePath else "${usrLib.absolutePath}:$cur"
-        }
-        val proc = pb.start()
+    private fun execFfmpeg(args: List<String>): Pair<Int, String> {
+        val proc = ProcessBuilder(args).redirectErrorStream(true).start()
         val output = proc.inputStream.bufferedReader().use { it.readText() }
         val exit = proc.waitFor()
         return exit to output

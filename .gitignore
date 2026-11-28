@@ -52,4 +52,5 @@ installer_output/
 *.AppImage
 AppDir/
 packaging/cache/
+android/ffmpeg-addon/src/main/jniLibs/
 /*.spec
