@@ -424,7 +424,9 @@ fun MainScreen(
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl)))
                             }
                         },
-                        onOpenHistoryItem = { item -> openHistoryMedia(context, item) },
+                        onOpenHistoryItem = { item ->
+                            openHistoryMedia(context, item) { msg -> viewModel.showInfoBanner(msg) }
+                        },
                         onViewAllHistory = { viewModel.onTabSelected(AppTab.HISTORY) },
                         onOpenCompleted = { uriStr, fileName ->
                             openHistoryMedia(
@@ -440,7 +442,7 @@ fun MainScreen(
                                     contentUri = uriStr,
                                     timestampMs = 0L,
                                 ),
-                            )
+                            ) { msg -> viewModel.showInfoBanner(msg) }
                         },
                         onShareCompleted = { uriStr ->
                             shareHistoryMedia(
@@ -463,7 +465,9 @@ fun MainScreen(
 
                     AppTab.HISTORY -> HistoryTab(
                         items = ui.history,
-                        onOpen = { item -> openHistoryMedia(context, item) },
+                        onOpen = { item ->
+                            openHistoryMedia(context, item) { msg -> viewModel.showInfoBanner(msg) }
+                        },
                         onShare = { item -> shareHistoryMedia(context, item) },
                         onRemove = { item -> pendingDeleteItem = item },
                         onClearAll = { showClearAllConfirm = true },

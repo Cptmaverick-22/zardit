@@ -783,6 +783,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(updateBanner = "Diagnostics copied to clipboard.") }
     }
 
+    fun showInfoBanner(message: String) {
+        _uiState.update { it.copy(updateBanner = message) }
+    }
+
     fun removeHistoryItem(item: HistoryItem, deleteFile: Boolean) {
         if (deleteFile) {
             viewModelScope.launch(Dispatchers.IO) {

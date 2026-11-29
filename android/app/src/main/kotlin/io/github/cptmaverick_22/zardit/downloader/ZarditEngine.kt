@@ -102,6 +102,24 @@ object ZarditEngine {
     }
 
     private var igRateLimitedUntilMs: Long = 0L
+    private var fbRateLimitedUntilMs: Long = 0L
+    private var threadsRateLimitedUntilMs: Long = 0L
+    @Volatile
+    private var lastMetaFetchMs: Long = 0L
+
+    private fun throttleMetaFetch(minGapMs: Long = 1_100L) {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastMetaFetchMs
+        if (elapsed in 0 until minGapMs) {
+            runCatching { Thread.sleep(minGapMs - elapsed) }
+        }
+        lastMetaFetchMs = System.currentTimeMillis()
+    }
+
+    private fun parseRetryAfterMs(conn: HttpURLConnection, fallbackMs: Long = 10 * 60_000L): Long {
+        val sec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+        return if (sec != null && sec > 0L) (sec * 1000L).coerceAtMost(30 * 60_000L) else fallbackMs
+    }
 
     private fun genuineBrowserUserAgent(context: Context?): String {
         val fallback = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36"
@@ -161,6 +179,18 @@ object ZarditEngine {
         }
 
         val info = try {
+            val earlyPlatform = detectPlatformName(cleanUrl)
+            if (earlyPlatform == "Threads") {
+                val now = System.currentTimeMillis()
+                if (now < threadsRateLimitedUntilMs) {
+                    throw IllegalStateException(
+                        "Threads temporarily rate-limited requests (HTTP 429). Wait a few minutes before retrying.",
+                    )
+                }
+                throttleMetaFetch(1_000L)
+            } else if (earlyPlatform == "Instagram" || earlyPlatform == "Facebook") {
+                throttleMetaFetch(1_100L)
+            }
             YoutubeDL.getInstance().getInfo(cleanUrl)
         } catch (t: Throwable) {
             val msg = t.message.orEmpty()
@@ -169,6 +199,7 @@ object ZarditEngine {
             val isIg = platform == "Instagram"
             val isFb = platform == "Facebook"
             val isThreads = platform == "Threads"
+            val isRateLimited = isIgRateLimitMessage(msg)
             val isNoVideo = msg.contains("No video formats found", ignoreCase = true) ||
                 msg.contains("no video in this post", ignoreCase = true) ||
                 msg.contains("No video found", ignoreCase = true) ||
@@ -176,31 +207,48 @@ object ZarditEngine {
                 msg.contains("HTTP Error 400", ignoreCase = true)
 
             if (isThreads) {
+                if (isRateLimited) {
+                    threadsRateLimitedUntilMs = System.currentTimeMillis() + 10 * 60_000L
+                }
+                // Try direct web-meta fallback once cleanly (skips immediately if 429 cooldown is active).
                 fetchWebMetaFallback(cleanUrl)?.let { return it }
+                if (System.currentTimeMillis() < threadsRateLimitedUntilMs || isRateLimited) {
+                    throw IllegalStateException(
+                        "Threads temporarily rate-limited requests (HTTP 429). Wait a few minutes before trying again.",
+                    )
+                }
             }
 
             if (isFb) {
-                val hasFb = FacebookAuth.hasSession(context)
+                val now = System.currentTimeMillis()
+                if (isRateLimited) {
+                    fbRateLimitedUntilMs = now + 20 * 60_000L
+                }
+                val hasFb = FacebookAuth.hasSession(context) && now >= fbRateLimitedUntilMs
                 if (hasFb && !isNoVideo) {
                     fetchWithFacebookCookies(context, cleanUrl)?.let { return it }
                 }
-                fetchFacebookHtmlFallback(context, cleanUrl, useFbCookies = hasFb)?.let { return it }
-                if (hasFb) {
-                    fetchWithFacebookCookies(context, cleanUrl)?.let { return it }
+                if (System.currentTimeMillis() < fbRateLimitedUntilMs) {
+                    throw IllegalStateException(
+                        "Facebook temporarily limited requests to protect your session. Wait 15–20 minutes before retrying.",
+                    )
                 }
+                fetchFacebookHtmlFallback(context, cleanUrl, useFbCookies = hasFb)?.let { return it }
             }
 
             if (isIg) {
+                val now = System.currentTimeMillis()
+                if (isRateLimited) {
+                    igRateLimitedUntilMs = now + 30 * 60_000L
+                }
                 // Always try unauthenticated public embed BEFORE touching user's Instagram account
-                fetchInstagramEmbedFallback(cleanUrl, context)?.let { return it }
+                if (!isRateLimited) {
+                    fetchInstagramEmbedFallback(cleanUrl, context)?.let { return it }
+                }
 
                 val hasIg = InstagramAuth.hasSession(context)
                 if (hasIg) {
-                    val now = System.currentTimeMillis()
-                    if (isIgRateLimitMessage(msg)) {
-                        igRateLimitedUntilMs = now + 30 * 60_000L
-                    }
-                    if (now < igRateLimitedUntilMs) {
+                    if (System.currentTimeMillis() < igRateLimitedUntilMs) {
                         throw IllegalStateException(
                             "Instagram temporarily limited requests to protect your account. Wait 15–30 minutes before fetching with your IG session, or use public links.",
                         )
@@ -208,7 +256,7 @@ object ZarditEngine {
                     if (!isNoVideo) {
                         fetchWithInstagramCookies(context, cleanUrl)?.let { return it }
                     }
-                    if (now < igRateLimitedUntilMs) {
+                    if (System.currentTimeMillis() < igRateLimitedUntilMs) {
                         throw IllegalStateException(
                             "Instagram asked to slow down ('Try Again Later'). Paused IG account fetches to protect your account — wait a while before retrying.",
                         )
@@ -217,7 +265,7 @@ object ZarditEngine {
                 } else if (isNoVideo) {
                     fetchImageFallback(context, cleanUrl, useIgCookies = false)?.let { return it }
                 }
-            } else if (!isFb && isNoVideo) {
+            } else if (!isFb && !isThreads && isNoVideo) {
                 fetchImageFallback(context, cleanUrl, useIgCookies = false)?.let { return it }
             }
 
@@ -1208,10 +1256,14 @@ object ZarditEngine {
     }
 
     private fun fetchWithInstagramCookies(context: Context, url: String): MediaPreview? = runCatching {
+        throttleMetaFetch(1_100L)
+        val ua = genuineBrowserUserAgent(context)
         val jsonStr = InstagramAuth.withTempCookieFile(context) { cookieFile ->
             val req = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
+                addOption("--sleep-requests", "1")
+                addOption("--user-agent", ua)
                 addOption("--cookies", cookieFile.absolutePath)
             }
             YoutubeDL.getInstance().execute(req, null, null).out
@@ -1434,13 +1486,15 @@ object ZarditEngine {
 
     private fun fetchWebMetaFallback(url: String): MediaPreview? {
         val isThreads = detectPlatformName(url) == "Threads"
+        if (isThreads && System.currentTimeMillis() < threadsRateLimitedUntilMs) {
+            return null
+        }
         val candidateTargets = buildList {
             if (isThreads) {
-                add(url.replace("threads.net", "threads.com", ignoreCase = true) to "curl/8.5.0")
-                add(url to "curl/8.5.0")
-                add(url.replace("threads.net", "threads.com", ignoreCase = true) to "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)")
-                if ("/post/" in url) {
-                    val base = url.substringBefore("?").trimEnd('/')
+                val normalized = url.replace("threads.net", "threads.com", ignoreCase = true)
+                add(normalized to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
+                if ("/post/" in normalized) {
+                    val base = normalized.substringBefore("?").trimEnd('/')
                     add("$base/embed" to "curl/8.5.0")
                 }
             } else {
@@ -1456,7 +1510,12 @@ object ZarditEngine {
         val urlInsideJsonRegex = Regex(""""url"\s*:\s*"(https?:[^"]+)"""")
         val mp4Regex = Regex("""(https?:[^"'\s<>]+\.mp4[^"'\s<>]*)""", RegexOption.IGNORE_CASE)
 
-        for ((targetUrl, ua) in candidateTargets) {
+        for ((idx, pair) in candidateTargets.withIndex()) {
+            val (targetUrl, ua) = pair
+            if (idx > 0) {
+                runCatching { Thread.sleep(500L) }
+            }
+            var hitRateLimit = false
             val preview = runCatching {
                 val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000
@@ -1467,6 +1526,16 @@ object ZarditEngine {
                     setRequestProperty("Accept-Language", "en-US,en;q=0.9")
                 }
                 val code = conn.responseCode
+                if (code == 429) {
+                    val cooldown = parseRetryAfterMs(conn)
+                    if (isThreads) {
+                        threadsRateLimitedUntilMs = System.currentTimeMillis() + cooldown
+                    }
+                    conn.disconnect()
+                    hitRateLimit = true
+                    DiagnosticLog.log("WebMeta429", "HTTP 429 cooldown=${cooldown / 1000}s")
+                    return@runCatching null
+                }
                 val finalUrl = conn.url?.toString() ?: targetUrl
                 val html = conn.inputStream.bufferedReader().use { it.readText().take(3 * 1024 * 1024) }
                 conn.disconnect()
@@ -1598,17 +1667,22 @@ object ZarditEngine {
                 DiagnosticLog.log("WebMetaErr", err.message ?: err::class.java.simpleName)
             }.getOrNull()
 
+            if (hitRateLimit) break
             if (preview != null) return preview
         }
         return firstImageFallback
     }
 
     private fun fetchWithFacebookCookies(context: Context, url: String): MediaPreview? = runCatching {
+        throttleMetaFetch(1_100L)
+        val ua = genuineBrowserUserAgent(context)
         val jsonStr = FacebookAuth.withTempCookieFile(context) { cookieFile ->
             val req = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
                 addOption("--ignore-no-formats-error")
+                addOption("--sleep-requests", "1")
+                addOption("--user-agent", ua)
                 addOption("--cookies", cookieFile.absolutePath)
             }
             YoutubeDL.getInstance().execute(req, null, null).out
@@ -1705,7 +1779,10 @@ object ZarditEngine {
         val tempCookieManager = java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ORIGINAL_SERVER)
         try {
             java.net.CookieHandler.setDefault(tempCookieManager)
-            for ((ua, ck) in profiles) {
+            for ((idx, pair) in profiles.withIndex()) {
+                val (ua, ck) = pair
+                if (idx > 0) runCatching { Thread.sleep(450L) }
+                var hitRateLimit = false
                 val parsed = runCatching {
                     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 9000
@@ -1721,6 +1798,12 @@ object ZarditEngine {
                             setRequestProperty("Cookie", ck)
                         }
                     }
+                    if (conn.responseCode == 429) {
+                        fbRateLimitedUntilMs = System.currentTimeMillis() + parseRetryAfterMs(conn, 20 * 60_000L)
+                        conn.disconnect()
+                        hitRateLimit = true
+                        return@runCatching null
+                    }
                     val finalUrl = conn.url?.toString() ?: url
                     if (!ZarditParser.isSafePublicUrl(finalUrl)) {
                         conn.disconnect()
@@ -1732,7 +1815,9 @@ object ZarditEngine {
                     ZarditParser.parseFacebookHtml(body, finalUrl)
                 }.onFailure { err ->
                     DiagnosticLog.log("FBHtmlErr", err.message ?: err::class.java.simpleName)
-                }.getOrNull() ?: continue
+                }.getOrNull()
+                if (hitRateLimit) return null
+                if (parsed == null) continue
 
                 if (parsed.videoOptions.isNotEmpty() && parsed.directVideoUrl != null) {
                     val size = parsed.videoOptions.firstOrNull()?.approxSizeBytes ?: probeUrlSize(parsed.directVideoUrl)
@@ -2156,11 +2241,15 @@ object ZarditEngine {
                 req.addOption("-c")
                 val platform = detectPlatformName(url)
                 if (platform == "Facebook" && FacebookAuth.hasSession(context)) {
+                    req.addOption("--user-agent", genuineBrowserUserAgent(context))
+                    req.addOption("--sleep-requests", "1")
                     FacebookAuth.withTempCookieFile(context) { cookieFile ->
                         req.addOption("--cookies", cookieFile.absolutePath)
                         YoutubeDL.getInstance().execute(req, processId, progressCallback)
                     }
                 } else if (useInstagramCookies && InstagramAuth.hasSession(context)) {
+                    req.addOption("--user-agent", genuineBrowserUserAgent(context))
+                    req.addOption("--sleep-requests", "1")
                     InstagramAuth.withTempCookieFile(context) { cookieFile ->
                         req.addOption("--cookies", cookieFile.absolutePath)
                         YoutubeDL.getInstance().execute(req, processId, progressCallback)

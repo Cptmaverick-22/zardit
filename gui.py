@@ -10,17 +10,20 @@ import time
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
     QIcon,
     QKeySequence,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPalette,
+    QPen,
     QPixmap,
+    QPolygonF,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -559,35 +562,74 @@ def repolish(widget):
 
 
 def make_platform_icon(platform_name):
-    """Draw a crisp 18x18 colored badge icon for supported platforms."""
+    """Draw a crisp 20x20 vector brand emblem for supported platforms."""
 
-    colors = {
-        "YouTube": "#FF0033",
-        "Instagram": "#E1306C",
-        "Facebook": "#1877F2",
-        "X / Twitter": "#1DA1F2",
-        "Threads": "#8B5CF6",
-    }
-    short = {
-        "YouTube": "▶",
-        "Instagram": "◎",
-        "Facebook": "f",
-        "X / Twitter": "𝕏",
-        "Threads": "@",
-    }
-    pix = QPixmap(18, 18)
+    size = 20
+    pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor(colors.get(platform_name, "#E63946")))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawRoundedRect(0, 0, 18, 18, 5, 5)
-    painter.setPen(QColor("#FFFFFF"))
-    font = QFont()
-    font.setBold(True)
-    font.setPixelSize(11)
-    painter.setFont(font)
-    painter.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, short.get(platform_name, "●"))
+    white = QColor("#FFFFFF")
+
+    if platform_name == "YouTube":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FF0033"))
+        painter.drawRoundedRect(0, 2, 20, 16, 5, 5)
+        painter.setBrush(white)
+        tri = QPolygonF([QPointF(7.6, 5.8), QPointF(14.8, 10.0), QPointF(7.6, 14.2)])
+        painter.drawPolygon(tri)
+    elif platform_name == "Instagram":
+        grad = QLinearGradient(0, size, size, 0)
+        grad.setColorAt(0.0, QColor("#F58529"))
+        grad.setColorAt(0.45, QColor("#DD2A7B"))
+        grad.setColorAt(1.0, QColor("#8134AF"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawRoundedRect(0, 0, size, size, 5.5, 5.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(white, 1.6))
+        painter.drawRoundedRect(QRectF(4.0, 4.0, 12.0, 12.0), 3.3, 3.3)
+        painter.drawEllipse(QRectF(7.2, 7.2, 5.6, 5.6))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(white)
+        painter.drawEllipse(QRectF(12.9, 5.4, 1.7, 1.7))
+    elif platform_name == "Facebook":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#1877F2"))
+        painter.drawEllipse(0, 0, size, size)
+        pen = QPen(white, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        path = QPainterPath()
+        path.moveTo(10.6, 16.8)
+        path.lineTo(10.6, 7.2)
+        path.quadTo(10.6, 4.6, 13.4, 4.6)
+        painter.drawPath(path)
+        painter.drawLine(QPointF(7.8, 10.2), QPointF(13.0, 10.2))
+    elif platform_name == "X / Twitter":
+        painter.setPen(QPen(QColor("#2A2F3A"), 1.0))
+        painter.setBrush(QColor("#111317"))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), 5.0, 5.0)
+        pen = QPen(white, 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(5.5, 5.2), QPointF(14.5, 14.8))
+        painter.drawLine(QPointF(14.5, 5.2), QPointF(5.5, 14.8))
+    elif platform_name == "Threads":
+        painter.setPen(QPen(QColor("#2A2F3A"), 1.0))
+        painter.setBrush(QColor("#111317"))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), 5.0, 5.0)
+        pen = QPen(white, 1.55, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(QRectF(4.0, 3.8, 12.0, 12.4), 35 * 16, 285 * 16)
+        painter.drawEllipse(QRectF(7.5, 7.8, 4.8, 4.8))
+    else:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#E63946"))
+        painter.drawRoundedRect(0, 0, size, size, 5, 5)
+        painter.setBrush(white)
+        painter.drawEllipse(QRectF(7.0, 7.0, 6.0, 6.0))
+
     painter.end()
     return QIcon(pix)
 
@@ -716,7 +758,11 @@ class HistoryRowWidget(QWidget):
             wrap=True,
             object_name="formatTitle",
         )
-        title_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        title.setMinimumWidth(0)
+        title.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        title_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
         title_row.addWidget(title, 1)
         text_col.addLayout(title_row)
 
@@ -741,6 +787,10 @@ class HistoryRowWidget(QWidget):
             wrap=True,
             object_name="formatDetail",
         )
+        meta_label.setMinimumWidth(0)
+        meta_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         meta_row.addWidget(meta_label, 1)
 
         file_exists = Path(entry.get("file_path", "")).is_file()
@@ -753,13 +803,14 @@ class HistoryRowWidget(QWidget):
         text_col.addLayout(meta_row)
         layout.addLayout(text_col, 1)
 
-        actions = QHBoxLayout()
+        actions = QVBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(6)
+        actions.setSpacing(4)
 
         play_btn = QPushButton("Play")
         play_btn.setObjectName("accentSoftBtn" if file_exists else "compactBtn")
         play_btn.setEnabled(file_exists)
+        play_btn.setFixedWidth(74)
         play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         play_btn.setToolTip(
             "Play this media file" if file_exists else "File no longer exists on disk"
@@ -768,13 +819,14 @@ class HistoryRowWidget(QWidget):
 
         remove_btn = QPushButton("Remove")
         remove_btn.setObjectName("compactBtn")
+        remove_btn.setFixedWidth(74)
         remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         remove_btn.setToolTip("Remove from history (optionally delete file)")
         remove_btn.clicked.connect(lambda _checked=False: on_remove(self.entry))
 
         actions.addWidget(play_btn)
         actions.addWidget(remove_btn)
-        layout.addLayout(actions)
+        layout.addLayout(actions, 0)
 
 
 class MediaPreviewDialog(QDialog):
@@ -1654,7 +1706,6 @@ class MainWindow(QWidget):
         primary_controls.setSpacing(6)
         primary_controls.addWidget(nav_frame)
         primary_controls.addWidget(theme_frame)
-        primary_controls.addStretch(1)
 
         utility_controls = QHBoxLayout()
         utility_controls.setSpacing(6)
@@ -1666,10 +1717,11 @@ class MainWindow(QWidget):
             self.nav_downloader_btn,
             self.nav_history_btn,
             *self.theme_buttons.values(),
-            self.ig_button,
-            self.update_button,
-            self.about_button,
         ):
+            w.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
+        for w in (self.ig_button, self.update_button, self.about_button):
+            w.setFixedHeight(32)
             w.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         self.header_controls_container = QWidget()
@@ -1795,6 +1847,7 @@ class MainWindow(QWidget):
         hero_title = QLabel("Copy any media link and paste it in one tap")
         hero_title.setObjectName("heroTitle")
         hero_title.setWordWrap(True)
+        hero_title.setMinimumWidth(0)
 
         hero_body = QLabel(
             "Use Paste & Fetch above to grab video resolutions, audio tracks, "
@@ -1803,6 +1856,7 @@ class MainWindow(QWidget):
         )
         hero_body.setObjectName("heroBody")
         hero_body.setWordWrap(True)
+        hero_body.setMinimumWidth(0)
 
         self.platforms_grid = QGridLayout()
         self.platforms_grid.setSpacing(8)
@@ -1818,7 +1872,9 @@ class MainWindow(QWidget):
             tile = QPushButton(platform.split(" /")[0])
             tile.setObjectName("platformTile")
             tile.setIcon(make_platform_icon(platform))
-            tile.setIconSize(QSize(18, 18))
+            tile.setIconSize(QSize(20, 20))
+            tile.setMinimumWidth(0)
+            tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             tile.setCursor(Qt.CursorShape.PointingHandCursor)
             tile.setToolTip(f"Open {platform} in browser to copy a link")
             tile.clicked.connect(
@@ -2355,6 +2411,8 @@ class MainWindow(QWidget):
         while self.platforms_grid.count():
             self.platforms_grid.takeAt(0)
         cols = 2 if narrow else 5
+        for c in range(5):
+            self.platforms_grid.setColumnStretch(c, 1 if c < cols else 0)
         for idx, tile in enumerate(self.platform_tiles):
             self.platforms_grid.addWidget(tile, idx // cols, idx % cols)
 

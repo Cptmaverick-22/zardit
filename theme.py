@@ -356,7 +356,7 @@ def build_qt_stylesheet(theme_name):
         color: {c["text"]};
         border: 1px solid {c["border"]};
         border-radius: 11px;
-        padding: 9px 10px;
+        padding: 8px 8px;
         font-size: 12px;
         font-weight: 600;
     }}
@@ -666,6 +666,16 @@ def build_qt_stylesheet(theme_name):
         background-color: {c["warning_bg"]};
         color: {c["warning_text"]};
         border: 1px solid {c["warning_border"]};
+    }}
+
+    QFrame#headerBar QPushButton#secondaryBtn,
+    QFrame#headerBar QPushButton#accentSoftBtn,
+    QFrame#headerBar QPushButton#updateBtn {{
+        padding: 5px 12px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        min-height: 20px;
     }}
 
     QListWidget {{

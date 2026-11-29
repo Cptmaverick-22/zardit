@@ -3,6 +3,7 @@ package io.github.cptmaverick_22.zardit.ui.main
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -70,8 +71,29 @@ internal enum class HistoryFilter(val label: String) {
     IMAGE("Image"),
 }
 
-internal fun openHistoryMedia(context: Context, item: HistoryItem) {
-    val uriStr = item.contentUri ?: return
+internal fun isMediaUriReadable(context: Context, uriStr: String?): Boolean {
+    if (uriStr.isNullOrBlank()) return false
+    val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+    if (uri.scheme.equals("file", ignoreCase = true)) {
+        return uri.path?.let { java.io.File(it).isFile } == true
+    }
+    return runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    }.getOrDefault(false)
+}
+
+internal fun openHistoryMedia(
+    context: Context,
+    item: HistoryItem,
+    onUnavailable: ((String) -> Unit)? = null,
+) {
+    val uriStr = item.contentUri
+    if (!isMediaUriReadable(context, uriStr)) {
+        val msg = "File was deleted or moved from your device."
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        onUnavailable?.invoke(msg)
+        return
+    }
     runCatching {
         val uri = Uri.parse(uriStr)
         val mime = when {
@@ -87,6 +109,10 @@ internal fun openHistoryMedia(context: Context, item: HistoryItem) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Open with"))
+    }.onFailure {
+        val msg = "No app could open this file, or it was moved from storage."
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        onUnavailable?.invoke(msg)
     }
 }
 
