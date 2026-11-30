@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QApplication, QBoxLayout
+from PySide6.QtWidgets import QApplication, QBoxLayout, QScrollArea
 from rich.console import Console
 from rich.theme import Theme
 
@@ -140,6 +140,28 @@ class GuiInterfaceTests(unittest.TestCase):
         wide_margins = self.window.content_layout.contentsMargins()
         self.assertEqual(wide_margins.left(), 24)
         self.assertEqual(wide_margins.right(), 24)
+
+    def test_history_page_scrolls_instead_of_clipping(self):
+        # The history page used to be a bare widget: at the minimum window size
+        # the toolbar and the empty card were forced under their minimum height,
+        # which cut the search/filter row and the "No downloads yet" text in half.
+        self.window.resize(520, 460)
+        self.window.show_page("history")
+        self.window.show()
+        self.app.processEvents()
+
+        self.assertIsInstance(self.window.history_scroll, QScrollArea)
+        self.assertIs(self.window.history_scroll.widget(), self.window.history_page)
+        self.assertIs(
+            self.window.pages.currentWidget(), self.window.history_scroll
+        )
+        self.assertTrue(self.window.history_scroll.verticalScrollBar().isVisible())
+
+        toolbar = self.window.history_page_layout.itemAt(0).widget()
+        for widget in (toolbar, self.window.history_empty_card):
+            self.assertGreaterEqual(
+                widget.height(), widget.layout().minimumSize().height()
+            )
 
     def test_responsive_header_tiles_and_hints(self):
         # At narrow width (< 580), header stacks, header controls stack, url_hint hides, and tiles wrap to 2 columns.

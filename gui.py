@@ -2220,7 +2220,7 @@ class MainWindow(QWidget):
 
         # History page (stretches full window width and height)
         self._build_history_page()
-        self.pages.addWidget(self.history_page)
+        self.pages.addWidget(self.history_scroll)
 
     def _build_history_page(self):
         self.history_page = QWidget()
@@ -2316,6 +2316,9 @@ class MainWindow(QWidget):
         self.history_list.setToolTip("Click an item to play it")
         self.history_list.itemClicked.connect(self.on_history_item_activated)
         self.history_list.itemActivated.connect(self.on_history_item_activated)
+        # Keep a usable list height even when the window is short: the page
+        # scrolls instead of squeezing the cards below their minimum size.
+        self.history_list.setMinimumHeight(180)
         self.history_page_layout.addWidget(self.history_list, 1)
 
         # Empty history card
@@ -2344,6 +2347,19 @@ class MainWindow(QWidget):
         empty_layout.addWidget(go_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.history_page_layout.addWidget(self.history_empty_card)
         self.history_page_layout.addStretch(0)
+
+        # Scroll the page itself, like the Downloader page does. Without this a
+        # short window forces the toolbar and the empty-history card under their
+        # minimum height, so the search row and the "No downloads yet" text got
+        # clipped halfway through and the button was cut off.
+        self.history_scroll = QScrollArea()
+        self.history_scroll.setObjectName("mainScroll")
+        self.history_scroll.setWidgetResizable(True)
+        self.history_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.history_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.history_scroll.setWidget(self.history_page)
 
     def _layout_options_sections(self, wide):
         """Place Format and Playlist side-by-side on wide screens, stacked otherwise."""
@@ -3538,7 +3554,7 @@ class MainWindow(QWidget):
         self._active_page = page
         is_history = page == "history"
         self.pages.setCurrentWidget(
-            self.history_page if is_history else self.scroll_area
+            self.history_scroll if is_history else self.scroll_area
         )
 
         self.nav_downloader_btn.blockSignals(True)
