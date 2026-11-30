@@ -51,12 +51,13 @@ import io.github.cptmaverick_22.zardit.downloader.AppUpdateInfo
  * Rendered as an explicit [Dialog] instead of a Material [androidx.compose.material3.AlertDialog]
  * because the AlertDialog slots are meant for a short paragraph plus one action row: the body gets
  * its own text padding and the action row adds another padded, 40dp-high button underneath it. With
- * this much content (two cards, a switch and a text action) that leaves a tall empty band below the
- * content where a lone "Close" floats, and its right edge does not line up with anything above it.
+ * this much content (two cards, a switch and a footer action) that leaves a tall empty band below
+ * the content.
  *
- * Instead the layout is owned here: a header and footer that are always visible, and a body that is
- * the only scrolling region. The dialog is capped to the available height and to 560dp wide, so it
- * never overflows a short screen or stretches across a tablet.
+ * Instead the layout is owned here: a header with the close icon and a footer with the diagnostics
+ * action, both always visible, and a body that is the only scrolling region. The dialog is capped
+ * to the available height and to 560dp wide, so it never overflows a short screen or stretches
+ * across a tablet.
  */
 @Composable
 fun UpdatesDialog(
@@ -332,17 +333,14 @@ fun UpdatesDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(onClick = onCopyDiagnostics) {
-                            Text("Copy Diagnostics Report")
-                        }
-                        TextButton(
-                            onClick = onDismiss,
-                            enabled = !isDownloadingApk,
-                        ) {
-                            Text("Close")
+                            Text(
+                                text = "Copy Diagnostics Report",
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
