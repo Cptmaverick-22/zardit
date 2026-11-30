@@ -65,6 +65,29 @@ class ZarditParserTest {
     }
 
     @Test
+    fun extractInstagramCarouselImages_returnsEverySlideInOrder() {
+        fun slide(n: Int): String = """
+            {"image_versions2":{"candidates":[
+              {"width":640,"height":800,"url":"https:\/\/scontent.cdninstagram.com\/small$n.jpg"},
+              {"width":1080,"height":1350,"url":"https:\/\/scontent.cdninstagram.com\/slide$n.jpg?stp=dst-jpg_e35&amp;x=1"}
+            ]}}
+        """.trimIndent()
+
+        val html = """
+            <script>{"code":"ABC123","carousel_media":[${(1..4).joinToString(",") { slide(it) }}]}</script>
+            <script>{"code":"OTHER","carousel_media":[${slide(9)}]}</script>
+        """.trimIndent()
+
+        val urls = ZarditParser.extractInstagramCarouselImages(html, "ABC123")
+
+        assertEquals(4, urls.size)
+        assertEquals(
+            listOf(1, 2, 3, 4).map { "https://scontent.cdninstagram.com/slide$it.jpg?stp=dst-jpg_e35&x=1" },
+            urls,
+        )
+    }
+
+    @Test
     fun parseDashManifest_prefersBestCodecAndComputesTotalSize() {
         val mpd = """
             <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>

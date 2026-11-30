@@ -904,18 +904,35 @@ object ZarditEngine {
         }
 
         val images = linkedSetOf<String>()
-        Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-            .findAll(scoped)
-            .forEach { block ->
-                urlRegex.find(block.groupValues[1])?.groupValues?.getOrNull(1)
-                    ?.unescapeJsonUrl()
-                    ?.takeIf { it.startsWith("http") && !croppedUrlRegex.containsMatchIn(it) }
-                    ?.let { images.add(it) }
-            }
+        val carouselImages = ZarditParser.extractInstagramCarouselImages(html, shortcode)
+        if (carouselImages.isNotEmpty()) {
+            DiagnosticLog.log("IGCarousel", "slides=${carouselImages.size}")
+            images.addAll(carouselImages)
+        }
         if (images.isEmpty()) {
-            Regex(""""display_url"\s*:\s*"(https?:[^"]+)"""").findAll(scoped).forEach { m ->
-                val u = m.groupValues[1].unescapeJsonUrl()
-                if (u.startsWith("http") && !croppedUrlRegex.containsMatchIn(u)) images.add(u)
+            // Every window is anchored to this shortcode, so a carousel whose slides
+            // each repeat the code is fully covered here. The full-page window at the
+            // end is excluded on purpose: it also holds suggested posts.
+            val imageWindows = windows.dropLast(1).ifEmpty { listOf(scoped) }.distinct()
+            for (win in imageWindows) {
+                Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
+                    .findAll(win)
+                    .forEach { block ->
+                        val candidate = urlRegex.findAll(block.groupValues[1])
+                            .map { it.groupValues[1].unescapeJsonUrl() }
+                            .filter { it.startsWith("http") }
+                            .maxByOrNull { if (croppedUrlRegex.containsMatchIn(it)) 0 else 1 }
+                        candidate?.let { images.add(it) }
+                    }
+            }
+        }
+        if (images.isEmpty()) {
+            val imageWindows = windows.dropLast(1).ifEmpty { listOf(scoped) }.distinct()
+            for (win in imageWindows) {
+                Regex(""""display_url"\s*:\s*"(https?:[^"]+)"""").findAll(win).forEach { m ->
+                    val u = m.groupValues[1].unescapeJsonUrl()
+                    if (u.startsWith("http") && !croppedUrlRegex.containsMatchIn(u)) images.add(u)
+                }
             }
         }
         if (images.isEmpty()) {
@@ -929,6 +946,7 @@ object ZarditEngine {
         }
         if (images.isNotEmpty()) {
             val list = images.toList()
+            DiagnosticLog.log("IGImages", "final=${list.size} carousel=${carouselImages.size}")
             return MediaPreview(
                 mediaId = shortcode,
                 url = url,

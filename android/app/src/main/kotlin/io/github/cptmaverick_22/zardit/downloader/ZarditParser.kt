@@ -72,6 +72,150 @@ object ZarditParser {
         return cleaned.replace(" ", "%20")
     }
 
+    private val carouselMarkerRegex = Regex("\"carousel_media\"\\s*:\\s*\\[")
+    private val sidecarMarkerRegex = Regex(
+        "\"edge_sidecar_to_children\"\\s*:\\s*\\{\\s*\"edges\"\\s*:\\s*\\[",
+    )
+    private val carouselCandidateObjectRegex = Regex(
+        "\\{[^{}]*?\"url\"\\s*:\\s*\"(https?:[^\"]+)\"[^{}]*?\\}",
+    )
+    private val carouselDimensionRegex = Regex("\"(?:width|height)\"\\s*:\\s*(\\d+)")
+    private val croppedMediaRegex = Regex(
+        """(?:/[sp]\d+x\d+/|/c\d+\.\d+\.\d+\.\d+|dst-jpg_e\d+_[sp]|sqp=|profile_pic)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Return every slide image of an Instagram carousel in slide order.
+     *
+     * The WebView HTML can place a carousel further than 20 KB from the post
+     * code, which is why the older windowed scan only kept the first and last
+     * images. This walks the carousel's slide array itself instead, so middle
+     * slides are never skipped. Returns an empty list when the page has no
+     * recognisable carousel.
+     */
+    fun extractInstagramCarouselImages(html: String, shortcode: String): List<String> {
+        if (html.isBlank()) return emptyList()
+        val anchor = Regex("\"code\"\\s*:\\s*\"${Regex.escape(shortcode)}\"")
+            .find(html)?.range?.first ?: -1
+
+        fun bestNear(marker: Regex): List<String> {
+            var best = emptyList<String>()
+            var bestDistance = Int.MAX_VALUE
+            for (match in marker.findAll(html)) {
+                val open = html.indexOf('[', match.range.first)
+                val close = matchingBracketEnd(html, open) ?: continue
+                val slides = splitTopLevelObjects(html.substring(open + 1, close))
+                val urls = slides.mapNotNull(::bestCarouselSlideImage)
+                if (urls.isEmpty()) continue
+                val distance = if (anchor >= 0) kotlin.math.abs(match.range.first - anchor) else 0
+                if (best.isEmpty() || distance < bestDistance) {
+                    best = urls
+                    bestDistance = distance
+                }
+            }
+            return best
+        }
+
+        val carousel = bestNear(carouselMarkerRegex)
+        if (carousel.isNotEmpty()) return carousel
+        return bestNear(sidecarMarkerRegex)
+    }
+
+    private fun bestCarouselSlideImage(slide: String): String? {
+        val hasVideo = slide.contains("\"video_versions\"") ||
+            slide.contains("\"video_dash_manifest\"") ||
+            Regex(""""video_url"\s*:\s*"https?:""").containsMatchIn(slide)
+        if (hasVideo) return null
+
+        val candidates = Regex(
+            "image_versions2\"\\s*:\\s*\\{\\s*\"candidates\"\\s*:\\s*\\[(.*?)\\]",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(slide)?.groupValues?.getOrNull(1)
+        if (candidates != null) {
+            var best: String? = null
+            var bestScore = -1L
+            for (match in carouselCandidateObjectRegex.findAll(candidates)) {
+                val url = match.groupValues[1].unescapeJsonUrl()
+                if (!url.startsWith("http")) continue
+                val area = carouselDimensionRegex.findAll(match.value)
+                    .map { it.groupValues[1].toLongOrNull() ?: 0L }
+                    .fold(1L) { acc, value -> if (value > 0) acc * value else acc }
+                val uncropped = if (croppedMediaRegex.containsMatchIn(url)) 0 else 1
+                val score = uncropped * 10_000_000_000L + area
+                if (score >= bestScore) {
+                    bestScore = score
+                    best = url
+                }
+            }
+            if (best != null) return best
+        }
+
+        return Regex("\"display_url\"\\s*:\\s*\"(https?:[^\"]+)\"")
+            .find(slide)?.groupValues?.getOrNull(1)?.unescapeJsonUrl()
+    }
+
+    private fun matchingBracketEnd(text: String, openIndex: Int): Int? {
+        if (openIndex !in text.indices || text[openIndex] != '[') return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in openIndex until text.length) {
+            val char = text[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '[' -> depth++
+                ']' -> {
+                    depth--
+                    if (depth == 0) return index
+                }
+            }
+        }
+        return null
+    }
+
+    private fun splitTopLevelObjects(arrayBody: String): List<String> {
+        val objects = mutableListOf<String>()
+        var depth = 0
+        var start = -1
+        var inString = false
+        var escaped = false
+        for (index in arrayBody.indices) {
+            val char = arrayBody[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) start = index
+                    depth++
+                }
+                '}' -> {
+                    depth--
+                    if (depth == 0 && start >= 0) {
+                        objects += arrayBody.substring(start, index + 1)
+                        start = -1
+                    }
+                }
+            }
+        }
+        return objects
+    }
+
     fun isSafePublicUrl(url: String): Boolean {
         val trimmed = canonicalizeMediaUrl(url)
         if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
