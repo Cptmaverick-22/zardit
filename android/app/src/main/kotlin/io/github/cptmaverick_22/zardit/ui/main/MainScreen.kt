@@ -82,7 +82,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -110,7 +109,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
-import io.github.cptmaverick_22.zardit.BuildConfig
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.downloader.AppTab
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
@@ -791,211 +789,27 @@ fun MainScreen(
     }
 
     if (showUpdatesSheet) {
-        val appInfo = ui.appUpdateInfo
-        val shortSha = BuildConfig.GIT_COMMIT.take(7)
-        val appVerLine = if (shortSha.isNotEmpty()) {
-            "v${BuildConfig.VERSION_NAME} ($shortSha)"
-        } else {
-            "v${BuildConfig.VERSION_NAME}"
-        }
-        AlertDialog(
-            onDismissRequest = { if (!ui.isDownloadingApk) showUpdatesSheet = false },
-            title = { Text("Zardit Updates") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Zardit App",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = appVerLine,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = ui.appUpdateStatus ?: "Check GitHub Releases for app updates (SHA-256 verified).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (appInfo?.available == true && appInfo.releaseNotes.isNotEmpty()) {
-                                val noteLines = remember(appInfo.releaseNotes) {
-                                    appInfo.releaseNotes
-                                        .lineSequence()
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .toList()
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 156.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        noteLines.forEach { line ->
-                                            val isHeading = !line.startsWith("• ") &&
-                                                line.length <= 42 &&
-                                                !line.endsWith(".")
-                                            Text(
-                                                text = line,
-                                                style = if (isHeading) {
-                                                    MaterialTheme.typography.labelMedium
-                                                } else {
-                                                    MaterialTheme.typography.bodySmall
-                                                },
-                                                fontWeight = if (isHeading) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isHeading) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (ui.isDownloadingApk) {
-                                LinearProgressIndicator(
-                                    progress = { ui.apkDownloadPct / 100f },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            val canInstallNow = appInfo?.available == true && appInfo.asset != null
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.checkAppUpdateNow() },
-                                    enabled = !ui.isCheckingAppUpdate && !ui.isDownloadingApk,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        text = when {
-                                            ui.isCheckingAppUpdate -> "Checking…"
-                                            canInstallNow -> "Recheck"
-                                            else -> "Check App"
-                                        },
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                if (canInstallNow) {
-                                    Button(
-                                        onClick = { viewModel.downloadAndInstallAppUpdate() },
-                                        enabled = !ui.isDownloadingApk,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                        modifier = Modifier.weight(1.25f),
-                                    ) {
-                                        Text(
-                                            text = if (ui.isDownloadingApk) "${ui.apkDownloadPct}%" else "Install",
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "yt-dlp Extraction Engine",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Keeps platform extractors working when sites change.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    showUpdatesSheet = false
-                                    viewModel.updateYtDlp()
-                                },
-                                enabled = !ui.isUpdatingYtDlp,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (ui.isUpdatingYtDlp) "Updating Engine…" else "Update yt-dlp Engine")
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Notify daily on new app updates",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = ui.autoCheckUpdates,
-                            onCheckedChange = { viewModel.setAutoCheckUpdates(it) },
-                        )
-                    }
-
-                    TextButton(
-                        onClick = {
-                            @Suppress("DEPRECATION")
-                            clipboard.setText(AnnotatedString(viewModel.buildDiagnosticReport()))
-                            showUpdatesSheet = false
-                            viewModel.showDiagnosticsCopiedBanner()
-                        },
-                    ) {
-                        Text("Copy Diagnostics Report")
-                    }
-                }
+        UpdatesDialog(
+            appInfo = ui.appUpdateInfo,
+            appUpdateStatus = ui.appUpdateStatus,
+            isCheckingAppUpdate = ui.isCheckingAppUpdate,
+            isDownloadingApk = ui.isDownloadingApk,
+            apkDownloadPct = ui.apkDownloadPct,
+            isUpdatingYtDlp = ui.isUpdatingYtDlp,
+            autoCheckUpdates = ui.autoCheckUpdates,
+            onDismiss = { showUpdatesSheet = false },
+            onCheckApp = { viewModel.checkAppUpdateNow() },
+            onInstallApp = { viewModel.downloadAndInstallAppUpdate() },
+            onUpdateYtDlp = {
+                showUpdatesSheet = false
+                viewModel.updateYtDlp()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = { showUpdatesSheet = false },
-                    enabled = !ui.isDownloadingApk,
-                ) {
-                    Text("Close")
-                }
+            onAutoCheckUpdatesChanged = { viewModel.setAutoCheckUpdates(it) },
+            onCopyDiagnostics = {
+                @Suppress("DEPRECATION")
+                clipboard.setText(AnnotatedString(viewModel.buildDiagnosticReport()))
+                showUpdatesSheet = false
+                viewModel.showDiagnosticsCopiedBanner()
             },
         )
     }
