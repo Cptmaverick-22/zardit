@@ -324,10 +324,6 @@ fun UpdatesDialog(
                                 onCheckedChange = onAutoCheckUpdatesChanged,
                             )
                         }
-
-                        TextButton(onClick = onCopyDiagnostics) {
-                            Text("Copy Diagnostics Report")
-                        }
                     }
 
                     HorizontalDivider(color = dividerColor)
@@ -335,10 +331,13 @@ fun UpdatesDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 24.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.End,
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        TextButton(onClick = onCopyDiagnostics) {
+                            Text("Copy Diagnostics Report")
+                        }
                         TextButton(
                             onClick = onDismiss,
                             enabled = !isDownloadingApk,
