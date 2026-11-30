@@ -191,9 +191,21 @@ jobs:
           sha256sum Zardit-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Resolve release notes
+        id: release_notes
+        run: |
+          TAG="${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}"
+          if [ -f "docs/release-notes/${TAG}.md" ]; then
+            echo "path=docs/release-notes/${TAG}.md" >> "$GITHUB_OUTPUT"
+            echo "Using curated notes from docs/release-notes/${TAG}.md"
+          else
+            echo "No curated notes for ${TAG}; falling back to generated notes"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}
+          body_path: ${{ steps.release_notes.outputs.path }}
           files: release-assets/*
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.release_notes.outputs.path == '' }}
