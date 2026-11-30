@@ -352,6 +352,60 @@ class GuiInterfaceTests(unittest.TestCase):
             self.assertEqual(res.completed, 2)
             self.assertEqual(len(res.completed_items), 2)
 
+    def test_playlist_prefetches_next_item_metadata(self):
+        out_dir = Path(self.temporary.name) / "pl_prefetch"
+        entries = [
+            {"id": "v1", "title": "First"},
+            {"id": "v2", "title": "Second"},
+            {"id": "v3", "title": "Third"},
+        ]
+        fetched = {
+            f"https://www.youtube.com/watch?v={entry['id']}": {
+                "id": entry["id"],
+                "title": entry["title"],
+                "formats": [{"format_id": "18"}],
+            }
+            for entry in entries
+        }
+        seen = {}
+
+        def fake_fetch(url, use_cache=False):
+            self.assertTrue(use_cache)
+            return fetched[url]
+
+        def fake_dl(entry_url, kind, setting, folder, pre_info, is_pl, reporter, cancel, video_id=None):
+            seen[video_id] = pre_info
+            dest = folder / f"{video_id}.mp4"
+            dest.write_bytes(b"ok")
+            return downloader.DownloadResult("completed", folder, dest.name, dest)
+
+        with mock.patch.object(downloader, "get_output_directory", return_value=out_dir), \
+                mock.patch.object(downloader, "fetch_video_info", side_effect=fake_fetch) as fetch_mock, \
+                mock.patch.object(downloader, "_download", side_effect=fake_dl):
+            res = downloader.download_playlist(
+                entries, "video", 1080, "Prefetch", max_workers=1
+            )
+
+        self.assertEqual(res.completed, 3)
+        self.assertIsNone(seen["v1"])
+        self.assertEqual(seen["v2"]["id"], "v2")
+        self.assertEqual(seen["v3"]["id"], "v3")
+        self.assertEqual(fetch_mock.call_count, 2)
+
+    def test_session_info_cache_reuses_and_expires(self):
+        url = "https://www.youtube.com/watch?v=cached"
+        info = {"id": "cached", "formats": []}
+
+        with downloader._info_cache_lock:
+            downloader._info_cache.clear()
+        self.addCleanup(downloader._info_cache.clear)
+
+        downloader._remember_video_info(url, info)
+        self.assertIs(downloader._cached_video_info(url), info)
+
+        with mock.patch.object(downloader, "_INFO_CACHE_TTL", -1):
+            self.assertIsNone(downloader._cached_video_info(url))
+
     def test_status_banner_visibility_and_diagnostics(self):
         self.window.show_status("Something failed", "error")
         self.assertFalse(self.window.status_banner.isHidden())

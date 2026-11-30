@@ -20,14 +20,17 @@ import io.github.cptmaverick_22.zardit.downloader.AudioOption
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
+import io.github.cptmaverick_22.zardit.downloader.MediaPreview
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -262,9 +265,11 @@ class DownloadService : Service() {
                     var downloadedCount = 0
                     val qTag = ZarditEngine.qualityTag(mode, videoHeight, audioOption, imageFormat)
                     val ext = ZarditEngine.targetExtension(mode, audioOption, imageFormat)
+                    var pendingPreview: Deferred<MediaPreview?>? = null
 
                     batchUrls.forEachIndexed { idx, itemUrl ->
                         if (cancelled.get()) return@launch
+
                         val itemTitle = batchTitles.getOrElse(idx) { "Item ${idx + 1}" }
                         val itemId = batchIds.getOrElse(idx) { "${mediaId}_${idx + 1}" }
                         val itemThumb = batchThumbs.getOrNull(idx) ?: thumbnailUrl
@@ -281,6 +286,36 @@ class DownloadService : Service() {
                             lastLocation = existing
                             updateProgress(title, ((idx + 1) * 100f / batchUrls.size), "${prefix}Already saved, skipping…")
                             return@forEachIndexed
+                        }
+
+                        // Resolve the first item up front; later items were resolved while the
+                        // previous one transferred.
+                        if (idx == 0 && mode != DownloadMode.IMAGE) {
+                            pendingPreview = async(Dispatchers.IO) {
+                                runCatching {
+                                    ZarditEngine.fetchPreview(applicationContext, itemUrl)
+                                }.getOrNull()
+                            }
+                        }
+                        val prepared = pendingPreview?.await()
+                        pendingPreview = null
+
+                        val preparedVideo = prepared?.videoOptions
+                            ?.firstOrNull { it.height <= videoHeight }
+                            ?: prepared?.videoOptions?.firstOrNull()
+
+                        // Only overlap while this item transfers directly: the Android yt-dlp
+                        // wrapper is a shared instance, so a preview never runs beside an extraction.
+                        val canTransferDirectly =
+                            (mode == DownloadMode.VIDEO && !preparedVideo?.directUrl.isNullOrBlank()) ||
+                                (mode == DownloadMode.AUDIO && !prepared?.directAudioUrl.isNullOrBlank())
+                        if (idx + 1 < batchUrls.size && canTransferDirectly) {
+                            val nextUrl = batchUrls[idx + 1]
+                            pendingPreview = async(Dispatchers.IO) {
+                                runCatching {
+                                    ZarditEngine.fetchPreview(applicationContext, nextUrl)
+                                }.getOrNull()
+                            }
                         }
 
                         val saved = if (mode == DownloadMode.IMAGE) {
@@ -306,6 +341,10 @@ class DownloadService : Service() {
                                 treeUri = treeUri,
                                 processId = pid,
                                 customTitle = itemTitle,
+                                directVideoUrl = if (mode == DownloadMode.VIDEO) preparedVideo?.directUrl else null,
+                                directAudioUrl = prepared?.directAudioUrl,
+                                formatId = preparedVideo?.formatId,
+                                needsAudioMux = preparedVideo?.needsAudioMux ?: false,
                                 coverUrl = itemThumb?.takeIf { it.isNotBlank() } ?: thumbnailUrl,
                                 artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
                             ) { pct, status ->

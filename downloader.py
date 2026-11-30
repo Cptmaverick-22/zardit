@@ -564,8 +564,42 @@ def _try_image_fallback(url):
     return _extract_og_image(url)
 
 
-def fetch_video_info(url):
-    """Return yt-dlp's information for a single video, image, or media post."""
+_INFO_CACHE_TTL = 15 * 60
+_INFO_CACHE_LIMIT = 32
+_info_cache = {}
+_info_cache_lock = threading.Lock()
+
+
+def _cached_video_info(url):
+    """A still-valid fetched info dict for this session, or None."""
+
+    with _info_cache_lock:
+        entry = _info_cache.get(url)
+        if entry is None:
+            return None
+        stored_at, info = entry
+        if time.monotonic() - stored_at > _INFO_CACHE_TTL:
+            _info_cache.pop(url, None)
+            return None
+        return info
+
+
+def _remember_video_info(url, info):
+    """Keep the most recent fetched info dicts, dropping the oldest."""
+
+    with _info_cache_lock:
+        _info_cache[url] = (time.monotonic(), info)
+        while len(_info_cache) > _INFO_CACHE_LIMIT:
+            _info_cache.pop(next(iter(_info_cache)))
+
+
+def fetch_video_info(url, use_cache=False):
+    """Return yt-dlp's information for a single video, image, or media post.
+
+    With use_cache, an info dict fetched earlier in this session is reused so
+    repeated downloads of the same link skip the extraction step. Interfaces
+    that must always show current details leave it off.
+    """
 
     if not validate_url(url):
         raise DownloadError("Invalid media URL.")
@@ -577,6 +611,12 @@ def fetch_video_info(url):
         )
 
     url = _resolve_instagram_share_url(url)
+
+    if use_cache:
+        cached = _cached_video_info(url)
+        if cached is not None:
+            log.debug("Reusing fetched information for %s", url)
+            return cached
 
     direct = _probe_direct_image(url)
     if direct is not None:
@@ -655,6 +695,9 @@ def fetch_video_info(url):
                 if fallback.get("_type") == "playlist":
                     raise PlaylistLinkError("This post contains multiple items.")
                 return fallback
+
+    if use_cache:
+        _remember_video_info(url, info)
 
     return info
 
@@ -1880,7 +1923,7 @@ def _download(
             return found
 
         if info is None:
-            info = fetch_video_info(url)
+            info = fetch_video_info(url, use_cache=True)
             video_id = info.get("id")
             alt_ids = info.get("_alt_ids")
 
@@ -2172,6 +2215,47 @@ def download_image(
         raise DownloadError(friendly_error(error)) from error
 
 
+def _playlist_entry_url(entry):
+    """The page URL to download for one playlist entry."""
+
+    video_id = entry.get("id")
+    return (
+        entry.get("webpage_url")
+        or entry.get("url")
+        or (f"https://www.youtube.com/watch?v={video_id}" if video_id else "")
+    )
+
+
+def _prefetch_playlist_info(entry, kind, setting, folder):
+    """Fetch full metadata for an entry while the previous item transfers."""
+
+    if kind == "image" or entry.get("_zardit_media_kind") == "image":
+        return None
+    if entry.get("formats"):
+        return None
+
+    video_id = entry.get("id")
+    if video_id:
+        existing = _existing_result(
+            folder,
+            video_id,
+            _plan(kind, setting, True),
+            alt_ids=entry.get("_alt_ids"),
+        )
+        if existing is not None:
+            return None
+
+    url = _playlist_entry_url(entry)
+    if not url:
+        return None
+
+    try:
+        return fetch_video_info(url, use_cache=True)
+    except Exception:
+        log.debug("Could not prefetch playlist item %s", url, exc_info=True)
+        return None
+
+
 def download_playlist(
     entries, kind, setting, folder_name, reporter=None, cancel=None, max_workers=1,
 ):
@@ -2197,7 +2281,7 @@ def download_playlist(
     workers = max(1, min(int(max_workers or 1), 4))
     lock = threading.Lock()
 
-    def _run_entry(number, entry):
+    def _run_entry(number, entry, prefetched=None):
         if _is_cancelled(cancel):
             with lock:
                 result.cancelled = True
@@ -2215,11 +2299,7 @@ def download_playlist(
                 result.failed.append((title, "Missing video ID."))
             return
 
-        entry_url = (
-            entry.get("webpage_url")
-            or entry.get("url")
-            or f"https://www.youtube.com/watch?v={video_id}"
-        )
+        entry_url = _playlist_entry_url(entry)
 
         try:
             is_image_entry = entry.get("_zardit_media_kind") == "image"
@@ -2239,7 +2319,7 @@ def download_playlist(
                     cancel=cancel,
                 )
             else:
-                pre_info = entry if entry.get("formats") else None
+                pre_info = prefetched or (entry if entry.get("formats") else None)
                 outcome = _download(
                     entry_url,
                     kind, setting, folder, pre_info, True, reporter, cancel,
@@ -2281,11 +2361,37 @@ def download_playlist(
                 result.cancelled = True
 
     if workers == 1 or len(entries) <= 1:
-        for number, entry in enumerate(entries, start=1):
-            if _is_cancelled(cancel) or result.cancelled:
-                result.cancelled = True
-                break
-            _run_entry(number, entry)
+        prefetch_pool = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="zardit-prefetch"
+        )
+        pending = None
+
+        try:
+            for number, entry in enumerate(entries, start=1):
+                if _is_cancelled(cancel) or result.cancelled:
+                    result.cancelled = True
+                    break
+
+                # Collect the metadata resolved during the previous transfer.
+                prefetched = None
+                if pending is not None:
+                    try:
+                        prefetched = pending.result()
+                    except Exception:
+                        prefetched = None
+                    pending = None
+
+                if number < len(entries) and not _is_cancelled(cancel):
+                    pending = prefetch_pool.submit(
+                        _prefetch_playlist_info, entries[number], kind, setting, folder
+                    )
+
+                _run_entry(number, entry, prefetched)
+
+                if result.cancelled:
+                    break
+        finally:
+            prefetch_pool.shutdown(wait=False, cancel_futures=True)
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(_run_entry, number, entry) for number, entry in enumerate(entries, start=1)]
