@@ -42,6 +42,9 @@ dist/
 .DS_Store
 Thumbs.db
 
+# Local scratch folder for screenshots and bug reports
+fixes/
+
 # Private or generated files
 Diagnostics.txt
 build_info.json
