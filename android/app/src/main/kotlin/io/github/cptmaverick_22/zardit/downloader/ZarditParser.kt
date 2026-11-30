@@ -48,8 +48,32 @@ object ZarditParser {
         RegexOption.IGNORE_CASE,
     )
 
+    /**
+     * Repair a media URL that arrived JSON- or HTML-escaped.
+     *
+     * Instagram embeds image URLs inside JSON strings that can be escaped twice
+     * (``https:\\/\\/scontent...``). Browsers and Coil normalise those, but
+     * [java.net.URI] and [java.net.URL] do not, so previews rendered while the
+     * same URL was refused for download. Canonicalising once here keeps both on
+     * the same valid form.
+     */
+    fun canonicalizeMediaUrl(raw: String): String {
+        var cleaned = raw.trim()
+        if (cleaned.startsWith("//")) cleaned = "https:$cleaned"
+        cleaned = decodeBasicHtml(cleaned)
+        while ("\\/" in cleaned) {
+            cleaned = cleaned.replace("\\/", "/")
+        }
+        cleaned = cleaned
+            .replace("\\u0026", "&")
+            .replace("\\u002F", "/")
+            .replace("\\u003D", "=")
+            .replace("\\", "/")
+        return cleaned.replace(" ", "%20")
+    }
+
     fun isSafePublicUrl(url: String): Boolean {
-        val trimmed = url.trim()
+        val trimmed = canonicalizeMediaUrl(url)
         if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return false

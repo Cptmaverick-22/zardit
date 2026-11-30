@@ -26,6 +26,7 @@ import io.github.cptmaverick_22.zardit.data.HistoryStore
 import io.github.cptmaverick_22.zardit.data.InstagramAuth
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
@@ -2414,14 +2415,24 @@ object ZarditEngine {
         treeUri: Uri?,
         onProgress: (Float, String) -> Unit,
     ): SaveResult {
-        require(ZarditParser.isSafePublicUrl(imageUrl)) { "Unsafe image URL refused." }
+        val safeImageUrl = ZarditParser.canonicalizeMediaUrl(imageUrl)
+        if (!ZarditParser.isSafePublicUrl(safeImageUrl)) {
+            // Keep the reason diagnosable without logging the full signed query.
+            val parsed = runCatching { URI(safeImageUrl) }.getOrNull()
+            DiagnosticLog.log(
+                "ImgRefused",
+                "len=${safeImageUrl.length} scheme=${parsed?.scheme} host=${parsed?.host} " +
+                    "backslash=${'\\' in safeImageUrl} space=${' ' in safeImageUrl}",
+            )
+            error("Unsafe image URL refused.")
+        }
         onProgress(15f, "15% · Using Flash on the image…")
-        val rawBytes = (URL(imageUrl).openConnection() as HttpURLConnection).run {
+        val rawBytes = (URL(safeImageUrl).openConnection() as HttpURLConnection).run {
             connectTimeout = 10000
             readTimeout = 15000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
-            val lower = imageUrl.lowercase(Locale.US)
+            val lower = safeImageUrl.lowercase(Locale.US)
             if ("instagram" in lower || "cdninstagram" in lower || "fbcdn" in lower) {
                 setRequestProperty("Referer", "https://www.instagram.com/")
             }

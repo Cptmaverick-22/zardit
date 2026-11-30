@@ -50,6 +50,21 @@ class ZarditParserTest {
     }
 
     @Test
+    fun canonicalizeMediaUrl_repairsDoubleEscapedInstagramImageUrls() {
+        val escaped =
+            "https:\\\\/\\\\/scontent.cdninstagram.com\\\\/v\\\\/t51.2885-15\\\\/photo.jpg?stp=dst-jpg_e35&amp;x=1"
+        assertEquals(
+            "https://scontent.cdninstagram.com/v/t51.2885-15/photo.jpg?stp=dst-jpg_e35&x=1",
+            ZarditParser.canonicalizeMediaUrl(escaped),
+        )
+        assertTrue(ZarditParser.isSafePublicUrl(escaped))
+        assertFalse(
+            "Escaped private hosts must still be blocked",
+            ZarditParser.isSafePublicUrl("https:\\\\/\\\\/127.0.0.1\\\\/private.jpg"),
+        )
+    }
+
+    @Test
     fun parseDashManifest_prefersBestCodecAndComputesTotalSize() {
         val mpd = """
             <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>
