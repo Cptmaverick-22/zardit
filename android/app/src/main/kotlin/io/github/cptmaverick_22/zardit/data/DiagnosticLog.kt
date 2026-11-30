@@ -51,7 +51,14 @@ object DiagnosticLog {
         }
     }
 
-    private fun redact(text: String): String = text
+    internal fun redact(text: String): String = text
         .replace(Regex("""(sessionid|csrftoken|ds_user_id|c_user|xs|datr|sb)=[^;\s]+""", RegexOption.IGNORE_CASE), "$1=<redacted>")
-        .replace(Regex("""([?&](?:igsh|ig_rid|xmt|slof)=)[^&\s]+""", RegexOption.IGNORE_CASE), "$1<redacted>")
+        .replace(
+            Regex(
+                """([?&](?:si|pp|feature|igsh|ig_rid|xmt|slof|utm_[A-Za-z0-9_]+)=)[^&\s]+""",
+                RegexOption.IGNORE_CASE,
+            ),
+            "$1<redacted>",
+        )
+        .replace(Regex("""\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*""", RegexOption.IGNORE_CASE), "Bearer <redacted>")
 }

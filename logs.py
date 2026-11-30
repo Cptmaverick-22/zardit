@@ -24,11 +24,15 @@ _TRACKING = r"(?:si|pp|feature|utm_[A-Za-z0-9_]+|igsh|ig_rid|xmt|slof)"
 _FIRST_PARAM = re.compile(rf"\?{_TRACKING}=[^&\s\"'<>]*&")
 _OTHER_PARAM = re.compile(rf"[?&]{_TRACKING}=[^&\s\"'<>]*")
 _COOKIE_KV_RE = re.compile(
-    r"\b(sessionid|csrftoken|ds_user_id)=([^\s;\"'&<>]+)",
+    r"\b(sessionid|csrftoken|ds_user_id|c_user|xs|datr|sb)=([^\s;\"'&<>]+)",
     re.IGNORECASE,
 )
 _AUTH_HEADER_RE = re.compile(
     r"\b(Cookie|Set-Cookie|Authorization)\s*:\s*([^\r\n]+)",
+    re.IGNORECASE,
+)
+_BEARER_RE = re.compile(
+    r"\bBearer\s+([A-Za-z0-9\-._~+/]{20,}=*)",
     re.IGNORECASE,
 )
 
@@ -51,6 +55,7 @@ def redact_sensitive(text):
     cleaned = strip_tracking(text or "")
     cleaned = _COOKIE_KV_RE.sub(r"\1=<redacted>", cleaned)
     cleaned = _AUTH_HEADER_RE.sub(r"\1: <redacted>", cleaned)
+    cleaned = _BEARER_RE.sub("Bearer <redacted>", cleaned)
     return cleaned
 
 

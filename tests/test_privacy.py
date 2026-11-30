@@ -94,6 +94,20 @@ class FilterTests(unittest.TestCase):
         self.assertNotIn("my_secret_cookie", msg)
         self.assertNotIn("trace1", msg)
 
+    def test_redacts_facebook_cookies_and_bare_bearer_tokens(self):
+        raw = (
+            "fetch ?c_user=12345&xs=fbsecret&datr=dev1&sb=sbsecret "
+            "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123"
+        )
+        cleaned = redact_sensitive(raw)
+
+        for secret in ("12345", "fbsecret", "dev1", "sbsecret", "eyJhbGciOiJIUzI1NiJ9"):
+            self.assertNotIn(secret, cleaned)
+        self.assertIn("<redacted>", cleaned)
+
+    def test_short_prose_after_bearer_is_left_alone(self):
+        self.assertEqual(redact_sensitive("Bearer of good news"), "Bearer of good news")
+
     def test_diagnostics_text_redacts_cookies_and_home_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_log = Path(tmp) / "zardit.log"
