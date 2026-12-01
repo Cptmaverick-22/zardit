@@ -57,10 +57,7 @@ from zardit_core.formats import (
     NOTE_PATTERN,
     _image_ext_from_url,
     _make_image_info,
-    is_image_gallery_entries,
-    is_mixed_playlist_entries,
     parse_og_meta,
-    playlist_kind_counts,
     resolution_label,
 )
 from zardit_core.facebook import fetch_facebook_media
