@@ -46,6 +46,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Audiotrack
@@ -189,6 +193,7 @@ fun MainScreen(
     }
 
     var dockMinimized by remember { mutableStateOf(false) }
+    val hazeState = rememberHazeState()
     val hasActiveTransfer = downloadState is DownloadState.Running || downloadState is DownloadState.Paused
     LaunchedEffect(ui.activeTab, hasActiveTransfer) {
         dockMinimized = false
@@ -233,7 +238,8 @@ fun MainScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(top = 12.dp),
+                .padding(top = 12.dp)
+                .haze(hazeState),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Compact Header
@@ -514,6 +520,7 @@ fun MainScreen(
             activeThumbnailUrl = ui.preview?.thumbnailUrl,
             dockMinimized = dockMinimized,
             dockStyle = ui.dockStyle,
+            hazeState = hazeState,
             onTabSelected = viewModel::onTabSelected,
             onPauseDownload = viewModel::pauseDownload,
             onResumeDownload = viewModel::resumeDownload,
@@ -1844,6 +1851,7 @@ private fun dockVisuals(style: DockStyle): DockVisuals {
 private fun DockSurface(
     style: DockStyle,
     shape: Shape,
+    hazeState: HazeState,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -1853,7 +1861,7 @@ private fun DockSurface(
         color = visuals.containerColor,
         border = BorderStroke(1.dp, visuals.borderColor),
         shadowElevation = visuals.shadowElevation,
-        modifier = modifier,
+        modifier = modifier.hazeChild(hazeState),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             visuals.sheen?.let { sheen ->
@@ -1877,6 +1885,7 @@ private fun FloatingBottomDock(
     activeThumbnailUrl: String?,
     dockMinimized: Boolean,
     dockStyle: DockStyle,
+    hazeState: HazeState,
     onTabSelected: (AppTab) -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
@@ -1917,6 +1926,7 @@ private fun FloatingBottomDock(
                             contentDescription = "Home",
                             selected = activeTab == AppTab.DOWNLOADER,
                             dockStyle = dockStyle,
+                            hazeState = hazeState,
                             onClick = { onTabSelected(AppTab.DOWNLOADER) },
                         )
                         Spacer(Modifier.width(10.dp))
@@ -1928,6 +1938,7 @@ private fun FloatingBottomDock(
                     activeThumbnailUrl = activeThumbnailUrl,
                     showInlineCancel = !dockMinimized,
                     dockStyle = dockStyle,
+                    hazeState = hazeState,
                     onClick = { onTabSelected(AppTab.DOWNLOADER) },
                     onPauseDownload = onPauseDownload,
                     onResumeDownload = onResumeDownload,
@@ -1949,6 +1960,7 @@ private fun FloatingBottomDock(
                             contentDescription = "Cancel download",
                             selected = false,
                             dockStyle = dockStyle,
+                            hazeState = hazeState,
                             onClick = onCancelDownload,
                         )
                     }
@@ -1964,6 +1976,7 @@ private fun FloatingBottomDock(
         ) {
             DockSurface(
                 style = dockStyle,
+                hazeState = hazeState,
                 shape = RoundedCornerShape(32.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2055,11 +2068,13 @@ private fun DockCircleButton(
     contentDescription: String,
     selected: Boolean,
     dockStyle: DockStyle,
+    hazeState: HazeState,
     onClick: () -> Unit,
 ) {
-    DockSurface(
-        style = dockStyle,
-        shape = CircleShape,
+            DockSurface(
+            style = dockStyle,
+            hazeState = hazeState,
+            shape = CircleShape,
         modifier = Modifier
             .size(58.dp)
             .clip(CircleShape)
@@ -2099,6 +2114,7 @@ private fun ActiveTransferPill(
     activeThumbnailUrl: String?,
     showInlineCancel: Boolean,
     dockStyle: DockStyle,
+    hazeState: HazeState,
     onClick: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
@@ -2124,6 +2140,7 @@ private fun ActiveTransferPill(
 
     DockSurface(
         style = dockStyle,
+        hazeState = hazeState,
         shape = RoundedCornerShape(30.dp),
         modifier = modifier
             .height(58.dp)

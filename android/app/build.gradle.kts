@@ -104,6 +104,9 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
 
+  // True backdrop blur for the floating dock (Haze)
+  implementation("dev.chrisbanes.haze:haze:1.6.10")
+
   // Zardit core: yt-dlp + thumbnails + SAF + Media3 pure-Java MP4 muxing (no bundled FFmpeg)
   implementation(libs.youtubedl.library)
   implementation(libs.coil.compose)
