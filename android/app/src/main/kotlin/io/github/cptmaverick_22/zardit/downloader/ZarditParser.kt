@@ -48,8 +48,8 @@ object ZarditParser {
         "ig_nrcb",
     )
     private val allowedFbCookies = setOf("c_user", "xs", "datr", "sb")
-    private val croppedFbRegex = Regex(
-        """(?:/[sp]\d+x\d+/|/c\d+\.\d+\.\d+\.\d+|dst-jpg_e\d+_[sp]|sqp=|profile_pic)""",
+    private val ogTagRegex = Regex(
+        """<meta[^>]+(?:property|name)=["']([^"']+)["'][^>]+content=["']([^"']*)["']|<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']([^"']+)["']""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -221,7 +221,21 @@ object ZarditParser {
         return objects
     }
 
-    fun isSafePublicUrl(url: String): Boolean {
+    fun isCroppedMediaUrl(url: String): Boolean = croppedMediaRegex.containsMatchIn(url)
+
+    fun extractOgMeta(rawHtml: String): Map<String, String> {
+        val meta = mutableMapOf<String, String>()
+        ogTagRegex.findAll(rawHtml).forEach { m ->
+            val key = (m.groupValues[1].ifEmpty { m.groupValues[4] }).lowercase(Locale.US)
+            val valText = decodeBasicHtml(m.groupValues[2].ifEmpty { m.groupValues[3] }).trim()
+            if (key.isNotEmpty() && valText.isNotEmpty() && key !in meta) {
+                meta[key] = valText
+            }
+        }
+        return meta
+    }
+
+    fun isSafePublicUrl(url: String, resolveDns: Boolean = false): Boolean {
         val trimmed = canonicalizeMediaUrl(url)
         if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
@@ -240,6 +254,10 @@ object ZarditParser {
             if (isNonPublicAddress(addr)) return false
         } else {
             if ('.' !in host || host.startsWith('.') || ".." in host) return false
+            if (resolveDns) {
+                val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+                if (addrs != null && addrs.any { isNonPublicAddress(it) }) return false
+            }
         }
         return true
     }
@@ -515,8 +533,10 @@ object ZarditParser {
             val trimmed = part.trim()
             if (trimmed.contains("-")) {
                 val bounds = trimmed.split("-", limit = 2)
-                val start = bounds[0].trim().toIntOrNull()
-                val end = bounds[1].trim().toIntOrNull()
+                val left = bounds[0].trim()
+                val right = bounds[1].trim()
+                val start = if (left.isEmpty() && right.isNotEmpty()) 1 else left.toIntOrNull()
+                val end = if (right.isEmpty() && left.isNotEmpty()) total else right.toIntOrNull()
                 if (start != null && end != null) {
                     val lo = start.coerceIn(1, total)
                     val hi = end.coerceIn(1, total)
@@ -667,7 +687,7 @@ object ZarditParser {
         ) {
             return true
         }
-        if (croppedFbRegex.containsMatchIn(url)) return true
+        if (croppedMediaRegex.containsMatchIn(url)) return true
         val immediate = preCtx.substringAfterLast('}').substringAfterLast(',').lowercase(Locale.US)
         return "blurred_image" in immediate || "profile_picture" in immediate ||
             "neutralsilhouette" in immediate || "silhouette" in immediate ||
@@ -677,15 +697,7 @@ object ZarditParser {
     fun parseFacebookHtml(rawHtml: String, sourceUrl: String): ParsedFacebookMedia? {
         if (rawHtml.isBlank()) return null
 
-        val ogMeta = mutableMapOf<String, String>()
-        Regex(
-            """<meta[^>]+(?:property|name)=["']([^"']+)["'][^>]+content=["']([^"']*)["']|<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE,
-        ).findAll(rawHtml).forEach { m ->
-            val k = (m.groupValues[1].ifEmpty { m.groupValues[4] }).lowercase(Locale.US)
-            val v = decodeBasicHtml(m.groupValues[2].ifEmpty { m.groupValues[3] }).trim()
-            if (k.isNotEmpty() && v.isNotEmpty() && k !in ogMeta) ogMeta[k] = v
-        }
+        val ogMeta = extractOgMeta(rawHtml)
 
         val mediaId = Regex("""(?:fbid=|v=|/(?:videos|reel|posts|share/[vp])/|/)([0-9A-Za-z._-]{6,})""")
             .find(ogMeta["og:url"] ?: sourceUrl)?.groupValues?.getOrNull(1)

@@ -41,6 +41,7 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    private var activeJobToken: Long = 0L
     private var activeProcessId: String? = null
     private val cancelled = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -179,11 +180,18 @@ class DownloadService : Service() {
         lastTitle = title
         if (resumeWorkDir == null) lastPct = 0f
 
+        val startPct = if (resumeWorkDir != null) lastPct else 0f
+        val startLine = if (resumeWorkDir != null && startPct > 0f) {
+            "Resuming from ${startPct.toInt()}%…"
+        } else {
+            "Awakening Charizard…"
+        }
+
         val initialNotification = buildNotification(
             title = title,
-            text = "Awakening Charizard…",
-            progress = 0,
-            indeterminate = true,
+            text = startLine,
+            progress = startPct.toInt(),
+            indeterminate = startPct <= 0f,
             ongoing = true,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -198,11 +206,12 @@ class DownloadService : Service() {
 
         _state.value = DownloadState.Running(
             title = title,
-            progressPercent = 0f,
-            statusLine = "Awakening Charizard…",
+            progressPercent = startPct,
+            statusLine = startLine,
         )
 
         activeJob?.cancel()
+        val jobToken = ++activeJobToken
         activeJob = scope.launch {
             try {
                 val prefs = ZarditPrefs(applicationContext)
@@ -213,10 +222,23 @@ class DownloadService : Service() {
                     var lastLocation = ""
                     var lastContentUri: String? = null
                     var lastFileName = ""
+                    var downloadedSlides = 0
                     imageUrls.forEachIndexed { idx, imgUrl ->
-                        if (cancelled.get()) return@launch
+                        if (cancelled.get() || paused.get()) return@launch
                         val prefix = if (imageUrls.size > 1) "[${idx + 1}/${imageUrls.size}] " else ""
                         val itemId = if (imageUrls.size > 1) "${mediaId}_${idx + 1}" else mediaId
+                        val existingSlide = ZarditEngine.findExistingDownload(
+                            context = applicationContext,
+                            mediaId = itemId,
+                            qualityTag = imageFormat.id,
+                            extension = imageFormat.ext,
+                            treeUri = treeUri,
+                        )
+                        if (existingSlide != null) {
+                            lastLocation = existingSlide
+                            updateProgress(title, ((idx + 1) * 100f / imageUrls.size), "${prefix}Already saved, skipping…")
+                            return@forEachIndexed
+                        }
                         val historyId = "${itemId}_${imageFormat.id}_${imageFormat.ext}"
                         val saved = ZarditEngine.downloadImage(
                             context = applicationContext,
@@ -228,6 +250,7 @@ class DownloadService : Service() {
                         ) { pct, status ->
                             updateProgress(title, pct, "$prefix$status")
                         }
+                        downloadedSlides++
                         val thumbPath = ZarditEngine.cacheHistoryThumbnail(applicationContext, historyId, imgUrl)
                         lastLocation = saved.savedLocation
                         lastContentUri = saved.contentUri
@@ -248,11 +271,11 @@ class DownloadService : Service() {
                             ),
                         )
                     }
-                    if (!cancelled.get()) {
+                    if (!cancelled.get() && !paused.get()) {
                         finishCompleted(
                             title = title,
                             savedLocation = lastLocation,
-                            alreadyExisted = false,
+                            alreadyExisted = downloadedSlides == 0,
                             contentUri = if (imageUrls.size == 1) lastContentUri else null,
                             fileName = if (imageUrls.size == 1) lastFileName else "",
                         )
@@ -268,7 +291,7 @@ class DownloadService : Service() {
                     var pendingPreview: Deferred<MediaPreview?>? = null
 
                     batchUrls.forEachIndexed { idx, itemUrl ->
-                        if (cancelled.get()) return@launch
+                        if (cancelled.get() || paused.get()) return@launch
 
                         val itemTitle = batchTitles.getOrElse(idx) { "Item ${idx + 1}" }
                         val itemId = batchIds.getOrElse(idx) { "${mediaId}_${idx + 1}" }
@@ -309,7 +332,7 @@ class DownloadService : Service() {
                         val canTransferDirectly =
                             (mode == DownloadMode.VIDEO && !preparedVideo?.directUrl.isNullOrBlank()) ||
                                 (mode == DownloadMode.AUDIO && !prepared?.directAudioUrl.isNullOrBlank())
-                        if (idx + 1 < batchUrls.size && canTransferDirectly) {
+                        if (idx + 1 < batchUrls.size && canTransferDirectly && !cancelled.get() && !paused.get()) {
                             val nextUrl = batchUrls[idx + 1]
                             pendingPreview = async(Dispatchers.IO) {
                                 runCatching {
@@ -345,12 +368,15 @@ class DownloadService : Service() {
                                 directAudioUrl = prepared?.directAudioUrl,
                                 formatId = preparedVideo?.formatId,
                                 needsAudioMux = preparedVideo?.needsAudioMux ?: false,
+                                resumeDir = resumeWorkDir,
+                                shouldKeepWorkDirOnExit = { paused.get() },
                                 coverUrl = itemThumb?.takeIf { it.isNotBlank() } ?: thumbnailUrl,
                                 artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
                             ) { pct, status ->
                                 updateProgress(title, pct, "$prefix$status")
                             }
                         }
+                        if (cancelled.get() || paused.get()) return@launch
                         downloadedCount++
                         lastLocation = saved.savedLocation
                         val historyId = "${itemId}_${qTag}_$ext"
@@ -376,7 +402,10 @@ class DownloadService : Service() {
                         )
                     }
 
-                    if (!cancelled.get()) {
+                    if (!cancelled.get() && !paused.get()) {
+                        pausedWorkDir?.deleteRecursively()
+                        pausedWorkDir = null
+                        lastStartIntent = null
                         val summary = if (downloadedCount > 0) {
                             "$downloadedCount item${if (downloadedCount == 1) "" else "s"} saved (latest: $lastLocation)"
                         } else {
@@ -398,10 +427,11 @@ class DownloadService : Service() {
                     treeUri = treeUri,
                 )
                 if (existing != null) {
-                    _state.value = DownloadState.Completed(
+                    finishCompleted(
                         title = title,
                         savedLocation = existing,
                         alreadyExisted = true,
+                        fileName = existing.substringAfterLast('/'),
                     )
                     return@launch
                 }
@@ -480,8 +510,10 @@ class DownloadService : Service() {
                     )
                 }
             } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (jobToken == activeJobToken) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
     }
@@ -689,10 +721,11 @@ class DownloadService : Service() {
         }
 
         fun pause(context: Context) {
+            if (_state.value !is DownloadState.Running) return
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_PAUSE
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun resume(context: Context) {
@@ -707,10 +740,17 @@ class DownloadService : Service() {
         }
 
         fun cancel(context: Context) {
+            if (_state.value is DownloadState.Paused) {
+                pausedWorkDir?.deleteRecursively()
+                pausedWorkDir = null
+                lastStartIntent = null
+                _state.value = DownloadState.Cancelled
+                return
+            }
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_CANCEL
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

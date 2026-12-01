@@ -194,6 +194,9 @@ private fun formatDateSectionLabel(timestampMs: Long): String {
     val cal = Calendar.getInstance()
     val todayYear = cal.get(Calendar.YEAR)
     val todayDay = cal.get(Calendar.DAY_OF_YEAR)
+    val yesterdayCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val yesterdayYear = yesterdayCal.get(Calendar.YEAR)
+    val yesterdayDay = yesterdayCal.get(Calendar.DAY_OF_YEAR)
 
     val itemCal = Calendar.getInstance().apply { timeInMillis = timestampMs }
     val itemYear = itemCal.get(Calendar.YEAR)
@@ -201,7 +204,7 @@ private fun formatDateSectionLabel(timestampMs: Long): String {
 
     return when {
         itemYear == todayYear && itemDay == todayDay -> "Today"
-        itemYear == todayYear && itemDay == todayDay - 1 -> "Yesterday"
+        itemYear == yesterdayYear && itemDay == yesterdayDay -> "Yesterday"
         else -> SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(timestampMs))
     }
 }
@@ -299,85 +302,81 @@ internal fun HistoryTab(
                     )
                 }
             }
-            return
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "${filtered.size} of ${items.size} saved",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onClearAll) {
-                Text("Clear all")
-            }
-        }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search downloads…") },
-            leadingIcon = {
-                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            HistoryFilter.entries.forEach { candidate ->
-                FilterChip(
-                    selected = filter == candidate,
-                    onClick = { filter = candidate },
-                    label = { Text(candidate.label) },
-                )
-            }
-        }
-
-        if (filtered.isEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = RoundedCornerShape(14.dp),
+        } else {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "No matching items. Try another filter or search term.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "${filtered.size} of ${items.size} saved",
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
                 )
+                TextButton(onClick = onClearAll) {
+                    Text("Clear all")
+                }
             }
-            return
-        }
 
-        grouped.forEach { (dateLabel, groupItems) ->
-            Text(
-                text = dateLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search downloads…") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-            groupItems.forEach { item ->
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HistoryFilter.entries.forEach { candidate ->
+                    FilterChip(
+                        selected = filter == candidate,
+                        onClick = { filter = candidate },
+                        label = { Text(candidate.label) },
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
                 Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "No matching items. Try another filter or search term.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            } else {
+                grouped.forEach { (dateLabel, groupItems) ->
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    groupItems.forEach { item ->
+                        Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = RoundedCornerShape(14.dp),
@@ -472,6 +471,8 @@ internal fun HistoryTab(
                         }
                     }
                 }
+            }
+        }
             }
         }
         Spacer(

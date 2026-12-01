@@ -73,9 +73,8 @@ object NativeMuxer {
             require(videoSamples > 0) { "No video samples extracted." }
 
             if (audioFile.isFile && audioFile.length() > 0L) {
-                runCatching {
-                    streamMedia3Track(audioFile, C.TRACK_TYPE_AUDIO, muxer)
-                }
+                val audioSamples = streamMedia3Track(audioFile, C.TRACK_TYPE_AUDIO, muxer)
+                require(audioSamples > 0) { "No audio samples extracted." }
             }
 
             muxer.close()
@@ -162,15 +161,17 @@ object NativeMuxer {
                                 return total
                             }
 
+                            private var scratch = ByteArray(16 * 1024)
+
                             override fun sampleData(
                                 data: ParsableByteArray,
                                 length: Int,
                                 sampleDataPart: Int,
                             ) {
-                                val chunk = ByteArray(length)
-                                data.readBytes(chunk, 0, length)
+                                if (scratch.size < length) scratch = ByteArray(length)
+                                data.readBytes(scratch, 0, length)
                                 if (sampleDataPart == TrackOutput.SAMPLE_DATA_PART_MAIN) {
-                                    sampleBuf.write(chunk, 0, length)
+                                    sampleBuf.write(scratch, 0, length)
                                 }
                             }
 
@@ -247,13 +248,14 @@ object NativeMuxer {
             val outVideoTrack = muxer.addTrack(videoFormat)
 
             var outAudioTrack = -1
-            if (audioTrackIndex >= 0) {
+            if (audioTrackIndex >= 0 && audioFile.isFile && audioFile.length() > 0L) {
                 audioExtractor.selectTrack(audioTrackIndex)
                 val audioFormat = audioExtractor.getTrackFormat(audioTrackIndex)
                 val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (audioMime.startsWith("audio/mp4a") || audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
-                    outAudioTrack = muxer.addTrack(audioFormat)
+                require(audioMime.startsWith("audio/mp4a") || audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                    "Unsupported audio codec for platform muxing: $audioMime"
                 }
+                outAudioTrack = muxer.addTrack(audioFormat)
             }
 
             muxer.start()

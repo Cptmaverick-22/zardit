@@ -4,6 +4,12 @@
         name="app_updates"
         path="app_updates/" />
     <cache-path
+        name="ffmpeg_addon_updates"
+        path="ffmpeg_addon_updates/" />
+    <cache-path
         name="ffmpeg_ipc"
         path="ffmpeg_ipc/" />
+    <external-path
+        name="external_downloads"
+        path="Download/Zardit/" />
 </paths>

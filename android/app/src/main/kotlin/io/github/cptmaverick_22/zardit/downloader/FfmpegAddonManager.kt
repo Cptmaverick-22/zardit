@@ -10,8 +10,6 @@ import androidx.core.content.FileProvider
 import io.github.cptmaverick_22.zardit.data.DiagnosticLog
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -42,7 +40,6 @@ object FfmpegAddonManager {
     const val ADDON_PACKAGE_ID = "io.github.cptmaverick_22.zardit.ffmpeg"
     const val ADDON_AUTHORITY = "io.github.cptmaverick_22.zardit.ffmpeg.provider"
 
-    private const val METHOD_PING = "ping"
     private const val METHOD_CONVERT_MP3 = "convert_mp3"
     private const val METHOD_MUX_MP4 = "mux_mp4"
 
@@ -68,6 +65,11 @@ object FfmpegAddonManager {
         val info = runCatching { pm.getApplicationInfo(ADDON_PACKAGE_ID, 0) }.getOrNull() ?: return false
         return info.enabled
     }
+
+    private fun hasTrustedAddonSignature(context: Context): Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.checkSignatures(context.packageName, ADDON_PACKAGE_ID) == PackageManager.SIGNATURE_MATCH
+    }.getOrDefault(false)
 
     fun installedSizeBytes(context: Context): Long? {
         val pm = context.packageManager
@@ -96,7 +98,7 @@ object FfmpegAddonManager {
 
     fun checkAvailability(timeoutMs: Int = 12_000): FfmpegAddonAvailability {
         val release = JSONObject(
-            readBoundedText(RELEASES_LATEST_URL, "application/vnd.github+json", MAX_JSON_BYTES, timeoutMs),
+            AppUpdater.readBoundedText(RELEASES_LATEST_URL, "application/vnd.github+json", MAX_JSON_BYTES, timeoutMs),
         )
         val tagName = release.optString("tag_name").trim().ifBlank { "latest" }
         val assetsArr = release.optJSONArray("assets")
@@ -123,14 +125,14 @@ object FfmpegAddonManager {
             return FfmpegAddonAvailability.NotPublished("Release $tagName is missing SHA256SUMS.txt for verification.")
         }
 
-        val sumsText = readBoundedText(sumsUrl, "text/plain", MAX_SUMS_BYTES, timeoutMs)
+        val sumsText = AppUpdater.readBoundedText(sumsUrl, "text/plain", MAX_SUMS_BYTES, timeoutMs)
         val checksums = AppUpdater.parseSha256Sums(sumsText)
         val name = chosen.optString("name")
         val downloadUrl = chosen.optString("browser_download_url")
         val sha = checksums[name]
             ?: return FfmpegAddonAvailability.NotPublished("Missing SHA-256 digest for $name in SHA256SUMS.txt.")
 
-        if (!isTrustedReleaseUrl(downloadUrl)) {
+        if (!AppUpdater.isTrustedAppUrl(downloadUrl)) {
             return FfmpegAddonAvailability.NotPublished("Untrusted FFmpeg addon URL.")
         }
 
@@ -150,28 +152,15 @@ object FfmpegAddonManager {
         asset: FfmpegAddonAsset,
         onProgress: (Int) -> Unit = {},
     ): File {
-        require(isTrustedReleaseUrl(asset.downloadUrl)) { "Untrusted download URL." }
-        val dir = File(context.cacheDir, "app_updates").apply { mkdirs() }
+        require(AppUpdater.isTrustedAppUrl(asset.downloadUrl)) { "Untrusted download URL." }
+        val dir = File(context.cacheDir, "ffmpeg_addon_updates").apply { mkdirs() }
         val target = File(dir, asset.name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
         val part = File(dir, "${target.name}.part")
         part.delete()
 
         val digest = MessageDigest.getInstance("SHA-256")
-        val conn = (URL(asset.downloadUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 45_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Zardit-Android")
-        }
+        val conn = AppUpdater.openTrustedConnection(asset.downloadUrl, "*/*", 45_000)
         try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException("HTTP $code downloading FFmpeg addon APK")
-            }
-            val finalHost = conn.url?.host.orEmpty().lowercase(Locale.US)
-            if (conn.url?.protocol != "https" || !isTrustedDownloadHost(finalHost)) {
-                throw SecurityException("Refused redirect to untrusted host $finalHost")
-            }
             val total = asset.sizeBytes.takeIf { it > 0L } ?: conn.contentLengthLong
             var downloaded = 0L
             conn.inputStream.use { input ->
@@ -224,7 +213,7 @@ object FfmpegAddonManager {
         title: String? = null,
         artist: String? = null,
     ): Boolean {
-        if (!isInstalled(context) || !inputFile.isFile) return false
+        if (!isInstalled(context) || !hasTrustedAddonSignature(context) || !inputFile.isFile) return false
         val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
         val grantedUris = mutableListOf<Uri>()
         return try {
@@ -293,7 +282,7 @@ object FfmpegAddonManager {
         audioFile: File?,
         outputMp4: File,
     ): Boolean {
-        if (!isInstalled(context) || !videoFile.isFile) return false
+        if (!isInstalled(context) || !hasTrustedAddonSignature(context) || !videoFile.isFile) return false
         val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
         val grantedUris = mutableListOf<Uri>()
         return try {
@@ -370,42 +359,5 @@ object FfmpegAddonManager {
         }
         return candidates.firstOrNull { "arm64" in it.optString("name").lowercase(Locale.US) }
             ?: candidates.firstOrNull()
-    }
-
-    private fun isTrustedReleaseUrl(url: String): Boolean {
-        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
-        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
-        return isTrustedDownloadHost(parsed.host.lowercase(Locale.US))
-    }
-
-    private fun isTrustedDownloadHost(host: String): Boolean {
-        return host == "github.com" ||
-            host.endsWith(".github.com") ||
-            host == "objects.githubusercontent.com" ||
-            host == "release-assets.githubusercontent.com" ||
-            host.endsWith(".githubusercontent.com")
-    }
-
-    private fun readBoundedText(url: String, accept: String, maxBytes: Int, timeoutMs: Int): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", accept)
-            setRequestProperty("User-Agent", "Zardit-Android")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException("HTTP $code from $url")
-            }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.size > maxBytes) {
-                throw IOException("Response exceeded $maxBytes bytes")
-            }
-            return bytes.toString(Charsets.UTF_8)
-        } finally {
-            conn.disconnect()
-        }
     }
 }

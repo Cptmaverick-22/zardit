@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -153,7 +152,7 @@ object AppUpdater {
         return UpdateDecision(available = false, sameTagHotfix = false)
     }
 
-    private fun openTrustedConnection(startUrl: String, accept: String, timeoutMs: Int): HttpURLConnection {
+    internal fun openTrustedConnection(startUrl: String, accept: String, timeoutMs: Int): HttpURLConnection {
         var currentUrl = startUrl
         repeat(6) {
             if (!isTrustedAppUrl(currentUrl)) {
@@ -187,7 +186,7 @@ object AppUpdater {
         throw IllegalStateException("Too many redirects while checking for updates.")
     }
 
-    private fun readBoundedText(url: String, accept: String, maxBytes: Int, timeoutMs: Int): String {
+    internal fun readBoundedText(url: String, accept: String, maxBytes: Int, timeoutMs: Int): String {
         val conn = openTrustedConnection(url, accept, timeoutMs)
         try {
             val bytes = conn.inputStream.use { input ->
@@ -353,7 +352,9 @@ object AppUpdater {
         require(asset.sizeBytes <= MAX_APK_BYTES) { "APK exceeds safe size limit." }
 
         val dir = File(context.cacheDir, "app_updates").apply { mkdirs() }
-        dir.listFiles()?.forEach { old -> if (old.name != safeName) old.delete() }
+        dir.listFiles()?.forEach { old ->
+            if (old.name != safeName && old.name != "$safeName.sha256") old.delete()
+        }
         val partFile = File(dir, "$safeName.part")
         val targetFile = File(dir, safeName)
 
@@ -391,7 +392,7 @@ object AppUpdater {
 
             if (targetFile.exists()) targetFile.delete()
             check(partFile.renameTo(targetFile)) { "Could not prepare verified APK." }
-            ZarditPrefs(context).setInstalledApkSha256(actualHex)
+            File(dir, "$safeName.sha256").writeText(actualHex)
             return targetFile
         } catch (t: Throwable) {
             partFile.delete()
@@ -408,19 +409,14 @@ object AppUpdater {
             true
         }
 
-    fun openInstallPermissionSettings(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        }
-    }
-
     fun launchApkInstall(context: Context, apkFile: File) {
+        val shaFile = File(apkFile.parentFile, "${apkFile.name}.sha256")
+        if (shaFile.isFile) {
+            runCatching { shaFile.readText().trim() }
+                .getOrNull()
+                ?.takeIf { it.length == 64 }
+                ?.let { ZarditPrefs(context).setInstalledApkSha256(it) }
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")

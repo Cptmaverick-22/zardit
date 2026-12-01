@@ -29,10 +29,13 @@ import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditFlavor
 import io.github.cptmaverick_22.zardit.service.DownloadService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -90,6 +93,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     val downloadState: StateFlow<DownloadState> = DownloadService.state
 
+    private var fetchJob: Job? = null
+    private var duplicateCheckJob: Job? = null
+    private var shareWaitJob: Job? = null
+
     private val _uiState = MutableStateFlow(
         MainUiState(
             themeMode = prefs.getThemeMode(),
@@ -99,17 +106,28 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
             autoCheckUpdates = prefs.isAppUpdateAutoCheckEnabled(),
-            ffmpegInstalled = FfmpegAddonManager.isInstalled(application),
-            ffmpegSizeBytes = FfmpegAddonManager.installedSizeBytes(application),
-            isInstagramConnected = InstagramAuth.hasSession(application),
-            isFacebookConnected = FacebookAuth.hasSession(application),
-            history = historyStore.loadAll(),
         ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val installed = FfmpegAddonManager.isInstalled(application)
+            val size = FfmpegAddonManager.installedSizeBytes(application)
+            val igConnected = InstagramAuth.hasSession(application)
+            val fbConnected = FacebookAuth.hasSession(application)
+            val loadedHistory = historyStore.loadAll()
+            _uiState.update {
+                it.copy(
+                    ffmpegInstalled = installed,
+                    ffmpegSizeBytes = size,
+                    isInstagramConnected = igConnected,
+                    isFacebookConnected = fbConnected,
+                    history = loadedHistory,
+                )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             DownloadService.state.collect { state ->
                 if (state is DownloadState.Completed) {
                     val prevIds = _uiState.value.history.mapTo(HashSet()) { it.id }
@@ -134,12 +152,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onTabSelected(tab: AppTab) {
         if (tab == AppTab.HISTORY) {
-            _uiState.update {
-                it.copy(
-                    activeTab = tab,
-                    history = historyStore.loadAll(),
-                    unseenHistoryCount = 0,
-                )
+            _uiState.update { it.copy(activeTab = tab, unseenHistoryCount = 0) }
+            viewModelScope.launch(Dispatchers.IO) {
+                val loaded = historyStore.loadAll()
+                _uiState.update { it.copy(history = loaded, unseenHistoryCount = 0) }
             }
         } else {
             _uiState.update { it.copy(activeTab = tab) }
@@ -285,7 +301,22 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun handleSharedUrl(sharedText: String) {
         val extracted = extractFirstUrl(sharedText) ?: return
         _uiState.update { it.copy(activeTab = AppTab.DOWNLOADER, url = extracted, fetchError = null) }
-        fetch(extracted)
+        if (app.initResult.value == null) {
+            shareWaitJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    isFetching = true,
+                    fetchStatusText = ZarditFlavor.randomFetchLine(),
+                    fetchError = null,
+                )
+            }
+            shareWaitJob = viewModelScope.launch {
+                app.initResult.filterNotNull().first()
+                fetch(extracted)
+            }
+        } else {
+            fetch(extracted)
+        }
     }
 
     fun fetch(explicitUrl: String? = null) {
@@ -314,11 +345,13 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        fetchJob?.cancel()
+        fetchJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching { ZarditEngine.fetchPreview(app, target) }
                 .onSuccess { rawPreview ->
+                    val durSec = parseDurationSeconds(rawPreview.durationText)
                     val preview = rawPreview.copy(
-                        audioOptions = ZarditEngine.audioOptionsWithAddon(app, rawPreview.audioOptions),
+                        audioOptions = ZarditEngine.audioOptionsWithAddon(app, rawPreview.audioOptions, durSec),
                     )
                     val preferredCap = _uiState.value.defaultVideoQuality
                     val defaultHeight = preview.videoOptions
@@ -341,6 +374,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             preview = preview,
                             downloadMode = defaultMode,
                             selectedVideoHeight = defaultHeight,
+                            selectedAudioId = "orig_m4a",
                             selectedImageIndices = preview.imageUrls.indices.toSet(),
                             selectedPlaylistIndices = allPlaylistIndices,
                             playlistRangeText = "",
@@ -365,6 +399,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         val current = _uiState.value
         val preview = current.preview ?: return
         if (preview.isPlaylist) {
+            duplicateCheckJob?.cancel()
             _uiState.update { it.copy(existingDownloadPath = null) }
             return
         }
@@ -380,11 +415,18 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             audioOpt,
             current.selectedImageFormat,
         )
+        val lookupId = if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.size > 1) {
+            val firstIdx = current.selectedImageIndices.minOrNull() ?: 0
+            "${preview.mediaId}_${firstIdx + 1}"
+        } else {
+            preview.mediaId
+        }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        duplicateCheckJob?.cancel()
+        duplicateCheckJob = viewModelScope.launch(Dispatchers.IO) {
             val existing = ZarditEngine.findExistingDownload(
                 context = app,
-                mediaId = preview.mediaId,
+                mediaId = lookupId,
                 qualityTag = qTag,
                 extension = ext,
                 treeUri = prefs.getTreeUri(),
@@ -757,31 +799,34 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun refreshFfmpegAddonState(statusOverride: String? = null) {
-        val installed = FfmpegAddonManager.isInstalled(app)
-        val size = FfmpegAddonManager.installedSizeBytes(app)
-        _uiState.update { state ->
-            val updatedPreview = state.preview?.let { p ->
-                val base = p.audioOptions.filterNot { it.requiresFfmpeg }
-                val refreshed = if (installed) ZarditEngine.audioOptionsWithAddon(app, base) else base
-                p.copy(audioOptions = refreshed)
-            }
-            val nextStatus = when {
-                statusOverride != null -> statusOverride
-                !state.isInstallingFfmpeg && state.ffmpegInstalled != installed -> if (installed) {
-                    "FFmpeg addon active: MP3 encoding, cover art & fallback muxing unlocked."
-                } else {
-                    "FFmpeg addon removed. Base MP4/M4A features unaffected."
+        viewModelScope.launch(Dispatchers.IO) {
+            val installed = FfmpegAddonManager.isInstalled(app)
+            val size = FfmpegAddonManager.installedSizeBytes(app)
+            _uiState.update { state ->
+                val updatedPreview = state.preview?.let { p ->
+                    val base = p.audioOptions.filterNot { it.requiresFfmpeg }
+                    val durSec = parseDurationSeconds(p.durationText)
+                    val refreshed = if (installed) ZarditEngine.audioOptionsWithAddon(app, base, durSec) else base
+                    p.copy(audioOptions = refreshed)
                 }
-                else -> state.ffmpegStatus
+                val nextStatus = when {
+                    statusOverride != null -> statusOverride
+                    !state.isInstallingFfmpeg && state.ffmpegInstalled != installed -> if (installed) {
+                        "FFmpeg addon active: MP3 encoding, cover art & fallback muxing unlocked."
+                    } else {
+                        "FFmpeg addon removed. Base MP4/M4A features unaffected."
+                    }
+                    else -> state.ffmpegStatus
+                }
+                state.copy(
+                    isInstallingFfmpeg = false,
+                    ffmpegInstalled = installed,
+                    ffmpegSizeBytes = size,
+                    ffmpegStatus = nextStatus,
+                    selectedAudioId = if (!installed && state.selectedAudioId.startsWith("mp3_")) "orig_m4a" else state.selectedAudioId,
+                    preview = updatedPreview,
+                )
             }
-            state.copy(
-                isInstallingFfmpeg = false,
-                ffmpegInstalled = installed,
-                ffmpegSizeBytes = size,
-                ffmpegStatus = nextStatus,
-                selectedAudioId = if (!installed && state.selectedAudioId.startsWith("mp3_")) "orig_m4a" else state.selectedAudioId,
-                preview = updatedPreview,
-            )
         }
     }
 
@@ -803,29 +848,23 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun removeHistoryItem(item: HistoryItem, deleteFile: Boolean) {
-        if (deleteFile) {
-            viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (deleteFile) {
                 ZarditEngine.deleteSavedFile(app, item.contentUri)
-                historyStore.remove(item.id)
-                refreshHistory()
             }
-        } else {
             historyStore.remove(item.id)
             refreshHistory()
         }
     }
 
     fun clearHistory(deleteFiles: Boolean = false) {
-        if (deleteFiles) {
-            val items = _uiState.value.history
-            viewModelScope.launch(Dispatchers.IO) {
+        val items = if (deleteFiles) _uiState.value.history else emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (deleteFiles) {
                 items.forEach { item ->
                     ZarditEngine.deleteSavedFile(app, item.contentUri)
                 }
-                historyStore.clear()
-                refreshHistory()
             }
-        } else {
             historyStore.clear()
             refreshHistory()
         }
@@ -845,9 +884,18 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun parseDurationSeconds(text: String): Int {
+        val parts = text.trim().split(":").mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
+
     private fun extractFirstUrl(text: String): String? {
         val regex = Regex("https?://\\S+")
-        return regex.find(text)?.value
+        return regex.find(text)?.value?.trimEnd('.', ',', ')', ';', ']', '>', '"', '\'')
     }
 
     companion object {

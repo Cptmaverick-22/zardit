@@ -269,4 +269,27 @@ class ZarditParserTest {
         assertEquals(listOf(720, 480), parsedReel!!.videoOptions.map { it.height })
         assertEquals("https://video.xx.fbcdn.net/hd.mp4?oh=1", parsedReel.directVideoUrl)
     }
+
+    @Test
+    fun parseRangeSelection_supportsOpenEndedRanges() {
+        assertEquals(setOf(1, 2, 3, 4), ZarditParser.parseRangeSelection("-4", 10))
+        assertEquals(setOf(7, 8, 9, 10), ZarditParser.parseRangeSelection("7-", 10))
+        assertEquals(setOf(1, 2, 7, 8, 9, 10), ZarditParser.parseRangeSelection("-2, 7-", 10))
+    }
+
+    @Test
+    fun extractOgMeta_andIsCroppedMediaUrl_parseTagsAndFilterCrops() {
+        val html = """
+            <html><head>
+            <meta content="Sunset &amp; Waves" property="og:title" />
+            <meta property="og:image" content="https://cdn.example.com/a.jpg?x=1&amp;y=2" />
+            </head></html>
+        """.trimIndent()
+        val meta = ZarditParser.extractOgMeta(html)
+        assertEquals("Sunset & Waves", meta["og:title"])
+        assertEquals("https://cdn.example.com/a.jpg?x=1&y=2", meta["og:image"])
+        assertTrue(ZarditParser.isCroppedMediaUrl("https://scontent.xx.fbcdn.net/v/p100x100/av.jpg"))
+        assertTrue(ZarditParser.isCroppedMediaUrl("https://scontent.xx.fbcdn.net/v/a.jpg?stp=dst-jpg_e35_s150x150"))
+        assertFalse(ZarditParser.isCroppedMediaUrl("https://scontent.xx.fbcdn.net/v/t51.2885-15/full.jpg"))
+    }
 }
