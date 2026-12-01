@@ -24,6 +24,11 @@ data class ParsedFacebookMedia(
     val imageUrls: List<String>,
 )
 
+data class ThreadsEmbedMedia(
+    val videoUrls: List<String>,
+    val imageUrls: List<String>,
+)
+
 object ZarditParser {
 
     private val noteResRegex = Regex("""^(\d{3,4})p""", RegexOption.IGNORE_CASE)
@@ -337,7 +342,70 @@ object ZarditParser {
             .replace("&gt;", ">")
             .replace("&#x27;", "'")
             .replace("&#x2F;", "/")
+            .replace("&#064;", "@")
+            .replace("&#64;", "@")
+            .replace("&#x40;", "@")
             .trim()
+    }
+
+    /**
+     * Finds the canonical /@user/post/CODE link for a Threads page.
+     *
+     * Share links (threads.com/share/XXXX) do not expose the post code in the
+     * page HTML for a regular browser user agent, but the crawler page carries
+     * an og:url that points at the real post. Direct post links are used as-is.
+     */
+    fun extractThreadsPostUrl(html: String, sourceUrl: String): String? {
+        val decoded = decodeBasicHtml(html)
+        val fromPage = Regex(
+            """https?://(?:www\.)?threads\.(?:com|net)/@[^/"'\s<>]+/post/[A-Za-z0-9_-]+""",
+            RegexOption.IGNORE_CASE,
+        ).find(decoded)?.value
+        val fromSource = sourceUrl
+            .takeIf { "/post/" in it.lowercase(Locale.US) }
+            ?.substringBefore('?')
+            ?.substringBefore('#')
+        return (fromPage ?: fromSource)?.trimEnd('/')
+    }
+
+    /**
+     * Reads media out of the Threads `?embed?_fb_noscript=1` page.
+     *
+     * That page is the only Threads response that reliably contains the video
+     * source and inline post images. The 36dp avatar is skipped so a profile
+     * picture is never used as the post thumbnail.
+     */
+    fun extractThreadsEmbedMedia(rawHtml: String): ThreadsEmbedMedia {
+        if (rawHtml.isBlank()) return ThreadsEmbedMedia(emptyList(), emptyList())
+        val html = decodeBasicHtml(rawHtml)
+
+        val videoUrls = linkedSetOf<String>()
+        Regex("""<(?:source|video)\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .forEach { match ->
+                val url = canonicalizeMediaUrl(match.groupValues[1])
+                val lower = url.lowercase(Locale.US)
+                if (url.startsWith("http") && "rsrc.php" !in lower && "static.cdninstagram.com" !in lower) {
+                    videoUrls.add(url)
+                }
+            }
+
+        val imageUrls = linkedSetOf<String>()
+        val srcRegex = Regex("""\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { match ->
+            val tag = match.value
+            val rawSrc = srcRegex.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
+            val url = canonicalizeMediaUrl(rawSrc)
+            val lower = url.lowercase(Locale.US)
+            if (!url.startsWith("http")) return@forEach
+            if ("rsrc.php" in lower || "static.cdninstagram.com" in lower || "profile_pic" in lower) return@forEach
+            val width = Regex("""\bwidth=["']?(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val height = Regex("""\bheight=["']?(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (width in 1..100 || height in 1..100) return@forEach
+            imageUrls.add(url)
+        }
+
+        return ThreadsEmbedMedia(videoUrls = videoUrls.toList(), imageUrls = imageUrls.toList())
     }
 
     fun String.unescapeJsonUrl(): String =

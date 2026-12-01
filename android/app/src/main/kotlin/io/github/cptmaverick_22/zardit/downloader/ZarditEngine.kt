@@ -1503,6 +1503,25 @@ object ZarditEngine {
     private fun parseDashManifest(rawXml: String): ParsedDashManifest? =
         ZarditParser.parseDashManifest(rawXml)
 
+    private fun fetchHtmlPage(targetUrl: String, userAgent: String): String? = runCatching {
+        if (!ZarditParser.isSafePublicUrl(targetUrl)) return@runCatching null
+        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            return@runCatching null
+        }
+        conn.inputStream.bufferedReader().use { it.readText().take(3 * 1024 * 1024) }
+            .also { conn.disconnect() }
+    }.getOrNull()
+
     private fun fetchWebMetaFallback(url: String): MediaPreview? {
         val isThreads = detectPlatformName(url) == "Threads"
         if (isThreads && System.currentTimeMillis() < threadsRateLimitedUntilMs) {
@@ -1511,10 +1530,14 @@ object ZarditEngine {
         val candidateTargets = buildList {
             if (isThreads) {
                 val normalized = url.replace("threads.net", "threads.com", ignoreCase = true)
+                // The crawler user agent gets the SEO page with og:image and the
+                // canonical post URL. The Android/browser UA gets a JS-only shell
+                // with no thumbnail, which is why Threads previews looked blank.
+                add(normalized to "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)")
                 add(normalized to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
                 if ("/post/" in normalized) {
                     val base = normalized.substringBefore("?").trimEnd('/')
-                    add("$base/embed" to "curl/8.5.0")
+                    add("$base/embed?_fb_noscript=1" to "curl/8.5.0")
                 }
             } else {
                 add(url to "curl/8.5.0")
@@ -1571,9 +1594,29 @@ object ZarditEngine {
 
                 val platform = detectPlatformName(url).uppercase(Locale.US)
                 val title = decodeHtml(meta["og:description"] ?: meta["og:title"] ?: meta["twitter:title"] ?: "$platform post")
-                val imgUrl = meta["og:image:secure_url"] ?: meta["og:image"] ?: meta["twitter:image"]
+                val ogImage = meta["og:image:secure_url"] ?: meta["og:image"] ?: meta["twitter:image"]
 
-                val postShortcode = Regex("""/post/([A-Za-z0-9_-]+)""").find(finalUrl)?.groupValues?.getOrNull(1)
+                var threadsEmbedHtml: String? = null
+                var threadsPostUrl: String? = null
+                if (isThreads) {
+                    threadsPostUrl = ZarditParser.extractThreadsPostUrl(html, finalUrl)
+                    if (threadsPostUrl != null) {
+                        val embedTarget = threadsPostUrl.substringBefore("?").trimEnd('/') + "/embed?_fb_noscript=1"
+                        if (embedTarget != targetUrl) {
+                            threadsEmbedHtml = fetchHtmlPage(embedTarget, "curl/8.5.0")
+                        }
+                    }
+                }
+                val threadsEmbed = threadsEmbedHtml?.let { ZarditParser.extractThreadsEmbedMedia(it) }
+                val contentImage = threadsEmbed?.imageUrls?.firstOrNull()
+                var imgUrl = if (isThreads && contentImage != null) contentImage else ogImage
+                if (isThreads && imgUrl != null && ZarditParser.isBrandLogoOrLoginPage(title, imgUrl)) {
+                    imgUrl = contentImage?.takeIf { it != imgUrl }
+                }
+
+                val postShortcode = threadsPostUrl
+                    ?.let { Regex("""/post/([A-Za-z0-9_-]+)""").find(it)?.groupValues?.getOrNull(1) }
+                    ?: Regex("""/post/([A-Za-z0-9_-]+)""").find(finalUrl)?.groupValues?.getOrNull(1)
                 val windows = buildList {
                     if (postShortcode != null) {
                         Regex(""""code"\s*:\s*"${Regex.escape(postShortcode)}"""").findAll(html).forEach { m ->
@@ -1583,6 +1626,12 @@ object ZarditEngine {
                         }
                     }
                     add(html)
+                    threadsEmbedHtml?.let { add(it) }
+                }
+                val author = if (isThreads) {
+                    decodeHtml(meta["og:title"] ?: platform).substringBefore(" (@").ifBlank { platform }
+                } else {
+                    decodeHtml(meta["og:title"] ?: platform)
                 }
 
                 // Prefer full multi-quality DASH manifest when Threads provides it
@@ -1595,7 +1644,7 @@ object ZarditEngine {
                                 mediaId = postShortcode ?: url.hashCode().toString(),
                                 url = url,
                                 title = title,
-                                author = decodeHtml(meta["og:title"] ?: platform),
+                                author = author,
                                 platform = "$platform · VIDEO",
                                 durationText = "",
                                 thumbnailUrl = imgUrl,
@@ -1624,8 +1673,9 @@ object ZarditEngine {
                     }
                     .firstOrNull()
 
-                val videoUrl = (meta["og:video:secure_url"] ?: meta["og:video"] ?: meta["twitter:player:stream"])
-                    ?.takeIf { it.startsWith("http") }
+                val videoUrl = threadsEmbed?.videoUrls?.firstOrNull()
+                    ?: (meta["og:video:secure_url"] ?: meta["og:video"] ?: meta["twitter:player:stream"])
+                        ?.takeIf { it.startsWith("http") }
                     ?: videoVersionsUrl
                     ?: Regex(""""video_url"\s*:\s*"(https?:[^"]+)"""")
                         .find(scopedHtml)?.groupValues?.getOrNull(1)?.unescapeJsonUrl()
@@ -1649,7 +1699,7 @@ object ZarditEngine {
                         mediaId = postShortcode ?: url.hashCode().toString(),
                         url = url,
                         title = title,
-                        author = decodeHtml(meta["og:title"] ?: platform),
+                        author = author,
                         platform = "$platform · VIDEO",
                         durationText = "",
                         thumbnailUrl = imgUrl,
@@ -1663,21 +1713,27 @@ object ZarditEngine {
                     )
                 }
 
-                if (!imgUrl.isNullOrBlank() && imgUrl.startsWith("http") &&
-                    !ZarditParser.isBrandLogoOrLoginPage(title, imgUrl) &&
+                val fallbackImages = if (isThreads) {
+                    threadsEmbed?.imageUrls.orEmpty().ifEmpty { listOfNotNull(imgUrl) }
+                } else {
+                    listOfNotNull(imgUrl)
+                }
+                val firstImage = fallbackImages.firstOrNull()
+                if (!firstImage.isNullOrBlank() && firstImage.startsWith("http") &&
+                    !ZarditParser.isBrandLogoOrLoginPage(title, firstImage) &&
                     firstImageFallback == null
                 ) {
                     firstImageFallback = MediaPreview(
                         mediaId = postShortcode ?: url.hashCode().toString(),
                         url = url,
                         title = title,
-                        author = decodeHtml(meta["og:title"] ?: platform),
+                        author = author,
                         platform = "$platform · IMAGE",
-                        durationText = "1 image",
-                        thumbnailUrl = imgUrl,
+                        durationText = if (fallbackImages.size > 1) "${fallbackImages.size} images" else "1 image",
+                        thumbnailUrl = firstImage,
                         videoOptions = emptyList(),
                         audioOptions = emptyList(),
-                        imageUrls = listOf(imgUrl),
+                        imageUrls = fallbackImages,
                         sanitizedTitle = sanitizeTitle(title, platform),
                     )
                 }

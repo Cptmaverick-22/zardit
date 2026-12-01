@@ -191,6 +191,42 @@ class ZarditParserTest {
     }
 
     @Test
+    fun extractThreadsPostUrl_decodesCrawlerOgUrlAndKeepsDirectPosts() {
+        val shareHtml = """
+            <html><head>
+              <meta property="og:url" content="https://www.threads.com/&#064;trendingnewsonly/post/DgZdLj-EiF6" />
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://www.threads.com/@trendingnewsonly/post/DgZdLj-EiF6",
+            ZarditParser.extractThreadsPostUrl(shareHtml, "https://www.threads.com/share/RDcdjuvOs"),
+        )
+        assertEquals(
+            "https://www.threads.net/@user/post/ABC_123",
+            ZarditParser.extractThreadsPostUrl("", "https://www.threads.net/@user/post/ABC_123?xmt=1"),
+        )
+        assertNull(ZarditParser.extractThreadsPostUrl("<html></html>", "https://www.threads.com/share/NoCode"))
+    }
+
+    @Test
+    fun extractThreadsEmbedMedia_findsVideoAndPostImageButSkipsAvatar() {
+        val embed = """
+            <div class="AvatarContainer"><img class="img"
+              src="https://scontent.cdninstagram.com/avatar.jpg?stp=dst-jpg_s150x150"
+              alt="trendingnewsonly" height="36" width="36" /></div>
+            <img class="img" src="https://scontent.cdninstagram.com/post.jpg?stp=dst-jpg&amp;x=1"
+              height="300" draggable="false" alt="" />
+            <video controls="1"><source src="https://instagram.fccu2-4.fna.fbcdn.net/v/clip.mp4?_nc_cat=107&amp;oh=1" /></video>
+            <video controls="1"><source src="https://instagram.fccu2-4.fna.fbcdn.net/v/clip.mp4?_nc_cat=107&amp;oh=1" /></video>
+        """.trimIndent()
+
+        val media = ZarditParser.extractThreadsEmbedMedia(embed)
+
+        assertEquals(listOf("https://instagram.fccu2-4.fna.fbcdn.net/v/clip.mp4?_nc_cat=107&oh=1"), media.videoUrls)
+        assertEquals(listOf("https://scontent.cdninstagram.com/post.jpg?stp=dst-jpg&x=1"), media.imageUrls)
+    }
+
+    @Test
     fun isBrandLogoOrLoginPage_rejectsPlatformIconsAndLoginShells() {
         assertTrue(
             ZarditParser.isBrandLogoOrLoginPage(
