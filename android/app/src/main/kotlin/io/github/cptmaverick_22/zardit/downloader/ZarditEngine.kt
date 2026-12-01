@@ -235,8 +235,13 @@ object ZarditEngine {
             fetchPlaylistPreview(cleanUrl)?.let { return it }
         }
 
+        val earlyPlatform = detectPlatformName(cleanUrl)
+        if (earlyPlatform == "Instagram" && "/p/" in cleanUrl.lowercase(Locale.US)) {
+            throttleMetaFetch(1_100L)
+            fetchCarouselOrSingleFromJson(context, cleanUrl, useIgCookies = false)?.let { return it }
+        }
+
         val info = try {
-            val earlyPlatform = detectPlatformName(cleanUrl)
             if (earlyPlatform == "Threads") {
                 val now = System.currentTimeMillis()
                 if (now < threadsRateLimitedUntilMs) {
@@ -245,6 +250,7 @@ object ZarditEngine {
                     )
                 }
                 throttleMetaFetch(1_000L)
+                fetchThreadsCarouselIfAny(context, cleanUrl)?.let { return it }
             } else if (earlyPlatform == "Instagram" || earlyPlatform == "Facebook") {
                 throttleMetaFetch(1_100L)
             }
@@ -268,7 +274,7 @@ object ZarditEngine {
                     threadsRateLimitedUntilMs = System.currentTimeMillis() + 10 * 60_000L
                 }
                 // Try direct web-meta fallback once cleanly (skips immediately if 429 cooldown is active).
-                fetchWebMetaFallback(cleanUrl)?.let { return it }
+                fetchWebMetaFallback(cleanUrl, context)?.let { return it }
                 if (System.currentTimeMillis() < threadsRateLimitedUntilMs || isRateLimited) {
                     throw IllegalStateException(
                         "Threads temporarily rate-limited requests (HTTP 429). Wait a few minutes before trying again.",
@@ -327,7 +333,7 @@ object ZarditEngine {
             }
 
             if (msg.contains("generic", ignoreCase = true) || msg.contains("Unsupported URL", ignoreCase = true)) {
-                fetchWebMetaFallback(cleanUrl)?.let { return it }
+                fetchWebMetaFallback(cleanUrl, context)?.let { return it }
             }
 
             throw IllegalStateException(friendlyError(msg, isInstagram = isIg, isFacebook = isFb))
@@ -652,6 +658,418 @@ object ZarditEngine {
             .firstOrNull()
     }
 
+    private fun jsonSafeString(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key, "").trim()
+
+    private data class JsonExtractedVideo(
+        val options: List<VideoOption>,
+        val directVideoUrl: String?,
+        val directAudioUrl: String?,
+        val bestAudioSize: Long,
+        val probedSize: Long?,
+    )
+
+    private fun extractVideoOptionsFromJson(
+        obj: JSONObject,
+        durationSec: Int,
+        probeSizes: Boolean,
+    ): JsonExtractedVideo? {
+        val formatsArr = obj.optJSONArray("formats")
+        val buckets = listOf(2160, 1440, 1080, 720, 480, 360)
+        var bestAudioSize = 0L
+        var bestAudioUrl: String? = null
+        val bestByBucket = mutableMapOf<Int, Pair<Int, VideoOption>>()
+        var hasAnyVideoStream = false
+        var fallbackProgOpt: VideoOption? = null
+
+        if (formatsArr != null && formatsArr.length() > 0) {
+            for (i in 0 until formatsArr.length()) {
+                val f = formatsArr.optJSONObject(i) ?: continue
+                val vcodec = jsonSafeString(f, "vcodec")
+                val acodec = jsonSafeString(f, "acodec")
+                if (vcodec == "none" && acodec.isNotEmpty() && acodec != "none") {
+                    val fUrl = jsonSafeString(f, "url").takeIf { it.startsWith("http") }
+                    val s = f.optLong("filesize", 0L).takeIf { it > 0L }
+                        ?: f.optLong("filesize_approx", 0L).takeIf { it > 0L }
+                        ?: (if (probeSizes) fUrl?.let { probeUrlSize(it) } else null)
+                        ?: 0L
+                    if (s >= bestAudioSize && fUrl != null) {
+                        bestAudioSize = s
+                        bestAudioUrl = fUrl
+                    }
+                }
+            }
+
+            for (i in 0 until formatsArr.length()) {
+                val f = formatsArr.optJSONObject(i) ?: continue
+                val ext = jsonSafeString(f, "ext").lowercase(Locale.US)
+                val vcodec = jsonSafeString(f, "vcodec")
+                val acodec = jsonSafeString(f, "acodec")
+                val note = jsonSafeString(f, "format_note")
+                if (ext in imageExts || ext == "mhtml" || vcodec == "none" || vcodec == "images") continue
+                if ("storyboard" in note.lowercase(Locale.US)) continue
+                val fmtUrl = jsonSafeString(f, "url").takeIf { it.startsWith("http") }
+                val w = f.optInt("width", 0)
+                val h = f.optInt("height", 0)
+                if (vcodec.isEmpty() && h <= 0 && w <= 0 && ext !in videoContainers) continue
+                hasAnyVideoStream = true
+
+                val isH264 = vcodec.startsWith("avc1", ignoreCase = true) || vcodec.startsWith("h264", ignoreCase = true)
+                val isHevc = vcodec.startsWith("hev1", ignoreCase = true) || vcodec.startsWith("hvc1", ignoreCase = true)
+                val isVp9 = vcodec.startsWith("vp09", ignoreCase = true) || vcodec.startsWith("vp9", ignoreCase = true)
+                val isAv1 = vcodec.startsWith("av01", ignoreCase = true) || vcodec.startsWith("av1", ignoreCase = true)
+                val isDashVideoOnly = acodec == "none" && vcodec.isNotEmpty()
+                val needsAudio = isDashVideoOnly && bestAudioUrl != null
+                if (isDashVideoOnly && !(isH264 || isHevc || isVp9 || isAv1)) continue
+
+                val fId = jsonSafeString(f, "format_id").takeIf { it.isNotEmpty() }
+                val tier = classifyVideoTier(w, h, note, buckets)
+                if (tier == null) {
+                    if (ext in videoContainers && fmtUrl != null && fallbackProgOpt == null) {
+                        val rawSize = f.optLong("filesize", 0L).takeIf { it > 0L }
+                            ?: f.optLong("filesize_approx", 0L).takeIf { it > 0L }
+                            ?: if (probeSizes) probeUrlSize(fmtUrl) else null
+                        fallbackProgOpt = VideoOption(
+                            height = 0,
+                            label = "Original",
+                            badge = "MP4",
+                            codecHint = "MP4 · H.264 + AAC",
+                            approxSizeBytes = rawSize,
+                            formatId = fId,
+                            needsAudioMux = false,
+                            directUrl = fmtUrl,
+                        )
+                    }
+                    continue
+                }
+                if (ext != "mp4" && needsAudio) continue
+
+                val rawSize = f.optLong("filesize", 0L).takeIf { it > 0L }
+                    ?: f.optLong("filesize_approx", 0L).takeIf { it > 0L }
+                    ?: if (probeSizes) fmtUrl?.let { probeUrlSize(it) } else null
+                val totalSize = rawSize?.let { it + (if (needsAudio) bestAudioSize else 0L) }
+                val codecHint = when {
+                    isH264 -> "MP4 · H.264"
+                    isHevc -> "MP4 · HEVC"
+                    isVp9 -> "MP4 · VP9"
+                    isAv1 -> "MP4 · AV1"
+                    else -> "MP4 · Video"
+                }
+                val score = (if (ext == "mp4") 10_000 else 0) +
+                    (when {
+                        isH264 -> 2_000
+                        isHevc -> 1_500
+                        isVp9 -> 1_000
+                        isAv1 -> 500
+                        else -> 0
+                    }) +
+                    (if (!isDashVideoOnly) 400 else 0) +
+                    f.optDouble("tbr", 0.0).toInt().coerceIn(0, 400)
+                val candidate = VideoOption(
+                    height = tier,
+                    label = "${tier}p",
+                    badge = qualityBadge(tier),
+                    codecHint = codecHint,
+                    approxSizeBytes = totalSize,
+                    formatId = fId,
+                    needsAudioMux = needsAudio,
+                    directUrl = fmtUrl,
+                )
+                val prev = bestByBucket[tier]
+                if (prev == null || score > prev.first ||
+                    (score == prev.first && (candidate.approxSizeBytes ?: 0L) > (prev.second.approxSizeBytes ?: 0L))
+                ) {
+                    bestByBucket[tier] = score to candidate
+                }
+            }
+        } else {
+            val directExt = jsonSafeString(obj, "ext").lowercase(Locale.US)
+            val directUrl = jsonSafeString(obj, "url").takeIf { it.startsWith("http") }
+            if (directExt in videoContainers && directUrl != null) {
+                hasAnyVideoStream = true
+                fallbackProgOpt = VideoOption(
+                    height = 0,
+                    label = "Original",
+                    badge = "MP4",
+                    codecHint = "MP4 · Direct stream",
+                    approxSizeBytes = if (probeSizes) probeUrlSize(directUrl) else null,
+                    formatId = null,
+                    needsAudioMux = false,
+                    directUrl = directUrl,
+                )
+            }
+        }
+
+        if (!hasAnyVideoStream) return null
+        val options = bestByBucket.values
+            .map { it.second }
+            .sortedByDescending { it.height }
+            .ifEmpty { listOfNotNull(fallbackProgOpt) }
+            .ifEmpty {
+                val directFallback = jsonSafeString(obj, "url").takeIf { it.startsWith("http") }
+                listOf(
+                    VideoOption(
+                        height = 0,
+                        label = "Original",
+                        badge = "MP4",
+                        codecHint = "MP4 · Direct stream",
+                        approxSizeBytes = null,
+                        directUrl = directFallback,
+                    ),
+                )
+            }
+        val probedSize = options.firstOrNull { it.approxSizeBytes != null }?.approxSizeBytes
+        return JsonExtractedVideo(
+            options = options,
+            directVideoUrl = options.firstOrNull()?.directUrl,
+            directAudioUrl = bestAudioUrl,
+            bestAudioSize = bestAudioSize,
+            probedSize = probedSize,
+        )
+    }
+
+    private fun buildCarouselMediaPreview(
+        context: Context?,
+        mediaId: String,
+        url: String,
+        title: String,
+        author: String,
+        basePlatform: String,
+        items: List<CarouselItem>,
+        usedInstagramAuth: Boolean,
+    ): MediaPreview? {
+        if (items.isEmpty()) return null
+        val imageItems = items.filter { it.isImage }
+        val videoItems = items.filter { !it.isImage }
+        val hasImages = imageItems.isNotEmpty()
+        val hasVideos = videoItems.isNotEmpty()
+
+        val mergedVideoOptions = if (hasVideos) {
+            val byTier = linkedMapOf<Int, VideoOption>()
+            videoItems.forEach { item ->
+                item.videoOptions.forEach { opt ->
+                    byTier.putIfAbsent(
+                        opt.height,
+                        opt.copy(
+                            approxSizeBytes = if (videoItems.size == 1) opt.approxSizeBytes else null,
+                            directUrl = if (videoItems.size == 1) opt.directUrl else null,
+                            formatId = if (videoItems.size == 1) opt.formatId else null,
+                        ),
+                    )
+                }
+            }
+            byTier.values.sortedByDescending { it.height }
+                .ifEmpty { listOf(VideoOption(0, "Original", "MP4", "MP4 · Direct stream", null)) }
+        } else {
+            emptyList()
+        }
+
+        val audioOptions = if (hasVideos) {
+            if (context != null) audioOptionsWithAddon(context, defaultAudioOptions, 0) else defaultAudioOptions
+        } else {
+            emptyList()
+        }
+
+        val kindLabel = when {
+            hasImages && hasVideos -> "MIXED"
+            hasVideos -> "VIDEO"
+            else -> "IMAGE"
+        }
+        val countSummary = when {
+            hasImages && hasVideos ->
+                "${imageItems.size} photo${if (imageItems.size == 1) "" else "s"}, ${videoItems.size} video${if (videoItems.size == 1) "" else "s"}"
+            hasVideos ->
+                "${videoItems.size} video${if (videoItems.size == 1) "" else "s"}"
+            else ->
+                "${imageItems.size} image${if (imageItems.size == 1) "" else "s"}"
+        }
+        val imageUrls = imageItems.mapNotNull { it.imageUrl }
+        val heroThumb = items.firstNotNullOfOrNull { it.thumbnailUrl ?: it.imageUrl }
+        val cleanTitle = ZarditParser.sanitizeTitle(title, "${basePlatform}_$mediaId")
+
+        return MediaPreview(
+            mediaId = mediaId,
+            url = url,
+            title = title,
+            author = if (author.isNotBlank()) author else "$basePlatform · $countSummary",
+            platform = "$basePlatform · $kindLabel",
+            durationText = countSummary,
+            thumbnailUrl = heroThumb,
+            videoOptions = mergedVideoOptions,
+            audioOptions = audioOptions,
+            imageUrls = imageUrls,
+            carouselItems = items,
+            directVideoUrl = if (videoItems.size == 1 && !hasImages) videoItems.first().directVideoUrl else null,
+            directAudioUrl = if (videoItems.size == 1 && !hasImages) videoItems.first().directAudioUrl else null,
+            usedInstagramAuth = usedInstagramAuth,
+            sanitizedTitle = cleanTitle,
+        )
+    }
+
+    private fun parseCarouselEntriesJson(
+        context: Context,
+        json: JSONObject,
+        sourceUrl: String,
+        usedInstagramAuth: Boolean,
+    ): MediaPreview? {
+        val entriesArr = json.optJSONArray("entries") ?: return null
+        if (entriesArr.length() == 0) return null
+
+        val platform = jsonSafeString(json, "extractor_key")
+            .ifBlank { detectPlatformName(sourceUrl) }
+            .replace("Tab", "")
+            .uppercase(Locale.US)
+        val id = jsonSafeString(json, "id").ifBlank { sourceUrl.hashCode().toString() }
+        val uploader = ZarditParser.decodeBasicHtml(
+            jsonSafeString(json, "uploader").ifBlank { platform.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) } },
+        )
+        val rawTitle = ZarditParser.decodeBasicHtml(
+            jsonSafeString(json, "title").ifBlank { "Post ($id)" },
+        )
+        val title = if (platform == "INSTAGRAM") {
+            ZarditParser.cleanInstagramTitle(rawTitle, uploader, id)
+        } else {
+            rawTitle
+        }
+
+        val items = mutableListOf<CarouselItem>()
+        for (i in 0 until entriesArr.length()) {
+            val entry = entriesArr.optJSONObject(i) ?: continue
+            val slideId = "${id}_${i + 1}"
+            val slideUrl = jsonSafeString(entry, "webpage_url")
+                .ifBlank { jsonSafeString(entry, "url") }
+                .ifBlank { sourceUrl }
+            val thumb = bestUncroppedImageFromJson(entry)
+            val vidInfo = extractVideoOptionsFromJson(entry, entry.optInt("duration", 0), probeSizes = false)
+            if (vidInfo != null) {
+                items += CarouselItem(
+                    index = items.size,
+                    id = slideId,
+                    title = "Video ${items.size + 1}",
+                    isImage = false,
+                    url = slideUrl,
+                    thumbnailUrl = thumb,
+                    videoOptions = vidInfo.options,
+                    directVideoUrl = vidInfo.directVideoUrl,
+                    directAudioUrl = vidInfo.directAudioUrl,
+                )
+            } else if (thumb != null) {
+                items += CarouselItem(
+                    index = items.size,
+                    id = slideId,
+                    title = "Photo ${items.size + 1}",
+                    isImage = true,
+                    url = thumb,
+                    thumbnailUrl = thumb,
+                    imageUrl = thumb,
+                )
+            }
+        }
+        return buildCarouselMediaPreview(
+            context = context,
+            mediaId = id,
+            url = sourceUrl,
+            title = title,
+            author = uploader,
+            basePlatform = platform,
+            items = items,
+            usedInstagramAuth = usedInstagramAuth,
+        )
+    }
+
+    private fun fetchCarouselOrSingleFromJson(
+        context: Context,
+        url: String,
+        useIgCookies: Boolean,
+    ): MediaPreview? = runCatching {
+        val ua = genuineBrowserUserAgent(context)
+        val jsonStr = if (useIgCookies && InstagramAuth.hasSession(context)) {
+            InstagramAuth.withTempCookieFile(context) { cookieFile ->
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--dump-single-json")
+                    addOption("--ignore-no-formats-error")
+                    addOption("--ignore-errors")
+                    addOption("--sleep-requests", "1")
+                    addOption("--user-agent", ua)
+                    addOption("--cookies", cookieFile.absolutePath)
+                }
+                YoutubeDL.getInstance().execute(req, null, null).out
+            }
+        } else {
+            val req = YoutubeDLRequest(url).apply {
+                addOption("--dump-single-json")
+                addOption("--ignore-no-formats-error")
+                addOption("--ignore-errors")
+            }
+            YoutubeDL.getInstance().execute(req, null, null).out
+        }
+        if (jsonStr.isBlank()) return@runCatching null
+        val json = JSONObject(jsonStr)
+        parseCarouselEntriesJson(context, json, url, usedInstagramAuth = useIgCookies)?.let {
+            return@runCatching it
+        }
+        // Single item returned in single-json
+        val vidInfo = extractVideoOptionsFromJson(json, json.optInt("duration", 0), probeSizes = false)
+        val platform = jsonSafeString(json, "extractor_key")
+            .ifBlank { detectPlatformName(url) }
+            .replace("Tab", "")
+            .uppercase(Locale.US)
+        val id = jsonSafeString(json, "id").ifBlank { url.hashCode().toString() }
+        val uploader = ZarditParser.decodeBasicHtml(jsonSafeString(json, "uploader").ifBlank { platform })
+        val rawTitle = ZarditParser.decodeBasicHtml(jsonSafeString(json, "title").ifBlank { "Post ($id)" })
+        val cleanTitle = if (platform == "INSTAGRAM") {
+            ZarditParser.cleanInstagramTitle(rawTitle, uploader, id)
+        } else {
+            rawTitle
+        }
+        val thumb = bestUncroppedImageFromJson(json)
+        if (vidInfo != null) {
+            val durSec = json.optInt("duration", 0)
+            val baseAudio = defaultAudioOptions.map { opt ->
+                val est = if (durSec > 0) (durSec.toLong() * (opt.bitrateKbps ?: 128).toLong() * 1000L) / 8L else null
+                opt.copy(approxSizeBytes = est)
+            }
+            return@runCatching MediaPreview(
+                mediaId = id,
+                url = url,
+                title = cleanTitle,
+                author = uploader,
+                platform = "$platform · VIDEO",
+                durationText = formatDuration(durSec),
+                thumbnailUrl = thumb,
+                videoOptions = vidInfo.options,
+                audioOptions = audioOptionsWithAddon(context, baseAudio, durSec),
+                imageUrls = listOfNotNull(thumb),
+                directVideoUrl = vidInfo.directVideoUrl,
+                directAudioUrl = vidInfo.directAudioUrl,
+                usedInstagramAuth = useIgCookies,
+                sanitizedTitle = ZarditParser.sanitizeTitle(cleanTitle, "${platform}_$id"),
+            )
+        }
+        if (thumb != null) {
+            return@runCatching MediaPreview(
+                mediaId = id,
+                url = url,
+                title = cleanTitle,
+                author = uploader,
+                platform = "$platform · IMAGE",
+                durationText = "1 image",
+                thumbnailUrl = thumb,
+                videoOptions = emptyList(),
+                audioOptions = emptyList(),
+                imageUrls = listOf(thumb),
+                usedInstagramAuth = useIgCookies,
+                sanitizedTitle = ZarditParser.sanitizeTitle(cleanTitle, "${platform}_$id"),
+            )
+        }
+        null
+    }.getOrNull()
+
+    private fun fetchThreadsCarouselIfAny(context: Context, url: String): MediaPreview? {
+        val candidate = fetchWebMetaFallback(url, context) ?: return null
+        return candidate.takeIf { it.carouselItems.size > 1 }
+    }
+
     private fun extractInstagramFromHtml(
         html: String,
         shortcode: String,
@@ -677,6 +1095,55 @@ object ZarditEngine {
         val title = ZarditParser.cleanInstagramTitle(rawTitle, mediaId = shortcode)
         val dashRegex = Regex(""""video_dash_manifest"\s*:\s*"((?:\\.|[^"\\])*)"""")
         val urlRegex = Regex(""""url"\s*:\s*"(https?:[^"]+)"""")
+
+        val htmlCarouselSlides = ZarditParser.extractInstagramCarouselSlides(html, shortcode)
+        if (htmlCarouselSlides.size > 1 ||
+            (htmlCarouselSlides.any { it.isVideo } && htmlCarouselSlides.any { !it.isVideo })
+        ) {
+            val items = htmlCarouselSlides.mapIndexedNotNull { idx, slide ->
+                val slideId = "${shortcode}_${idx + 1}"
+                if (slide.isVideo) {
+                    val parsedDash = slide.videoDashXml?.let { parseDashManifest(it) }
+                    val vOpts = parsedDash?.videoOptions?.takeIf { it.isNotEmpty() }
+                        ?: slide.videoUrl?.let { vUrl ->
+                            listOf(VideoOption(1080, "Original", "HD", "MP4 · Direct stream", null, directUrl = vUrl))
+                        }.orEmpty()
+                    if (vOpts.isEmpty()) return@mapIndexedNotNull null
+                    CarouselItem(
+                        index = idx,
+                        id = slideId,
+                        title = "Video ${idx + 1}",
+                        isImage = false,
+                        url = url,
+                        thumbnailUrl = slide.imageUrl,
+                        videoOptions = vOpts,
+                        directVideoUrl = vOpts.first().directUrl ?: slide.videoUrl,
+                        directAudioUrl = parsedDash?.audioUrl,
+                    )
+                } else {
+                    val img = slide.imageUrl ?: return@mapIndexedNotNull null
+                    CarouselItem(
+                        index = idx,
+                        id = slideId,
+                        title = "Photo ${idx + 1}",
+                        isImage = true,
+                        url = img,
+                        thumbnailUrl = img,
+                        imageUrl = img,
+                    )
+                }
+            }
+            buildCarouselMediaPreview(
+                context = null,
+                mediaId = shortcode,
+                url = url,
+                title = title,
+                author = "Instagram",
+                basePlatform = "INSTAGRAM",
+                items = items,
+                usedInstagramAuth = usedAuth,
+            )?.let { return it }
+        }
 
         for (win in windows) {
             dashRegex.findAll(win).forEach { dm ->
@@ -1070,7 +1537,8 @@ object ZarditEngine {
         val jsonStr = InstagramAuth.withTempCookieFile(context) { cookieFile ->
             val req = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
-                addOption("--no-playlist")
+                addOption("--ignore-no-formats-error")
+                addOption("--ignore-errors")
                 addOption("--sleep-requests", "1")
                 addOption("--user-agent", ua)
                 addOption("--cookies", cookieFile.absolutePath)
@@ -1079,33 +1547,8 @@ object ZarditEngine {
         }
         if (jsonStr.isBlank()) return@runCatching null
         val json = JSONObject(jsonStr)
-        val entriesArr = json.optJSONArray("entries")
-        if (entriesArr != null && entriesArr.length() > 0) {
-            val carouselImages = linkedSetOf<String>()
-            for (i in 0 until entriesArr.length()) {
-                val entry = entriesArr.optJSONObject(i) ?: continue
-                bestUncroppedImageFromJson(entry)?.let { carouselImages.add(it) }
-            }
-            if (carouselImages.isNotEmpty()) {
-                val id = json.optString("id").ifBlank { url.hashCode().toString() }
-                val rawTitle = ZarditParser.decodeBasicHtml(json.optString("title").ifBlank { "Instagram Post" })
-                val title = ZarditParser.cleanInstagramTitle(rawTitle, json.optString("uploader"), id)
-                val list = carouselImages.toList()
-                return@runCatching MediaPreview(
-                    mediaId = id,
-                    url = url,
-                    title = title,
-                    author = "Instagram · ${list.size} image${if (list.size == 1) "" else "s"}",
-                    platform = "INSTAGRAM · IMAGE",
-                    durationText = "${list.size} image${if (list.size == 1) "" else "s"}",
-                    thumbnailUrl = list.first(),
-                    videoOptions = emptyList(),
-                    audioOptions = emptyList(),
-                    imageUrls = list,
-                    usedInstagramAuth = true,
-                    sanitizedTitle = ZarditParser.sanitizeTitle(title, "Instagram_$id"),
-                )
-            }
+        parseCarouselEntriesJson(context, json, url, usedInstagramAuth = true)?.let {
+            return@runCatching it
         }
         val formatsArr = json.optJSONArray("formats")
         val durationSec = json.optInt("duration", 0)
@@ -1279,17 +1722,11 @@ object ZarditEngine {
 
             if (execOut.isNotBlank()) {
                 val json = JSONObject(execOut)
+                parseCarouselEntriesJson(context, json, url, usedInstagramAuth = useIgCookies)?.let {
+                    return it
+                }
                 val urls = linkedSetOf<String>()
-                val entries = json.optJSONArray("entries")
-                if (entries != null) {
-                    for (i in 0 until entries.length()) {
-                        val obj = entries.optJSONObject(i) ?: continue
-                        bestUncroppedImageFromJson(obj)?.let { urls.add(it) }
-                    }
-                }
-                if (urls.isEmpty()) {
-                    bestUncroppedImageFromJson(json)?.let { urls.add(it) }
-                }
+                bestUncroppedImageFromJson(json)?.let { urls.add(it) }
                 DiagnosticLog.log("ImageFallback", "useCookies=$useIgCookies found=${urls.size}")
                 if (urls.isNotEmpty()) {
                     val platform = json.optString("extractor_key", detectPlatformName(url))
@@ -1320,7 +1757,7 @@ object ZarditEngine {
             }
         }
 
-        return fetchWebMetaFallback(url)
+        return fetchWebMetaFallback(url, context)
     }
 
     private fun parseDashManifest(rawXml: String): ParsedDashManifest? =
@@ -1345,7 +1782,7 @@ object ZarditEngine {
         }
     }.getOrNull()
 
-    private fun fetchWebMetaFallback(url: String): MediaPreview? {
+    private fun fetchWebMetaFallback(url: String, context: Context? = null): MediaPreview? {
         val isThreads = detectPlatformName(url) == "Threads"
         if (isThreads && System.currentTimeMillis() < threadsRateLimitedUntilMs) {
             return null
@@ -1453,6 +1890,65 @@ object ZarditEngine {
                     ZarditParser.decodeBasicHtml(meta["og:title"] ?: platform).substringBefore(" (@").ifBlank { platform }
                 } else {
                     ZarditParser.decodeBasicHtml(meta["og:title"] ?: platform)
+                }
+
+                // Multi-slide Threads carousels (photo+video or multi-video) come from embed HTML in slide order
+                val threadsSlides = if (isThreads) {
+                    threadsEmbedHtml?.let { ZarditParser.extractThreadsEmbedSlides(it) }.orEmpty()
+                } else {
+                    emptyList()
+                }
+                if (isThreads && threadsSlides.size > 1) {
+                    val mediaId = postShortcode ?: url.hashCode().toString()
+                    val singleVideoDash = if (threadsSlides.count { it.isVideo } == 1) {
+                        windows.firstNotNullOfOrNull { win ->
+                            dashManifestRegex.findAll(win).firstNotNullOfOrNull { dm ->
+                                parseDashManifest(dm.groupValues[1].unescapeJsonUrl().replace("\\n", "\n"))
+                                    ?.takeIf { it.videoOptions.isNotEmpty() }
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val items = threadsSlides.mapIndexed { idx, slide ->
+                        val slideId = "${mediaId}_${idx + 1}"
+                        if (slide.isVideo) {
+                            val opts = singleVideoDash?.videoOptions ?: listOf(
+                                VideoOption(720, "720p", "HD", "MP4 · Direct stream", null, directUrl = slide.url),
+                            )
+                            CarouselItem(
+                                index = idx,
+                                id = slideId,
+                                title = "Video ${idx + 1}",
+                                isImage = false,
+                                url = threadsPostUrl ?: url,
+                                thumbnailUrl = imgUrl,
+                                videoOptions = opts,
+                                directVideoUrl = opts.firstOrNull()?.directUrl ?: slide.url,
+                                directAudioUrl = singleVideoDash?.audioUrl,
+                            )
+                        } else {
+                            CarouselItem(
+                                index = idx,
+                                id = slideId,
+                                title = "Photo ${idx + 1}",
+                                isImage = true,
+                                url = slide.url,
+                                thumbnailUrl = slide.url,
+                                imageUrl = slide.url,
+                            )
+                        }
+                    }
+                    buildCarouselMediaPreview(
+                        context = context,
+                        mediaId = mediaId,
+                        url = url,
+                        title = title,
+                        author = author,
+                        basePlatform = platform,
+                        items = items,
+                        usedInstagramAuth = false,
+                    )?.let { return@runCatching it }
                 }
 
                 // Prefer full multi-quality DASH manifest when Threads provides it
@@ -1896,7 +2392,7 @@ object ZarditEngine {
         audioOption: AudioOption?,
         imageFormat: ImageFormat = ImageFormat.ORIGINAL,
     ): String = when (mode) {
-        DownloadMode.VIDEO -> if (videoHeight != null && videoHeight > 0) "${videoHeight}p" else "original"
+        DownloadMode.VIDEO, DownloadMode.MIXED -> if (videoHeight != null && videoHeight > 0) "${videoHeight}p" else "original"
         DownloadMode.AUDIO -> when {
             audioOption?.requiresFfmpeg == true && audioOption.bitrateKbps != null -> "${audioOption.bitrateKbps}kbps"
             audioOption?.isOriginal == true -> "original"
@@ -1910,7 +2406,7 @@ object ZarditEngine {
         audioOption: AudioOption?,
         imageFormat: ImageFormat = ImageFormat.ORIGINAL,
     ): String = when (mode) {
-        DownloadMode.VIDEO -> "mp4"
+        DownloadMode.VIDEO, DownloadMode.MIXED -> "mp4"
         DownloadMode.AUDIO -> audioOption?.ext ?: "m4a"
         DownloadMode.IMAGE -> imageFormat.ext
     }
@@ -1923,7 +2419,6 @@ object ZarditEngine {
         treeUri: Uri?,
     ): String? {
         if (mediaId.isBlank()) return null
-        val shortPrefix = if (mediaId.length >= 11) mediaId.take(11) else mediaId
         val qualityMarker = "[$qualityTag]"
 
         if (treeUri != null) {
@@ -1941,7 +2436,7 @@ object ZarditEngine {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val projection = arrayOf(MediaStore.Downloads.DISPLAY_NAME)
             val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-            val args = arrayOf("%Zardit%", "%$qualityMarker%[$shortPrefix%.$extension")
+            val args = arrayOf("%Zardit%", "%$qualityMarker%[%.$extension")
             runCatching {
                 context.contentResolver.query(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -1950,9 +2445,11 @@ object ZarditEngine {
                     args,
                     null,
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val name = cursor.getString(0)
-                        return "Downloads/Zardit/$name"
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(0) ?: continue
+                        if (ZarditParser.matchesExistingDownloadName(name, mediaId, qualityTag, extension)) {
+                            return "Downloads/Zardit/$name"
+                        }
                     }
                 }
             }
@@ -2094,6 +2591,7 @@ object ZarditEngine {
         shouldKeepWorkDirOnExit: () -> Boolean = { false },
         coverUrl: String? = null,
         artistName: String? = null,
+        customMediaId: String? = null,
         onProgress: (Float, String) -> Unit,
     ): SaveResult {
         val qTag = qualityTag(mode, videoHeight, audioOption)
@@ -2119,8 +2617,10 @@ object ZarditEngine {
 
         try {
             val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) }
-            val mediaId = Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
-                .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()
+            val mediaId = customMediaId?.takeIf { it.isNotBlank() }
+                ?: Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
+                    .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()
+            val idTemplate = customMediaId?.takeIf { it.isNotBlank() } ?: "%(id)s"
 
             if (mode == DownloadMode.AUDIO && !directAudioUrl.isNullOrBlank()) {
                 onProgress(15f, "15% · Awakening Charizard…")
@@ -2211,7 +2711,7 @@ object ZarditEngine {
                     addOption("--no-playlist")
                     addOption("--no-mtime")
                     addOption("-f", formatSpec)
-                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [%(id)s].%(ext)s")
+                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
                 }
                 runRequest(req)
                 val outputFile = workDir.listFiles()
@@ -2247,7 +2747,7 @@ object ZarditEngine {
                     addOption("--no-playlist")
                     addOption("--no-mtime")
                     addOption("-f", formatId)
-                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [%(id)s].%(ext)s")
+                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
                 }
                 runRequest(exactReq)
                 val out = workDir.listFiles()
@@ -2283,9 +2783,7 @@ object ZarditEngine {
 
                     if (vidTemp.isFile && vidTemp.length() > 1024L && audTemp.isFile && audTemp.length() > 1024L) {
                         onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
-                        val id = Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
-                            .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()
-                        val finalName = "${safePrefix ?: "Video"} [$qTag] [$id].mp4"
+                        val finalName = "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4"
                         val muxedOut = File(workDir, finalName)
                         muxOrFallback(vidTemp, audTemp, muxedOut)
                         saveOutputFile(context, muxedOut, mode, treeUri)
@@ -2308,7 +2806,7 @@ object ZarditEngine {
                 if (h > 0) {
                     addOption("-S", "res:$h,proto,vcodec:h264")
                 }
-                addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [%(id)s].%(ext)s")
+                addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
             }
             runRequest(singleReq)
 
@@ -2486,7 +2984,7 @@ object ZarditEngine {
             else -> when (mode) {
                 DownloadMode.AUDIO -> "audio/*"
                 DownloadMode.IMAGE -> "image/*"
-                DownloadMode.VIDEO -> "video/*"
+                DownloadMode.VIDEO, DownloadMode.MIXED -> "video/*"
             }
         }
 

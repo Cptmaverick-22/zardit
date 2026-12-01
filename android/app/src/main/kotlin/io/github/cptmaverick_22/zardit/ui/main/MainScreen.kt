@@ -75,6 +75,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -411,6 +412,8 @@ fun MainScreen(
                         onToggleImage = viewModel::toggleImageIndex,
                         onSelectAllImages = viewModel::selectAllImages,
                         onSelectNoneImages = viewModel::selectNoneImages,
+                        onSelectOnlyCarouselPhotos = viewModel::selectOnlyCarouselPhotos,
+                        onSelectOnlyCarouselVideos = viewModel::selectOnlyCarouselVideos,
                         onTogglePlaylist = viewModel::togglePlaylistIndex,
                         onSelectAllPlaylist = viewModel::selectAllPlaylist,
                         onSelectNonePlaylist = viewModel::selectNonePlaylist,
@@ -865,6 +868,8 @@ private fun HomeTab(
     onToggleImage: (Int) -> Unit,
     onSelectAllImages: () -> Unit,
     onSelectNoneImages: () -> Unit,
+    onSelectOnlyCarouselPhotos: () -> Unit,
+    onSelectOnlyCarouselVideos: () -> Unit,
     onTogglePlaylist: (Int) -> Unit,
     onSelectAllPlaylist: () -> Unit,
     onSelectNonePlaylist: () -> Unit,
@@ -1228,8 +1233,14 @@ private fun HomeTab(
                 }
             }
 
-            // Carousel photo selector
-            if (preview.imageUrls.size > 1) {
+            // Carousel item selector (photos, videos, or mixed photos + videos)
+            val carouselCount = if (preview.carouselItems.isNotEmpty()) preview.carouselItems.size else preview.imageUrls.size
+            if (carouselCount > 1) {
+                val selectorLabel = when {
+                    preview.hasMixedMedia -> "Items: ${ui.selectedImageIndices.size}/$carouselCount"
+                    preview.hasMultiVideo -> "Videos: ${ui.selectedImageIndices.size}/$carouselCount"
+                    else -> "Photos: ${ui.selectedImageIndices.size}/$carouselCount"
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -1245,13 +1256,17 @@ private fun HomeTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Photos: ${ui.selectedImageIndices.size}/${preview.imageUrls.size}",
+                                text = selectorLabel,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = onSelectAllImages) { Text("All") }
-                                TextButton(onClick = onSelectNoneImages) { Text("None") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                TextButton(onClick = onSelectAllImages, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("All") }
+                                if (preview.hasMixedMedia) {
+                                    TextButton(onClick = onSelectOnlyCarouselPhotos, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Photos") }
+                                    TextButton(onClick = onSelectOnlyCarouselVideos, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Videos") }
+                                }
+                                TextButton(onClick = onSelectNoneImages, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("None") }
                             }
                         }
                         Row(
@@ -1260,33 +1275,105 @@ private fun HomeTab(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            preview.imageUrls.forEachIndexed { idx, imgUrl ->
-                                val selected = idx in ui.selectedImageIndices
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                    ),
-                                    modifier = Modifier
-                                        .width(110.dp)
-                                        .clickable { onToggleImage(idx) },
-                                ) {
-                                    Box {
-                                        AsyncImage(
-                                            model = imgUrl,
-                                            contentDescription = "Photo ${idx + 1}",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(110.dp)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                                        )
-                                        Checkbox(
-                                            checked = selected,
-                                            onCheckedChange = { onToggleImage(idx) },
-                                            modifier = Modifier.align(Alignment.TopEnd),
-                                        )
+                            if (preview.carouselItems.isNotEmpty()) {
+                                preview.carouselItems.forEach { item ->
+                                    val selected = item.index in ui.selectedImageIndices
+                                    val thumbModel = item.thumbnailUrl ?: item.imageUrl
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        ),
+                                        modifier = Modifier
+                                            .width(110.dp)
+                                            .clickable { onToggleImage(item.index) },
+                                    ) {
+                                        Box {
+                                            if (!thumbModel.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = thumbModel,
+                                                    contentDescription = item.title,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(110.dp)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(110.dp)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (item.isImage) Icons.Rounded.Image else Icons.Rounded.VideoLibrary,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(32.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (preview.hasMixedMedia || preview.hasMultiVideo) {
+                                                Surface(
+                                                    color = if (item.isImage) {
+                                                        Color.Black.copy(alpha = 0.72f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    },
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (item.isImage) "Photo" else "Video",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (item.isImage) Color.White else MaterialTheme.colorScheme.onPrimary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            Checkbox(
+                                                checked = selected,
+                                                onCheckedChange = { onToggleImage(item.index) },
+                                                modifier = Modifier.align(Alignment.TopEnd),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                preview.imageUrls.forEachIndexed { idx, imgUrl ->
+                                    val selected = idx in ui.selectedImageIndices
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        ),
+                                        modifier = Modifier
+                                            .width(110.dp)
+                                            .clickable { onToggleImage(idx) },
+                                    ) {
+                                        Box {
+                                            AsyncImage(
+                                                model = imgUrl,
+                                                contentDescription = "Photo ${idx + 1}",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(110.dp)
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            )
+                                            Checkbox(
+                                                checked = selected,
+                                                onCheckedChange = { onToggleImage(idx) },
+                                                modifier = Modifier.align(Alignment.TopEnd),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1384,8 +1471,20 @@ private fun HomeTab(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (preview.videoOptions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (preview.hasMixedMedia) {
+                            FilterChip(
+                                selected = ui.downloadMode == DownloadMode.MIXED,
+                                onClick = { onDownloadModeSelected(DownloadMode.MIXED) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(DownloadMode.MIXED.label) },
+                            )
+                        } else if (preview.videoOptions.isNotEmpty()) {
                             FilterChip(
                                 selected = ui.downloadMode == DownloadMode.VIDEO,
                                 onClick = { onDownloadModeSelected(DownloadMode.VIDEO) },
@@ -1405,7 +1504,9 @@ private fun HomeTab(
                                 label = { Text(DownloadMode.AUDIO.label) },
                             )
                         }
-                        if (preview.imageUrls.isNotEmpty() || (preview.isPlaylist && preview.playlistEntries.any { !it.thumbnailUrl.isNullOrBlank() })) {
+                        if ((!preview.hasMixedMedia && preview.imageUrls.isNotEmpty()) ||
+                            (preview.isPlaylist && preview.playlistEntries.any { !it.thumbnailUrl.isNullOrBlank() })
+                        ) {
                             FilterChip(
                                 selected = ui.downloadMode == DownloadMode.IMAGE,
                                 onClick = { onDownloadModeSelected(DownloadMode.IMAGE) },
@@ -1418,6 +1519,65 @@ private fun HomeTab(
                     }
 
                     when (ui.downloadMode) {
+                        DownloadMode.MIXED -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VideoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Video quality",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            preview.videoOptions.forEach { opt ->
+                                FormatOptionRow(
+                                    selected = ui.selectedVideoHeight == opt.height,
+                                    title = opt.label,
+                                    badge = opt.badge,
+                                    subtitle = opt.codecHint,
+                                    trailing = ZarditEngine.formatFileSize(opt.approxSizeBytes),
+                                    onClick = { onVideoHeightSelected(opt.height) },
+                                )
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Image format",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            ImageFormat.entries.forEach { fmt ->
+                                FormatOptionRow(
+                                    selected = ui.selectedImageFormat == fmt,
+                                    title = fmt.label,
+                                    badge = "",
+                                    subtitle = fmt.subtitle,
+                                    trailing = "",
+                                    onClick = { onImageFormatSelected(fmt) },
+                                )
+                            }
+                        }
+
                         DownloadMode.VIDEO -> {
                             preview.videoOptions.forEach { opt ->
                                 FormatOptionRow(
@@ -1598,12 +1758,15 @@ private fun HomeTab(
                     if (!isRunning && !isPaused && ui.preview != null && !isJustCompleted) {
                         val alreadyDownloaded = ui.existingDownloadPath != null
                         val playlistEmpty = ui.preview.isPlaylist && ui.selectedPlaylistIndices.isEmpty()
-                        val imagesEmpty = ui.downloadMode == DownloadMode.IMAGE &&
-                            ui.preview.imageUrls.isNotEmpty() &&
+                        val carouselEmpty = (ui.preview.carouselItems.size > 1 ||
+                            (ui.downloadMode == DownloadMode.IMAGE && ui.preview.imageUrls.size > 1)) &&
                             ui.selectedImageIndices.isEmpty()
+                        val audioNoVideos = ui.preview.carouselItems.isNotEmpty() &&
+                            ui.downloadMode == DownloadMode.AUDIO &&
+                            ui.preview.carouselItems.none { it.index in ui.selectedImageIndices && !it.isImage }
                         Button(
                             onClick = onTriggerDownload,
-                            enabled = !alreadyDownloaded && !playlistEmpty && !imagesEmpty,
+                            enabled = !alreadyDownloaded && !playlistEmpty && !carouselEmpty && !audioNoVideos,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -1619,6 +1782,8 @@ private fun HomeTab(
                             val buttonText = when {
                                 alreadyDownloaded -> "Already Downloaded"
                                 ui.preview.isPlaylist -> "Download (${ui.selectedPlaylistIndices.size} selected)"
+                                ui.preview.carouselItems.size > 1 ->
+                                    "Download (${ui.selectedImageIndices.size} selected)"
                                 ui.downloadMode == DownloadMode.IMAGE && ui.preview.imageUrls.size > 1 ->
                                     "Download (${ui.selectedImageIndices.size} selected)"
                                 else -> "Download"

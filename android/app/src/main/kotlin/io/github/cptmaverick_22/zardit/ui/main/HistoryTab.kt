@@ -4,6 +4,8 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -133,6 +135,24 @@ internal fun shareHistoryMedia(context: Context, item: HistoryItem) {
 
 internal fun openDownloadsFolder(context: Context, treeUri: Uri?, folderDocId: String = "primary:Download/Zardit"): Boolean {
     val directoryType = DocumentsContract.Document.MIME_TYPE_DIR
+    val documentsUiPackages = listOf("com.google.android.documentsui", "com.android.documentsui")
+
+    fun directoryIntents(docUri: Uri, grantReadPermission: Boolean): List<Intent> {
+        fun buildIntent(pkg: String?): Intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(docUri, directoryType)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
+            }
+            if (grantReadPermission) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (pkg != null) {
+                setPackage(pkg)
+            }
+        }
+        return documentsUiPackages.map { buildIntent(it) } + buildIntent(null)
+    }
+
     val candidates = buildList {
         if (treeUri != null) {
             val docUri = runCatching {
@@ -142,30 +162,26 @@ internal fun openDownloadsFolder(context: Context, treeUri: Uri?, folderDocId: S
                 )
             }.getOrNull()
             if (docUri != null) {
-                add(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(docUri, directoryType)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                )
+                addAll(directoryIntents(docUri, grantReadPermission = true))
             }
         } else {
-            // Public Downloads/Zardit lives under the primary external storage
-            // provider, so Files/DocumentsUI can open it without SAF access.
+            @Suppress("DEPRECATION")
+            runCatching {
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "Zardit",
+                ).mkdirs()
+            }
+            // Use a document URI (not an ungranted tree URI) without FLAG_GRANT_READ_URI_PERMISSION,
+            // otherwise AMS rejects the grant check and falls back to generic Downloads.
             val docUri = runCatching {
-                val tree = DocumentsContract.buildTreeDocumentUri(
+                DocumentsContract.buildDocumentUri(
                     "com.android.externalstorage.documents",
-                    "primary:Download",
+                    folderDocId,
                 )
-                DocumentsContract.buildDocumentUriUsingTree(tree, folderDocId)
             }.getOrNull()
             if (docUri != null) {
-                add(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(docUri, directoryType)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                )
+                addAll(directoryIntents(docUri, grantReadPermission = false))
             }
         }
         add(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))

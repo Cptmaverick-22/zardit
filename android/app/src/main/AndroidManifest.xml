@@ -13,6 +13,12 @@
 
     <queries>
         <package android:name="io.github.cptmaverick_22.zardit.ffmpeg" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.android.documentsui" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="vnd.android.document/directory" />
+        </intent>
     </queries>
 
     <application

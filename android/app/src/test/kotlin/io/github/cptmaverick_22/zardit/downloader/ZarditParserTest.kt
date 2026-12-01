@@ -292,4 +292,49 @@ class ZarditParserTest {
         assertTrue(ZarditParser.isCroppedMediaUrl("https://scontent.xx.fbcdn.net/v/a.jpg?stp=dst-jpg_e35_s150x150"))
         assertFalse(ZarditParser.isCroppedMediaUrl("https://scontent.xx.fbcdn.net/v/t51.2885-15/full.jpg"))
     }
+
+    @Test
+    fun matchesExistingDownloadName_doesNotConfuseCarouselSlides() {
+        val slide1 = "Post by mosalah [orig] [DgaKyMxDofb_1].jpg"
+        assertTrue(ZarditParser.matchesExistingDownloadName(slide1, "DgaKyMxDofb_1", "orig", "jpg"))
+        assertFalse(ZarditParser.matchesExistingDownloadName(slide1, "DgaKyMxDofb_2", "orig", "jpg"))
+        assertFalse(ZarditParser.matchesExistingDownloadName(slide1, "DgaKyMxDofb_6", "orig", "jpg"))
+        assertFalse(ZarditParser.matchesExistingDownloadName(slide1, "DgaKyMxDofb", "orig", "jpg"))
+    }
+
+    @Test
+    fun extractInstagramCarouselSlides_preservesMixedImagesAndVideosInOrder() {
+        val html = """
+            <script>{"code":"MIXED123","carousel_media":[
+              {"image_versions2":{"candidates":[{"width":1080,"height":1350,"url":"https:\/\/scontent.cdninstagram.com\/p1.jpg"}]}},
+              {"image_versions2":{"candidates":[{"width":1080,"height":1350,"url":"https:\/\/scontent.cdninstagram.com\/v2_poster.jpg"}]},
+               "video_versions":[{"url":"https:\/\/scontent.cdninstagram.com\/v2.mp4","width":1080,"height":1350}]},
+              {"image_versions2":{"candidates":[{"width":1080,"height":1350,"url":"https:\/\/scontent.cdninstagram.com\/p3.jpg"}]}}
+            ]}</script>
+        """.trimIndent()
+        val slides = ZarditParser.extractInstagramCarouselSlides(html, "MIXED123")
+        assertEquals(3, slides.size)
+        assertFalse(slides[0].isVideo)
+        assertEquals("https://scontent.cdninstagram.com/p1.jpg", slides[0].imageUrl)
+        assertTrue(slides[1].isVideo)
+        assertEquals("https://scontent.cdninstagram.com/v2.mp4", slides[1].videoUrl)
+        assertEquals("https://scontent.cdninstagram.com/v2_poster.jpg", slides[1].imageUrl)
+        assertFalse(slides[2].isVideo)
+        assertEquals("https://scontent.cdninstagram.com/p3.jpg", slides[2].imageUrl)
+    }
+
+    @Test
+    fun extractThreadsEmbedSlides_preservesMixedVideoAndPhotoOrder() {
+        val embed = """
+            <div class="AvatarContainer"><img src="https://scontent.cdninstagram.com/av.jpg" width="36" height="36" /></div>
+            <div class="MediaScrollImageContainer"><video><source src="https://instagram.fna.fbcdn.net/v1.mp4" /></video></div>
+            <div class="MediaScrollImageContainer"><img src="https://scontent.cdninstagram.com/p2.jpg" height="300" /></div>
+            <div class="MediaScrollImageContainer"><video><source src="https://instagram.fna.fbcdn.net/v3.mp4" /></video></div>
+        """.trimIndent()
+        val slides = ZarditParser.extractThreadsEmbedSlides(embed)
+        assertEquals(3, slides.size)
+        assertEquals(true to "https://instagram.fna.fbcdn.net/v1.mp4", slides[0].isVideo to slides[0].url)
+        assertEquals(false to "https://scontent.cdninstagram.com/p2.jpg", slides[1].isVideo to slides[1].url)
+        assertEquals(true to "https://instagram.fna.fbcdn.net/v3.mp4", slides[2].isVideo to slides[2].url)
+    }
 }

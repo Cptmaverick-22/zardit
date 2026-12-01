@@ -22,6 +22,7 @@ enum class DownloadMode(val label: String) {
     VIDEO("Video (MP4)"),
     AUDIO("Audio"),
     IMAGE("Image"),
+    MIXED("Video & Photos"),
 }
 
 enum class ImageFormat(val id: String, val label: String, val subtitle: String, val ext: String) {
@@ -62,6 +63,19 @@ data class PlaylistEntry(
     val thumbnailUrl: String?,
 )
 
+data class CarouselItem(
+    val index: Int,
+    val id: String,
+    val title: String,
+    val isImage: Boolean,
+    val url: String,
+    val thumbnailUrl: String?,
+    val imageUrl: String? = null,
+    val videoOptions: List<VideoOption> = emptyList(),
+    val directVideoUrl: String? = null,
+    val directAudioUrl: String? = null,
+)
+
 data class MediaPreview(
     val mediaId: String,
     val url: String,
@@ -75,11 +89,21 @@ data class MediaPreview(
     val imageUrls: List<String> = emptyList(),
     val isPlaylist: Boolean = false,
     val playlistEntries: List<PlaylistEntry> = emptyList(),
+    val carouselItems: List<CarouselItem> = emptyList(),
     val directVideoUrl: String? = null,
     val directAudioUrl: String? = null,
     val usedInstagramAuth: Boolean = false,
     val sanitizedTitle: String = title,
-)
+) {
+    val hasMixedMedia: Boolean
+        get() = carouselItems.any { it.isImage } && carouselItems.any { !it.isImage }
+
+    val hasMultiVideo: Boolean
+        get() = carouselItems.count { !it.isImage } > 1 && carouselItems.none { it.isImage }
+
+    val hasCarousel: Boolean
+        get() = carouselItems.size > 1
+}
 
 data class SaveResult(
     val fileName: String,

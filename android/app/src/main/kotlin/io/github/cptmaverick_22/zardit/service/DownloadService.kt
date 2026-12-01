@@ -109,6 +109,11 @@ class DownloadService : Service() {
                 val batchTitles = intent.getStringArrayListExtra(EXTRA_BATCH_TITLES).orEmpty()
                 val batchIds = intent.getStringArrayListExtra(EXTRA_BATCH_IDS).orEmpty()
                 val batchThumbs = intent.getStringArrayListExtra(EXTRA_BATCH_THUMBS).orEmpty()
+                val batchKinds = intent.getStringArrayListExtra(EXTRA_BATCH_KINDS).orEmpty()
+                val batchDirectVideos = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_VIDEOS).orEmpty()
+                val batchDirectAudios = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_AUDIOS).orEmpty()
+                val batchFormatIds = intent.getStringArrayListExtra(EXTRA_BATCH_FORMAT_IDS).orEmpty()
+                val batchNeedsMux = intent.getBooleanArrayExtra(EXTRA_BATCH_NEEDS_MUX) ?: BooleanArray(0)
                 val thumbnailUrl = intent.getStringExtra(EXTRA_THUMBNAIL_URL)
                 val directVideoUrl = intent.getStringExtra(EXTRA_DIRECT_VIDEO_URL)
                 val directAudioUrl = intent.getStringExtra(EXTRA_DIRECT_AUDIO_URL)
@@ -137,6 +142,11 @@ class DownloadService : Service() {
                     batchTitles = batchTitles,
                     batchIds = batchIds,
                     batchThumbs = batchThumbs,
+                    batchKinds = batchKinds,
+                    batchDirectVideos = batchDirectVideos,
+                    batchDirectAudios = batchDirectAudios,
+                    batchFormatIds = batchFormatIds,
+                    batchNeedsMux = batchNeedsMux,
                     thumbnailUrl = thumbnailUrl,
                     directVideoUrl = directVideoUrl,
                     directAudioUrl = directAudioUrl,
@@ -165,6 +175,11 @@ class DownloadService : Service() {
         batchTitles: List<String>,
         batchIds: List<String>,
         batchThumbs: List<String>,
+        batchKinds: List<String> = emptyList(),
+        batchDirectVideos: List<String> = emptyList(),
+        batchDirectAudios: List<String> = emptyList(),
+        batchFormatIds: List<String> = emptyList(),
+        batchNeedsMux: BooleanArray = BooleanArray(0),
         thumbnailUrl: String?,
         directVideoUrl: String?,
         directAudioUrl: String?,
@@ -272,9 +287,16 @@ class DownloadService : Service() {
                         )
                     }
                     if (!cancelled.get() && !paused.get()) {
+                        val summary = when {
+                            imageUrls.size > 1 && downloadedSlides > 0 ->
+                                "$downloadedSlides image${if (downloadedSlides == 1) "" else "s"} saved (latest: $lastLocation)"
+                            imageUrls.size > 1 ->
+                                "All ${imageUrls.size} images already saved (latest: $lastLocation)"
+                            else -> lastLocation
+                        }
                         finishCompleted(
                             title = title,
-                            savedLocation = lastLocation,
+                            savedLocation = summary,
                             alreadyExisted = downloadedSlides == 0,
                             contentUri = if (imageUrls.size == 1) lastContentUri else null,
                             fileName = if (imageUrls.size == 1) lastFileName else "",
@@ -286,8 +308,7 @@ class DownloadService : Service() {
                 if (batchUrls.isNotEmpty()) {
                     var lastLocation = ""
                     var downloadedCount = 0
-                    val qTag = ZarditEngine.qualityTag(mode, videoHeight, audioOption, imageFormat)
-                    val ext = ZarditEngine.targetExtension(mode, audioOption, imageFormat)
+                    val basePlatform = platform.substringBefore(" · ")
                     var pendingPreview: Deferred<MediaPreview?>? = null
 
                     batchUrls.forEachIndexed { idx, itemUrl ->
@@ -296,13 +317,29 @@ class DownloadService : Service() {
                         val itemTitle = batchTitles.getOrElse(idx) { "Item ${idx + 1}" }
                         val itemId = batchIds.getOrElse(idx) { "${mediaId}_${idx + 1}" }
                         val itemThumb = batchThumbs.getOrNull(idx) ?: thumbnailUrl
+                        val itemKind = batchKinds.getOrNull(idx)
+                        val itemIsImage = itemKind == "image" || mode == DownloadMode.IMAGE
+                        val itemMode = when {
+                            itemIsImage -> DownloadMode.IMAGE
+                            mode == DownloadMode.AUDIO -> DownloadMode.AUDIO
+                            else -> DownloadMode.VIDEO
+                        }
+                        val itemQTag = ZarditEngine.qualityTag(itemMode, videoHeight, audioOption, imageFormat)
+                        val itemExt = ZarditEngine.targetExtension(itemMode, audioOption, imageFormat)
+                        val itemPlatform = "$basePlatform · ${
+                            when (itemMode) {
+                                DownloadMode.IMAGE -> "IMAGE"
+                                DownloadMode.AUDIO -> "AUDIO"
+                                else -> "VIDEO"
+                            }
+                        }"
                         val prefix = "[${idx + 1}/${batchUrls.size}] "
 
                         val existing = ZarditEngine.findExistingDownload(
                             context = applicationContext,
                             mediaId = itemId,
-                            qualityTag = qTag,
-                            extension = ext,
+                            qualityTag = itemQTag,
+                            extension = itemExt,
                             treeUri = treeUri,
                         )
                         if (existing != null) {
@@ -311,9 +348,15 @@ class DownloadService : Service() {
                             return@forEachIndexed
                         }
 
-                        // Resolve the first item up front; later items were resolved while the
-                        // previous one transferred.
-                        if (idx == 0 && mode != DownloadMode.IMAGE) {
+                        val preDirectVideo = batchDirectVideos.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        val preDirectAudio = batchDirectAudios.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        val preFormatId = batchFormatIds.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        val preNeedsMux = batchNeedsMux.getOrNull(idx) ?: false
+                        val hasPreResolvedMedia = preDirectVideo != null || preDirectAudio != null || preFormatId != null
+
+                        // Resolve the first item up front when not pre-resolved (e.g. flat playlists);
+                        // later items are resolved while the previous one transfers.
+                        if (idx == 0 && !itemIsImage && !hasPreResolvedMedia) {
                             pendingPreview = async(Dispatchers.IO) {
                                 runCatching {
                                     ZarditEngine.fetchPreview(applicationContext, itemUrl)
@@ -330,22 +373,25 @@ class DownloadService : Service() {
                         // Only overlap while this item transfers directly: the Android yt-dlp
                         // wrapper is a shared instance, so a preview never runs beside an extraction.
                         val canTransferDirectly =
-                            (mode == DownloadMode.VIDEO && !preparedVideo?.directUrl.isNullOrBlank()) ||
-                                (mode == DownloadMode.AUDIO && !prepared?.directAudioUrl.isNullOrBlank())
-                        if (idx + 1 < batchUrls.size && canTransferDirectly && !cancelled.get() && !paused.get()) {
+                            (itemMode == DownloadMode.VIDEO && (preDirectVideo != null || !preparedVideo?.directUrl.isNullOrBlank())) ||
+                                (itemMode == DownloadMode.AUDIO && (preDirectAudio != null || !prepared?.directAudioUrl.isNullOrBlank()))
+                        if (idx + 1 < batchUrls.size && !hasPreResolvedMedia && canTransferDirectly && !cancelled.get() && !paused.get()) {
                             val nextUrl = batchUrls[idx + 1]
-                            pendingPreview = async(Dispatchers.IO) {
-                                runCatching {
-                                    ZarditEngine.fetchPreview(applicationContext, nextUrl)
-                                }.getOrNull()
+                            val nextIsImg = batchKinds.getOrNull(idx + 1) == "image"
+                            if (!nextIsImg) {
+                                pendingPreview = async(Dispatchers.IO) {
+                                    runCatching {
+                                        ZarditEngine.fetchPreview(applicationContext, nextUrl)
+                                    }.getOrNull()
+                                }
                             }
                         }
 
-                        val saved = if (mode == DownloadMode.IMAGE) {
+                        val saved = if (itemIsImage) {
                             ZarditEngine.downloadImage(
                                 context = applicationContext,
                                 imageUrl = itemUrl,
-                                title = itemTitle,
+                                title = customTitle ?: itemTitle,
                                 mediaId = itemId,
                                 format = imageFormat,
                                 treeUri = treeUri,
@@ -358,20 +404,22 @@ class DownloadService : Service() {
                             ZarditEngine.download(
                                 context = applicationContext,
                                 url = itemUrl,
-                                mode = mode,
+                                mode = itemMode,
                                 videoHeight = videoHeight,
                                 audioOption = audioOption,
                                 treeUri = treeUri,
                                 processId = pid,
-                                customTitle = itemTitle,
-                                directVideoUrl = if (mode == DownloadMode.VIDEO) preparedVideo?.directUrl else null,
-                                directAudioUrl = prepared?.directAudioUrl,
-                                formatId = preparedVideo?.formatId,
-                                needsAudioMux = preparedVideo?.needsAudioMux ?: false,
+                                customTitle = customTitle ?: itemTitle,
+                                customMediaId = if (batchIds.isNotEmpty()) itemId else null,
+                                directVideoUrl = if (itemMode == DownloadMode.VIDEO) preDirectVideo ?: preparedVideo?.directUrl else null,
+                                directAudioUrl = preDirectAudio ?: prepared?.directAudioUrl,
+                                formatId = preFormatId ?: preparedVideo?.formatId,
+                                needsAudioMux = if (hasPreResolvedMedia) preNeedsMux else (preparedVideo?.needsAudioMux ?: false),
+                                useInstagramCookies = useInstagramCookies,
                                 resumeDir = resumeWorkDir,
                                 shouldKeepWorkDirOnExit = { paused.get() },
                                 coverUrl = itemThumb?.takeIf { it.isNotBlank() } ?: thumbnailUrl,
-                                artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
+                                artistName = basePlatform.takeIf { it.isNotBlank() },
                             ) { pct, status ->
                                 updateProgress(title, pct, "$prefix$status")
                             }
@@ -379,19 +427,19 @@ class DownloadService : Service() {
                         if (cancelled.get() || paused.get()) return@launch
                         downloadedCount++
                         lastLocation = saved.savedLocation
-                        val historyId = "${itemId}_${qTag}_$ext"
+                        val historyId = "${itemId}_${itemQTag}_$itemExt"
                         val thumbPath = ZarditEngine.cacheHistoryThumbnail(
                             applicationContext,
                             historyId,
-                            if (mode == DownloadMode.IMAGE) itemUrl else itemThumb,
+                            if (itemIsImage) itemUrl else itemThumb,
                         )
                         historyStore.add(
                             HistoryItem(
                                 id = historyId,
                                 mediaId = itemId,
                                 title = itemTitle,
-                                platform = platform,
-                                qualityLabel = if (mode == DownloadMode.IMAGE) imageFormat.label else qTag,
+                                platform = itemPlatform,
+                                qualityLabel = if (itemIsImage) imageFormat.label else itemQTag,
                                 fileName = saved.fileName,
                                 savedLocation = saved.savedLocation,
                                 contentUri = saved.contentUri,
@@ -644,6 +692,11 @@ class DownloadService : Service() {
         private const val EXTRA_BATCH_TITLES = "extra_batch_titles"
         private const val EXTRA_BATCH_IDS = "extra_batch_ids"
         private const val EXTRA_BATCH_THUMBS = "extra_batch_thumbs"
+        private const val EXTRA_BATCH_KINDS = "extra_batch_kinds"
+        private const val EXTRA_BATCH_DIRECT_VIDEOS = "extra_batch_direct_videos"
+        private const val EXTRA_BATCH_DIRECT_AUDIOS = "extra_batch_direct_audios"
+        private const val EXTRA_BATCH_FORMAT_IDS = "extra_batch_format_ids"
+        private const val EXTRA_BATCH_NEEDS_MUX = "extra_batch_needs_mux"
         private const val EXTRA_THUMBNAIL_URL = "extra_thumbnail_url"
         private const val EXTRA_DIRECT_VIDEO_URL = "extra_direct_video_url"
         private const val EXTRA_DIRECT_AUDIO_URL = "extra_direct_audio_url"
@@ -682,6 +735,11 @@ class DownloadService : Service() {
             batchTitles: List<String> = emptyList(),
             batchIds: List<String> = emptyList(),
             batchThumbs: List<String> = emptyList(),
+            batchKinds: List<String> = emptyList(),
+            batchDirectVideos: List<String> = emptyList(),
+            batchDirectAudios: List<String> = emptyList(),
+            batchFormatIds: List<String> = emptyList(),
+            batchNeedsMux: List<Boolean> = emptyList(),
             thumbnailUrl: String? = null,
             directVideoUrl: String? = null,
             directAudioUrl: String? = null,
@@ -705,6 +763,11 @@ class DownloadService : Service() {
                 putStringArrayListExtra(EXTRA_BATCH_TITLES, ArrayList(batchTitles))
                 putStringArrayListExtra(EXTRA_BATCH_IDS, ArrayList(batchIds))
                 putStringArrayListExtra(EXTRA_BATCH_THUMBS, ArrayList(batchThumbs))
+                putStringArrayListExtra(EXTRA_BATCH_KINDS, ArrayList(batchKinds))
+                putStringArrayListExtra(EXTRA_BATCH_DIRECT_VIDEOS, ArrayList(batchDirectVideos))
+                putStringArrayListExtra(EXTRA_BATCH_DIRECT_AUDIOS, ArrayList(batchDirectAudios))
+                putStringArrayListExtra(EXTRA_BATCH_FORMAT_IDS, ArrayList(batchFormatIds))
+                putExtra(EXTRA_BATCH_NEEDS_MUX, batchNeedsMux.toBooleanArray())
                 putExtra(EXTRA_THUMBNAIL_URL, thumbnailUrl)
                 putExtra(EXTRA_DIRECT_VIDEO_URL, directVideoUrl)
                 putExtra(EXTRA_DIRECT_AUDIO_URL, directAudioUrl)

@@ -259,15 +259,34 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             if (!updated.add(index)) updated.remove(index)
             state.copy(selectedImageIndices = updated)
         }
+        checkDuplicateSelection()
     }
 
     fun selectAllImages() {
-        val total = _uiState.value.preview?.imageUrls?.size ?: return
+        val preview = _uiState.value.preview ?: return
+        val total = maxOf(preview.carouselItems.size, preview.imageUrls.size)
+        if (total == 0) return
         _uiState.update { it.copy(selectedImageIndices = (0 until total).toSet()) }
+        checkDuplicateSelection()
     }
 
     fun selectNoneImages() {
         _uiState.update { it.copy(selectedImageIndices = emptySet()) }
+        checkDuplicateSelection()
+    }
+
+    fun selectOnlyCarouselPhotos() {
+        val items = _uiState.value.preview?.carouselItems ?: return
+        val photoIndices = items.filter { it.isImage }.map { it.index }.toSet()
+        _uiState.update { it.copy(selectedImageIndices = photoIndices) }
+        checkDuplicateSelection()
+    }
+
+    fun selectOnlyCarouselVideos() {
+        val items = _uiState.value.preview?.carouselItems ?: return
+        val videoIndices = items.filter { !it.isImage }.map { it.index }.toSet()
+        _uiState.update { it.copy(selectedImageIndices = videoIndices) }
+        checkDuplicateSelection()
     }
 
     fun togglePlaylistIndex(index: Int) {
@@ -357,15 +376,20 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     val defaultHeight = preview.videoOptions
                         .firstOrNull { it.height <= preferredCap }?.height
                         ?: preview.videoOptions.firstOrNull()?.height
-                    val defaultMode = if (preview.imageUrls.isNotEmpty() && preview.videoOptions.isEmpty()) {
-                        DownloadMode.IMAGE
-                    } else {
-                        DownloadMode.VIDEO
+                    val defaultMode = when {
+                        preview.hasMixedMedia -> DownloadMode.MIXED
+                        preview.imageUrls.isNotEmpty() && preview.videoOptions.isEmpty() -> DownloadMode.IMAGE
+                        else -> DownloadMode.VIDEO
                     }
                     val allPlaylistIndices = if (preview.isPlaylist) {
                         (1..preview.playlistEntries.size).toSet()
                     } else {
                         emptySet()
+                    }
+                    val initialItemSelection = if (preview.carouselItems.isNotEmpty()) {
+                        preview.carouselItems.indices.toSet()
+                    } else {
+                        preview.imageUrls.indices.toSet()
                     }
                     _uiState.update {
                         it.copy(
@@ -375,7 +399,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             downloadMode = defaultMode,
                             selectedVideoHeight = defaultHeight,
                             selectedAudioId = "orig_m4a",
-                            selectedImageIndices = preview.imageUrls.indices.toSet(),
+                            selectedImageIndices = initialItemSelection,
                             selectedPlaylistIndices = allPlaylistIndices,
                             playlistRangeText = "",
                             fetchError = null,
@@ -404,6 +428,49 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val audioOpt = preview.audioOptions.find { it.id == current.selectedAudioId }
+        val treeUri = prefs.getTreeUri()
+
+        if (preview.carouselItems.isNotEmpty()) {
+            val selectedItems = preview.carouselItems.filter { it.index in current.selectedImageIndices }
+            if (selectedItems.isEmpty()) {
+                duplicateCheckJob?.cancel()
+                _uiState.update { it.copy(existingDownloadPath = null) }
+                return
+            }
+            val relevantItems = when (current.downloadMode) {
+                DownloadMode.AUDIO -> selectedItems.filter { !it.isImage }
+                DownloadMode.IMAGE -> if (preview.hasMixedMedia) selectedItems.filter { it.isImage } else selectedItems
+                else -> selectedItems
+            }
+            if (relevantItems.isEmpty()) {
+                duplicateCheckJob?.cancel()
+                _uiState.update { it.copy(existingDownloadPath = null) }
+                return
+            }
+            duplicateCheckJob?.cancel()
+            duplicateCheckJob = viewModelScope.launch(Dispatchers.IO) {
+                val paths = relevantItems.map { item ->
+                    val itemMode = when {
+                        item.isImage || current.downloadMode == DownloadMode.IMAGE -> DownloadMode.IMAGE
+                        current.downloadMode == DownloadMode.AUDIO -> DownloadMode.AUDIO
+                        else -> DownloadMode.VIDEO
+                    }
+                    val qTag = ZarditEngine.qualityTag(itemMode, current.selectedVideoHeight, audioOpt, current.selectedImageFormat)
+                    val ext = ZarditEngine.targetExtension(itemMode, audioOpt, current.selectedImageFormat)
+                    ZarditEngine.findExistingDownload(
+                        context = app,
+                        mediaId = item.id,
+                        qualityTag = qTag,
+                        extension = ext,
+                        treeUri = treeUri,
+                    )
+                }
+                val allExist = paths.all { it != null }
+                _uiState.update { it.copy(existingDownloadPath = if (allExist) paths.first() else null) }
+            }
+            return
+        }
+
         val qTag = ZarditEngine.qualityTag(
             current.downloadMode,
             current.selectedVideoHeight,
@@ -415,21 +482,38 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             audioOpt,
             current.selectedImageFormat,
         )
-        val lookupId = if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.size > 1) {
-            val firstIdx = current.selectedImageIndices.minOrNull() ?: 0
-            "${preview.mediaId}_${firstIdx + 1}"
-        } else {
-            preview.mediaId
+        if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.size > 1) {
+            val selectedIdxs = current.selectedImageIndices.sorted()
+            if (selectedIdxs.isEmpty()) {
+                duplicateCheckJob?.cancel()
+                _uiState.update { it.copy(existingDownloadPath = null) }
+                return
+            }
+            duplicateCheckJob?.cancel()
+            duplicateCheckJob = viewModelScope.launch(Dispatchers.IO) {
+                val paths = selectedIdxs.map { idx ->
+                    ZarditEngine.findExistingDownload(
+                        context = app,
+                        mediaId = "${preview.mediaId}_${idx + 1}",
+                        qualityTag = qTag,
+                        extension = ext,
+                        treeUri = treeUri,
+                    )
+                }
+                val allExist = paths.all { it != null }
+                _uiState.update { it.copy(existingDownloadPath = if (allExist) paths.first() else null) }
+            }
+            return
         }
 
         duplicateCheckJob?.cancel()
         duplicateCheckJob = viewModelScope.launch(Dispatchers.IO) {
             val existing = ZarditEngine.findExistingDownload(
                 context = app,
-                mediaId = lookupId,
+                mediaId = preview.mediaId,
                 qualityTag = qTag,
                 extension = ext,
-                treeUri = prefs.getTreeUri(),
+                treeUri = treeUri,
             )
             _uiState.update { it.copy(existingDownloadPath = existing) }
         }
@@ -450,7 +534,77 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         val mediaKind = when (current.downloadMode) {
             DownloadMode.AUDIO -> "AUDIO"
             DownloadMode.IMAGE -> "IMAGE"
+            DownloadMode.MIXED -> "MIXED"
             DownloadMode.VIDEO -> "VIDEO"
+        }
+        val useIgOrFbCookies = preview.usedInstagramAuth ||
+            (ZarditParser.detectPlatformName(preview.url) == "Facebook" && current.isFacebookConnected)
+
+        if (preview.carouselItems.isNotEmpty()) {
+            val selectedItems = preview.carouselItems.filter { it.index in current.selectedImageIndices }
+                .let { list ->
+                    when (current.downloadMode) {
+                        DownloadMode.AUDIO -> list.filter { !it.isImage }
+                        DownloadMode.IMAGE -> if (preview.hasMixedMedia) list.filter { it.isImage } else list
+                        else -> list
+                    }
+                }
+            if (selectedItems.isEmpty()) return
+
+            val batchDirectVideos = mutableListOf<String>()
+            val batchDirectAudios = mutableListOf<String>()
+            val batchFormatIds = mutableListOf<String>()
+            val batchNeedsMux = mutableListOf<Boolean>()
+            val batchUrls = mutableListOf<String>()
+            val batchTitles = mutableListOf<String>()
+            val batchIds = mutableListOf<String>()
+            val batchThumbs = mutableListOf<String>()
+            val batchKinds = mutableListOf<String>()
+
+            selectedItems.forEach { item ->
+                val isImg = item.isImage || current.downloadMode == DownloadMode.IMAGE
+                val matchedVidOpt = if (!isImg) {
+                    item.videoOptions.firstOrNull { it.height == current.selectedVideoHeight }
+                        ?: item.videoOptions.firstOrNull { it.height <= (current.selectedVideoHeight ?: Int.MAX_VALUE) }
+                        ?: item.videoOptions.firstOrNull()
+                } else {
+                    null
+                }
+                batchUrls += if (isImg) (item.imageUrl ?: item.thumbnailUrl ?: item.url) else item.url
+                batchTitles += "${preview.title} (${item.index + 1})"
+                batchIds += item.id
+                batchThumbs += (item.thumbnailUrl ?: item.imageUrl).orEmpty()
+                batchKinds += if (isImg) "image" else "video"
+                batchDirectVideos += (matchedVidOpt?.directUrl ?: item.directVideoUrl).orEmpty()
+                batchDirectAudios += item.directAudioUrl.orEmpty()
+                batchFormatIds += matchedVidOpt?.formatId.orEmpty()
+                batchNeedsMux += matchedVidOpt?.needsAudioMux ?: false
+            }
+
+            DownloadService.start(
+                context = app,
+                url = preview.url,
+                mediaId = preview.mediaId,
+                title = preview.title,
+                platform = "$basePlatform · $mediaKind",
+                mode = current.downloadMode,
+                videoHeight = current.selectedVideoHeight,
+                audioId = current.selectedAudioId,
+                imageFormat = current.selectedImageFormat,
+                batchUrls = batchUrls,
+                batchTitles = batchTitles,
+                batchIds = batchIds,
+                batchThumbs = batchThumbs,
+                batchKinds = batchKinds,
+                batchDirectVideos = batchDirectVideos,
+                batchDirectAudios = batchDirectAudios,
+                batchFormatIds = batchFormatIds,
+                batchNeedsMux = batchNeedsMux,
+                thumbnailUrl = preview.thumbnailUrl,
+                useInstagramCookies = useIgOrFbCookies,
+                customTitle = preview.sanitizedTitle,
+            )
+            return
         }
 
         if (preview.isPlaylist) {
@@ -495,6 +649,31 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
+        if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.size > 1) {
+            val selectedIdxs = current.selectedImageIndices.sorted().filter { it in preview.imageUrls.indices }
+            if (selectedIdxs.isEmpty()) return
+            DownloadService.start(
+                context = app,
+                url = preview.url,
+                mediaId = preview.mediaId,
+                title = preview.title,
+                platform = "$basePlatform · IMAGE",
+                mode = DownloadMode.IMAGE,
+                videoHeight = null,
+                audioId = null,
+                imageFormat = current.selectedImageFormat,
+                batchUrls = selectedIdxs.map { preview.imageUrls[it] },
+                batchTitles = selectedIdxs.map { "${preview.title} (${it + 1})" },
+                batchIds = selectedIdxs.map { "${preview.mediaId}_${it + 1}" },
+                batchThumbs = selectedIdxs.map { preview.imageUrls[it] },
+                batchKinds = List(selectedIdxs.size) { "image" },
+                thumbnailUrl = preview.thumbnailUrl,
+                useInstagramCookies = useIgOrFbCookies,
+                customTitle = preview.sanitizedTitle,
+            )
+            return
+        }
+
         val chosenImages = if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.isNotEmpty()) {
             preview.imageUrls.filterIndexed { idx, _ -> idx in current.selectedImageIndices }
                 .ifEmpty { return }
@@ -517,8 +696,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             thumbnailUrl = preview.thumbnailUrl ?: chosenImages.firstOrNull(),
             directVideoUrl = selectedVidOpt?.directUrl ?: preview.directVideoUrl,
             directAudioUrl = preview.directAudioUrl,
-            useInstagramCookies = preview.usedInstagramAuth ||
-                (ZarditParser.detectPlatformName(preview.url) == "Facebook" && current.isFacebookConnected),
+            useInstagramCookies = useIgOrFbCookies,
             customTitle = preview.sanitizedTitle,
             formatId = selectedVidOpt?.formatId,
             needsAudioMux = selectedVidOpt?.needsAudioMux ?: false,

@@ -29,6 +29,18 @@ data class ThreadsEmbedMedia(
     val imageUrls: List<String>,
 )
 
+data class ThreadsEmbedSlide(
+    val isVideo: Boolean,
+    val url: String,
+)
+
+data class CarouselHtmlSlide(
+    val isVideo: Boolean,
+    val imageUrl: String?,
+    val videoDashXml: String? = null,
+    val videoUrl: String? = null,
+)
+
 object ZarditParser {
 
     private val noteResRegex = Regex("""^(\d{3,4})p""", RegexOption.IGNORE_CASE)
@@ -99,23 +111,28 @@ object ZarditParser {
      * slides are never skipped. Returns an empty list when the page has no
      * recognisable carousel.
      */
-    fun extractInstagramCarouselImages(html: String, shortcode: String): List<String> {
+    fun extractInstagramCarouselImages(html: String, shortcode: String): List<String> =
+        extractInstagramCarouselSlides(html, shortcode)
+            .filter { !it.isVideo }
+            .mapNotNull { it.imageUrl }
+
+    fun extractInstagramCarouselSlides(html: String, shortcode: String): List<CarouselHtmlSlide> {
         if (html.isBlank()) return emptyList()
         val anchor = Regex("\"code\"\\s*:\\s*\"${Regex.escape(shortcode)}\"")
             .find(html)?.range?.first ?: -1
 
-        fun bestNear(marker: Regex): List<String> {
-            var best = emptyList<String>()
+        fun bestNear(marker: Regex): List<CarouselHtmlSlide> {
+            var best = emptyList<CarouselHtmlSlide>()
             var bestDistance = Int.MAX_VALUE
             for (match in marker.findAll(html)) {
                 val open = html.indexOf('[', match.range.first)
                 val close = matchingBracketEnd(html, open) ?: continue
                 val slides = splitTopLevelObjects(html.substring(open + 1, close))
-                val urls = slides.mapNotNull(::bestCarouselSlideImage)
-                if (urls.isEmpty()) continue
+                val parsedSlides = slides.mapNotNull(::parseCarouselHtmlSlide)
+                if (parsedSlides.isEmpty()) continue
                 val distance = if (anchor >= 0) kotlin.math.abs(match.range.first - anchor) else 0
                 if (best.isEmpty() || distance < bestDistance) {
-                    best = urls
+                    best = parsedSlides
                     bestDistance = distance
                 }
             }
@@ -127,12 +144,34 @@ object ZarditParser {
         return bestNear(sidecarMarkerRegex)
     }
 
-    private fun bestCarouselSlideImage(slide: String): String? {
-        val hasVideo = slide.contains("\"video_versions\"") ||
-            slide.contains("\"video_dash_manifest\"") ||
-            Regex(""""video_url"\s*:\s*"https?:""").containsMatchIn(slide)
-        if (hasVideo) return null
+    private fun parseCarouselHtmlSlide(slide: String): CarouselHtmlSlide? {
+        val imageUrl = bestCarouselSlideImageUrl(slide)
+        val dashXml = Regex(""""video_dash_manifest"\s*:\s*"((?:\\.|[^"\\])*)"""")
+            .find(slide)?.groupValues?.getOrNull(1)?.unescapeJsonUrl()?.replace("\\n", "\n")
+            ?.takeIf { it.contains("<Representation") }
+        val versionsUrl = Regex(""""video_versions"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
+            .find(slide)?.groupValues?.getOrNull(1)?.let { block ->
+                Regex(""""url"\s*:\s*"(https?:[^"]+)"""").findAll(block)
+                    .map { it.groupValues[1].unescapeJsonUrl() }
+                    .firstOrNull { it.startsWith("http") }
+            }
+        val directVideoUrl = versionsUrl
+            ?: Regex(""""video_url"\s*:\s*"(https?:[^"]+)"""").find(slide)?.groupValues?.getOrNull(1)?.unescapeJsonUrl()
+                ?.takeIf { it.startsWith("http") }
 
+        val isVideo = dashXml != null || !directVideoUrl.isNullOrBlank()
+        if (isVideo) {
+            return CarouselHtmlSlide(
+                isVideo = true,
+                imageUrl = imageUrl,
+                videoDashXml = dashXml,
+                videoUrl = directVideoUrl,
+            )
+        }
+        return imageUrl?.let { CarouselHtmlSlide(isVideo = false, imageUrl = it) }
+    }
+
+    private fun bestCarouselSlideImageUrl(slide: String): String? {
         val candidates = Regex(
             "image_versions2\"\\s*:\\s*\\{\\s*\"candidates\"\\s*:\\s*\\[(.*?)\\]",
             RegexOption.DOT_MATCHES_ALL,
@@ -393,37 +432,48 @@ object ZarditParser {
      * source and inline post images. The 36dp avatar is skipped so a profile
      * picture is never used as the post thumbnail.
      */
-    fun extractThreadsEmbedMedia(rawHtml: String): ThreadsEmbedMedia {
-        if (rawHtml.isBlank()) return ThreadsEmbedMedia(emptyList(), emptyList())
+    fun extractThreadsEmbedSlides(rawHtml: String): List<ThreadsEmbedSlide> {
+        if (rawHtml.isBlank()) return emptyList()
         val html = decodeBasicHtml(rawHtml)
+        val slides = mutableListOf<ThreadsEmbedSlide>()
+        val seenUrls = mutableSetOf<String>()
 
-        val videoUrls = linkedSetOf<String>()
-        Regex("""<(?:source|video)\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .forEach { match ->
-                val url = canonicalizeMediaUrl(match.groupValues[1])
+        val videoTagSrcRegex = Regex("""<(?:source|video)\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val srcRegex = Regex("""\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val tokenRegex = Regex("""<video\b.*?</video>|<img\b[^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+        tokenRegex.findAll(html).forEach { match ->
+            val token = match.groupValues[0]
+            if (token.startsWith("<video", ignoreCase = true)) {
+                val rawSrc = videoTagSrcRegex.find(token)?.groupValues?.getOrNull(1) ?: return@forEach
+                val url = canonicalizeMediaUrl(rawSrc)
                 val lower = url.lowercase(Locale.US)
-                if (url.startsWith("http") && "rsrc.php" !in lower && "static.cdninstagram.com" !in lower) {
-                    videoUrls.add(url)
+                if (url.startsWith("http") && "rsrc.php" !in lower && "static.cdninstagram.com" !in lower && seenUrls.add(url)) {
+                    slides.add(ThreadsEmbedSlide(isVideo = true, url = url))
+                }
+            } else {
+                val rawSrc = srcRegex.find(token)?.groupValues?.getOrNull(1) ?: return@forEach
+                val url = canonicalizeMediaUrl(rawSrc)
+                val lower = url.lowercase(Locale.US)
+                if (!url.startsWith("http")) return@forEach
+                if ("rsrc.php" in lower || "static.cdninstagram.com" in lower || "profile_pic" in lower) return@forEach
+                val width = Regex("""\bwidth=["']?(\d+)""").find(token)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val height = Regex("""\bheight=["']?(\d+)""").find(token)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                if (width in 1..100 || height in 1..100) return@forEach
+                if (seenUrls.add(url)) {
+                    slides.add(ThreadsEmbedSlide(isVideo = false, url = url))
                 }
             }
-
-        val imageUrls = linkedSetOf<String>()
-        val srcRegex = Regex("""\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { match ->
-            val tag = match.value
-            val rawSrc = srcRegex.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
-            val url = canonicalizeMediaUrl(rawSrc)
-            val lower = url.lowercase(Locale.US)
-            if (!url.startsWith("http")) return@forEach
-            if ("rsrc.php" in lower || "static.cdninstagram.com" in lower || "profile_pic" in lower) return@forEach
-            val width = Regex("""\bwidth=["']?(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            val height = Regex("""\bheight=["']?(\d+)""").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            if (width in 1..100 || height in 1..100) return@forEach
-            imageUrls.add(url)
         }
+        return slides
+    }
 
-        return ThreadsEmbedMedia(videoUrls = videoUrls.toList(), imageUrls = imageUrls.toList())
+    fun extractThreadsEmbedMedia(rawHtml: String): ThreadsEmbedMedia {
+        val slides = extractThreadsEmbedSlides(rawHtml)
+        return ThreadsEmbedMedia(
+            videoUrls = slides.filter { it.isVideo }.map { it.url },
+            imageUrls = slides.filter { !it.isVideo }.map { it.url },
+        )
     }
 
     fun String.unescapeJsonUrl(): String =
@@ -632,6 +682,9 @@ object ZarditParser {
         return ParsedDashManifest(options, audioUrl, audioBytes)
     }
 
+    private val trailingIdBracketRegex = Regex("""\[([^\[\]]+)\]\.[^.]+$""")
+    private val slideSuffixRegex = Regex("""^(.+?)_(\d+)$""")
+
     fun matchesExistingDownloadName(
         fileName: String,
         mediaId: String,
@@ -639,13 +692,28 @@ object ZarditParser {
         extension: String,
     ): Boolean {
         if (mediaId.isBlank()) return false
-        val shortPrefix = if (mediaId.length >= 11) mediaId.take(11) else mediaId
-        val idMarker = "[$mediaId]"
         val qualityMarker = "[$qualityTag]"
         if (!fileName.contains(qualityMarker) || !fileName.endsWith(".$extension", ignoreCase = true)) {
             return false
         }
-        return fileName.contains(idMarker) || (shortPrefix.length >= 10 && fileName.contains("[$shortPrefix"))
+        val fileId = trailingIdBracketRegex.find(fileName)?.groupValues?.getOrNull(1)
+            ?: return fileName.contains("[$mediaId]")
+        if (fileId == mediaId) return true
+
+        val fileMatch = slideSuffixRegex.matchEntire(fileId)
+        val mediaMatch = slideSuffixRegex.matchEntire(mediaId)
+        val fileBase = fileMatch?.groupValues?.get(1) ?: fileId
+        val mediaBase = mediaMatch?.groupValues?.get(1) ?: mediaId
+        val fileSlide = fileMatch?.groupValues?.get(2)
+        val mediaSlide = mediaMatch?.groupValues?.get(2)
+
+        // Never match slide _1 against _2 or against the parent post ID.
+        if (fileSlide != mediaSlide) return false
+        if (fileBase == mediaBase) return true
+        val minLen = minOf(fileBase.length, mediaBase.length)
+        val maxLen = maxOf(fileBase.length, mediaBase.length)
+        return minLen >= 10 && maxLen >= 20 &&
+            (fileBase.startsWith(mediaBase) || mediaBase.startsWith(fileBase))
     }
 
     fun extractMinimalInstagramCookies(rawCookieHeader: String?): Map<String, String> {
