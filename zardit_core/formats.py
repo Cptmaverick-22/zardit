@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -35,6 +36,26 @@ _OG_TAG_RE = re.compile(
     r'|<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
+
+
+def parse_og_meta(raw_html):
+    """Extract first-seen OpenGraph/Twitter meta tags from HTML."""
+
+    meta = {}
+    for match in _OG_TAG_RE.finditer(raw_html or ""):
+        key = (match.group(1) or match.group(4) or "").lower()
+        val = html.unescape(match.group(2) or match.group(3) or "").strip()
+        if key and val and key not in meta:
+            meta[key] = val
+    return meta
+
+
+def is_image_gallery_entries(entries):
+    """True when playlist/carousel entries are all images."""
+
+    return bool(entries) and all(
+        e.get("_zardit_media_kind") == "image" for e in entries
+    )
 
 
 def resolution_label(video_format):

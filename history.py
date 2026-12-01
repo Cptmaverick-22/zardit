@@ -2,6 +2,9 @@
 
 from datetime import datetime
 import json
+import os
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -9,6 +12,7 @@ import config
 
 MAX_HISTORY_ENTRIES = 500
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
+_HISTORY_LOCK = threading.RLock()
 
 
 def history_file():
@@ -61,26 +65,44 @@ def save_thumbnail_bytes(entry_id, data):
 def load_history():
     """Return saved download history entries (newest first)."""
 
-    path = history_file()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    with _HISTORY_LOCK:
+        path = history_file()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
 
-    if not isinstance(data, list):
-        return []
+        if not isinstance(data, list):
+            return []
 
-    return [entry for entry in data if isinstance(entry, dict) and entry.get("file_path")]
+        return [entry for entry in data if isinstance(entry, dict) and entry.get("file_path")]
 
 
 def _write_history(entries):
-    """Persist history entries atomically."""
+    """Persist history entries atomically and prune evicted thumbnails."""
 
-    path = history_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(entries[:MAX_HISTORY_ENTRIES], indent=2), encoding="utf-8")
-    tmp.replace(path)
+    with _HISTORY_LOCK:
+        path = history_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        kept = entries[:MAX_HISTORY_ENTRIES]
+        evicted = entries[MAX_HISTORY_ENTRIES:]
+
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent),
+            prefix=f"{path.stem}.",
+            suffix=".tmp",
+        )
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(kept, handle, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+        for stale in evicted:
+            _delete_thumbnail_file(stale.get("thumbnail_path"))
 
 
 def add_history_entry(
@@ -96,7 +118,7 @@ def add_history_entry(
     thumbnail_bytes=None,
     thumbnail_path=None,
 ):
-    """Record a downloaded video or audio file at the top of history."""
+    """Record a downloaded video, audio, or image file at the top of history."""
 
     if not file_path:
         return None
@@ -111,9 +133,11 @@ def add_history_entry(
             size = None
 
     entry_id = uuid.uuid4().hex[:12]
+    created_thumb = False
     saved_thumb = str(thumbnail_path or "")
     if not saved_thumb and thumbnail_bytes:
         saved_thumb = save_thumbnail_bytes(entry_id, thumbnail_bytes) or ""
+        created_thumb = bool(saved_thumb)
 
     entry = {
         "id": entry_id,
@@ -131,18 +155,26 @@ def add_history_entry(
         "downloaded_at": datetime.now().isoformat(timespec="seconds"),
     }
 
-    entries = []
-    for item in load_history():
-        if item.get("file_path") == resolved:
-            _delete_thumbnail_file(item.get("thumbnail_path"))
-        else:
-            entries.append(item)
-    entries.insert(0, entry)
+    with _HISTORY_LOCK:
+        entries = []
+        replaced_thumbs = []
+        for item in load_history():
+            if item.get("file_path") == resolved:
+                replaced_thumbs.append(item.get("thumbnail_path"))
+            else:
+                entries.append(item)
+        entries.insert(0, entry)
 
-    try:
-        _write_history(entries)
-    except OSError:
-        return None
+        try:
+            _write_history(entries)
+        except OSError:
+            if created_thumb:
+                _delete_thumbnail_file(saved_thumb)
+            return None
+
+        for old_thumb in replaced_thumbs:
+            if old_thumb != saved_thumb:
+                _delete_thumbnail_file(old_thumb)
 
     return entry
 
@@ -170,28 +202,29 @@ def remove_history_entry(entry_id, delete_file=False):
     Returns (removed_entry_or_None, file_deleted_bool).
     """
 
-    entries = load_history()
-    target = None
-    remaining = []
+    with _HISTORY_LOCK:
+        entries = load_history()
+        target = None
+        remaining = []
 
-    for item in entries:
-        if item.get("id") == entry_id and target is None:
-            target = item
-        else:
-            remaining.append(item)
+        for item in entries:
+            if item.get("id") == entry_id and target is None:
+                target = item
+            else:
+                remaining.append(item)
 
-    if target is None:
-        return None, False
+        if target is None:
+            return None, False
 
-    deleted = _delete_disk_file(target.get("file_path")) if delete_file else False
-    _delete_thumbnail_file(target.get("thumbnail_path"))
+        deleted = _delete_disk_file(target.get("file_path")) if delete_file else False
+        _delete_thumbnail_file(target.get("thumbnail_path"))
 
-    try:
-        _write_history(remaining)
-    except OSError:
-        pass
+        try:
+            _write_history(remaining)
+        except OSError:
+            pass
 
-    return target, deleted
+        return target, deleted
 
 
 def clear_history(delete_files=False):
@@ -200,17 +233,18 @@ def clear_history(delete_files=False):
     Returns (cleared_count, deleted_files_count).
     """
 
-    entries = load_history()
-    deleted_count = 0
+    with _HISTORY_LOCK:
+        entries = load_history()
+        deleted_count = 0
 
-    for item in entries:
-        _delete_thumbnail_file(item.get("thumbnail_path"))
-        if delete_files and _delete_disk_file(item.get("file_path")):
-            deleted_count += 1
+        for item in entries:
+            _delete_thumbnail_file(item.get("thumbnail_path"))
+            if delete_files and _delete_disk_file(item.get("file_path")):
+                deleted_count += 1
 
-    try:
-        _write_history([])
-    except OSError:
-        pass
+        try:
+            _write_history([])
+        except OSError:
+            pass
 
-    return len(entries), deleted_count
+        return len(entries), deleted_count

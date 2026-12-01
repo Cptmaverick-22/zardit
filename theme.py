@@ -387,16 +387,6 @@ def build_qt_stylesheet(theme_name):
         color: {c["text_secondary"]};
     }}
 
-    QLabel#featurePill {{
-        background-color: {c["surface_alt"]};
-        color: {c["text_secondary"]};
-        border: 1px solid {c["border"]};
-        border-radius: 8px;
-        padding: 5px 10px;
-        font-size: 11.5px;
-        font-weight: 600;
-    }}
-
     QFrame#insetBar {{
         background-color: {c["surface_alt"]};
         border: 1px solid {c["border"]};
@@ -666,16 +656,6 @@ def build_qt_stylesheet(theme_name):
         background-color: {c["warning_bg"]};
         color: {c["warning_text"]};
         border: 1px solid {c["warning_border"]};
-    }}
-
-    QFrame#headerBar QPushButton#secondaryBtn,
-    QFrame#headerBar QPushButton#accentSoftBtn,
-    QFrame#headerBar QPushButton#updateBtn {{
-        padding: 5px 12px;
-        border-radius: 8px;
-        font-size: 12px;
-        font-weight: 600;
-        min-height: 20px;
     }}
 
     QListWidget {{

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 SUPPORTED_PLATFORMS = (
@@ -187,7 +189,56 @@ def extract_media_url(text):
     return None
 
 
-extract_youtube_url = extract_media_url
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect target before following it."""
+
+    def __init__(self, check_dns=True, require_https=False):
+        self._check_dns = check_dns
+        self._require_https = require_https
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not validate_url(newurl, check_dns=self._check_dns):
+            raise urllib.error.URLError("Refused unsafe redirect URL.")
+        if self._require_https and urlparse(newurl).scheme != "https":
+            raise urllib.error.URLError("Refused non-HTTPS redirect URL.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def safe_urlopen(
+    req_or_url,
+    timeout=10,
+    check_dns=True,
+    require_https=False,
+    handlers=(),
+    urlopen=None,
+):
+    """Open a public HTTP/HTTPS URL, validating initial, hop, and final targets."""
+
+    target = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+    if not validate_url(target, check_dns=check_dns):
+        raise urllib.error.URLError("Refused unsafe URL.")
+    if require_https and urlparse(target).scheme != "https":
+        raise urllib.error.URLError("Refused non-HTTPS URL.")
+
+    if urlopen is not None:
+        resp = urlopen(req_or_url, timeout=timeout)
+    else:
+        opener = urllib.request.build_opener(
+            *handlers,
+            _SafeRedirectHandler(check_dns=check_dns, require_https=require_https),
+        )
+        resp = opener.open(req_or_url, timeout=timeout)
+
+    try:
+        final_url = resp.geturl() or target
+        if not validate_url(final_url, check_dns=check_dns):
+            raise urllib.error.URLError("Refused unsafe redirected URL.")
+        if require_https and urlparse(final_url).scheme != "https":
+            raise urllib.error.URLError("Refused non-HTTPS redirected URL.")
+    except Exception:
+        resp.close()
+        raise
+    return resp
 
 
 def list_id(url):

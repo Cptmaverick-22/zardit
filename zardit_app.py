@@ -79,6 +79,8 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
 
     if _launched_as_cli() or "--cli" in args or "--diagnostics" in args:
+        if "--cli" in args and not _launched_as_cli():
+            os.environ["ZARDIT_CLI_MODE"] = "1"
         cleaned = [arg for arg in args if arg != "--cli"]
         sys.argv = [sys.argv[0], *cleaned]
         import main as cli_main

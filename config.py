@@ -8,9 +8,12 @@ import json
 import logging
 import os
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 log = logging.getLogger("zardit")
+_SETTINGS_LOCK = threading.RLock()
 
 APP_NAME = "Zardit"
 APP_SLUG = "zardit"
@@ -121,31 +124,39 @@ def _read_json(path):
 
 
 def _write_settings(settings):
-    """Save settings atomically (write a temporary file, then replace)."""
+    """Save settings atomically (write a unique temporary file, then replace)."""
 
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-
-    temporary_file = SETTINGS_FILE.with_suffix(".tmp")
-
-    temporary_file.write_text(
-        json.dumps(settings, indent=4),
-        encoding="utf-8",
-    )
-    temporary_file.replace(SETTINGS_FILE)
+    with _SETTINGS_LOCK:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(CONFIG_DIR),
+            prefix=f"{SETTINGS_FILE.stem}.",
+            suffix=".tmp",
+        )
+        temporary_file = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(settings, handle, indent=4)
+            os.replace(temporary_file, SETTINGS_FILE)
+        except Exception:
+            temporary_file.unlink(missing_ok=True)
+            raise
 
 
 def load_settings():
     """Return saved settings, or an empty dict if missing or broken."""
 
-    return _read_json(SETTINGS_FILE) or {}
+    with _SETTINGS_LOCK:
+        return _read_json(SETTINGS_FILE) or {}
+
 
 def save_setting(key, value):
     """Save one setting without losing the others."""
 
-    settings = load_settings()
-    settings[key] = value
-
-    _write_settings(settings)
+    with _SETTINGS_LOCK:
+        settings = load_settings()
+        settings[key] = value
+        _write_settings(settings)
 
 def remember_setting(key, value):
     """Save a preference, ignoring failures (not worth an error)."""
@@ -231,11 +242,16 @@ def save_download_dir(path):
     return download_dir
 
 
+def resource_dir():
+    """Return the root directory containing bundled assets and build metadata."""
+
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+
 def get_build_info():
     """Return embedded release build metadata (commit, built_at epoch) if available."""
 
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    info_path = base / "build_info.json"
+    info_path = resource_dir() / "build_info.json"
     info = {"version": APP_VERSION, "commit": "", "built_at": 0}
     try:
         if info_path.is_file():

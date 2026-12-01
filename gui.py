@@ -1,5 +1,6 @@
 """Zardit - graphical interface (Qt)."""
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import logging
 from pathlib import Path
@@ -9,6 +10,8 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+
+_ORIG_URLOPEN = urllib.request.urlopen
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
@@ -63,6 +66,8 @@ updater.activate()   # Must run before anything imports yt-dlp.
 from updater import UpdateError
 from zardit_core import app_updater
 from zardit_core.app_updater import AppUpdateError
+from zardit_core.formats import is_image_gallery_entries
+from zardit_core.urls import safe_urlopen
 
 from config import (
     APP_LICENSE,
@@ -79,6 +84,7 @@ from config import (
     image_label,
     load_settings,
     remember_setting,
+    resource_dir,
     save_download_dir,
     save_ig_browser,
 )
@@ -192,6 +198,7 @@ class QtReporter(Reporter):
     def __init__(self, thread):
         self.thread = thread
         self.last_progress = 0.0
+        self._lock = threading.Lock()
 
     def message(self, text, level="info"):
         self.thread.message.emit(text, level)
@@ -203,17 +210,17 @@ class QtReporter(Reporter):
         self.thread.playlist_item.emit(number, total, title)
 
     def progress(self, downloaded, total, speed, eta):
-        # Limit updates to about ten per second.
+        # Limit updates to about ten per second across worker threads.
         now = time.monotonic()
-
-        if now - self.last_progress < 0.1:
-            return
-
-        self.last_progress = now
+        with self._lock:
+            if now - self.last_progress < 0.1:
+                return
+            self.last_progress = now
         self.thread.progress.emit(downloaded, total, speed, eta)
 
     def progress_done(self):
-        self.last_progress = 0.0
+        with self._lock:
+            self.last_progress = 0.0
         self.thread.progress_done.emit()
 
 
@@ -251,6 +258,10 @@ class PreviewNotice(QObject):
 
     loaded = Signal(str, object)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._batch_cancel = None
+
     def fetch(self, url):
         threading.Thread(
             target=self._run, args=(url,), daemon=True
@@ -258,12 +269,20 @@ class PreviewNotice(QObject):
 
     def fetch_batch(self, urls):
         unique = [u for u in dict.fromkeys(urls) if u]
+        if self._batch_cancel is not None:
+            self._batch_cancel.set()
         if not unique:
+            self._batch_cancel = None
             return
+
+        cancel = threading.Event()
+        self._batch_cancel = cancel
 
         def worker():
             with ThreadPoolExecutor(max_workers=4) as pool:
                 for url, data in zip(unique, pool.map(load_thumbnail, unique)):
+                    if cancel.is_set():
+                        return
                     if data:
                         try:
                             self.loaded.emit(url, data)
@@ -287,21 +306,18 @@ def load_thumbnail(url):
         return None
 
     try:
-        parsed = urllib.parse.urlparse(url)
-
-        # HTTPS only.
-        if parsed.scheme != "https" or not parsed.hostname:
-            return None
-
         request = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0"}
         )
+        patched = urllib.request.urlopen if urllib.request.urlopen is not _ORIG_URLOPEN else None
 
-        with urllib.request.urlopen(request, timeout=10) as response:
-            # Check the final address after redirects.
-            if urllib.parse.urlparse(response.geturl()).scheme != "https":
-                return None
-
+        with safe_urlopen(
+            request,
+            timeout=10,
+            check_dns=True,
+            require_https=True,
+            urlopen=patched,
+        ) as response:
             length = response.headers.get("Content-Length")
 
             if length and int(length) > THUMBNAIL_MAX_BYTES:
@@ -318,20 +334,24 @@ def load_thumbnail(url):
         return None
 
 
+def _entry_thumb_url(entry):
+    """Return the best thumbnail URL for a playlist/gallery entry."""
+
+    url = best_image_url(entry) or entry.get("thumbnail")
+    if not url and entry.get("ie_key") in (None, "Youtube"):
+        vid = str(entry.get("id") or "")
+        if VIDEO_ID_PATTERN.match(vid):
+            url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+    return url or ""
+
+
 def playlist_thumbnail(playlist):
     """Thumbnail bytes for a playlist or carousel (its first item), or None."""
 
     if not playlist.entries:
         return None
 
-    first = playlist.entries[0]
-    thumb = best_image_url(first) or first.get("thumbnail")
-    if not thumb and first.get("ie_key") in (None, "Youtube"):
-        vid = str(first.get("id") or "")
-        if VIDEO_ID_PATTERN.match(vid):
-            thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-
-    return load_thumbnail(thumb)
+    return load_thumbnail(_entry_thumb_url(playlist.entries[0]))
 
 
 def _package_single_or_carousel(info):
@@ -394,8 +414,7 @@ def fetch_everything(url, prefer_playlist=False):
 def resource_path(relative):
     """Resolve an asset path in source runs or PyInstaller frozen bundles."""
 
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    return base / relative
+    return resource_dir() / relative
 
 
 def load_app_icon():
@@ -912,12 +931,7 @@ class MediaPreviewDialog(QDialog):
         super().closeEvent(event)
 
     def _entry_url(self, entry):
-        url = best_image_url(entry) or entry.get("thumbnail")
-        if not url and entry.get("ie_key") in (None, "Youtube"):
-            vid = str(entry.get("id") or "")
-            if VIDEO_ID_PATTERN.match(vid):
-                url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-        return url or ""
+        return _entry_thumb_url(entry)
 
     def _render_current(self):
         entry = self.entries[self.index]
@@ -986,7 +1000,7 @@ class MediaPreviewDialog(QDialog):
 
 
 def read_license_text():
-    """Return the bundled MIT License text, or a concise fallback."""
+    """Return the bundled license text, or a concise fallback."""
 
     license_path = resource_path("LICENSE")
     if license_path.is_file():
@@ -1253,7 +1267,11 @@ class UpdatesDialog(QDialog):
         self.app_check_btn.setEnabled(False)
         self.app_check_btn.setText("Checking…")
         if hasattr(self.main_window, "start_task"):
-            task = self.main_window.start_task(lambda _t: app_updater.check_for_app_update())
+            task = self.main_window.start_task(
+                lambda _t: app_updater.check_for_app_update(),
+                background=True,
+            )
+            self._check_task = task
             task.done.connect(self._on_app_checked)
             task.failed.connect(self._on_app_check_failed)
             task.start()
@@ -1263,6 +1281,21 @@ class UpdatesDialog(QDialog):
                 self._on_app_checked(info)
             except Exception as err:
                 self._on_app_check_failed(str(err))
+
+    def closeEvent(self, event):
+        task = getattr(self, "_check_task", None)
+        if task is not None:
+            for slot in (self._on_app_checked, self._on_app_check_failed):
+                try:
+                    task.done.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+                try:
+                    task.failed.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            self._check_task = None
+        super().closeEvent(event)
 
     def _on_app_checked(self, info):
         self.app_check_btn.setEnabled(True)
@@ -1384,7 +1417,9 @@ class InstagramAccessDialog(QDialog):
         )
         self.source_text.setMinimumHeight(130)
 
-        self.error_label = plain_label("", object_name="statusError")
+        self.error_label = plain_label("", object_name="statusText")
+        self.error_label.setProperty("statusLevel", "error")
+        repolish(self.error_label)
         self.error_label.hide()
 
         s_btns = QHBoxLayout()
@@ -1475,6 +1510,7 @@ class MainWindow(QWidget):
         self.state = "idle"      # idle, fetching, ready, downloading, done
         self.mode = "video"      # "video" or "playlist"
         self.task = None
+        self._aux_tasks = set()
         self.cancel_event = None
         self.url = ""
         self.info = None
@@ -1491,7 +1527,7 @@ class MainWindow(QWidget):
         self._status_level = "info"
         self._thumb_data = None
         self._thumb_placeholder = ""
-        self._preview_cache = {}
+        self._preview_cache = OrderedDict()
         self._preview_url = ""
         self._is_narrow = False
         self._is_medium = False
@@ -2263,7 +2299,7 @@ class MainWindow(QWidget):
 
         self.history_search = QLineEdit()
         self.history_search.setPlaceholderText(
-            "Search downloaded videos or audio…"
+            "Search downloaded media…"
         )
         self.history_search.setClearButtonEnabled(True)
         self.history_search.textChanged.connect(self.refresh_history)
@@ -2331,7 +2367,7 @@ class MainWindow(QWidget):
         self.history_empty_title = QLabel("No downloads yet")
         self.history_empty_title.setObjectName("heroTitle")
         self.history_empty_body = QLabel(
-            "Videos and audio tracks you download will appear here so you can "
+            "Videos, audio tracks, and images you download will appear here so you can "
             "play or manage them anytime."
         )
         self.history_empty_body.setObjectName("heroBody")
@@ -2518,11 +2554,7 @@ class MainWindow(QWidget):
         has_video_streams = self.mode != "image" and not (
             self.mode == "playlist"
             and self.playlist is not None
-            and self.playlist.entries
-            and all(
-                e.get("_zardit_media_kind") == "image"
-                for e in self.playlist.entries
-            )
+            and is_image_gallery_entries(self.playlist.entries)
         )
         self.video_radio.setEnabled(editable and has_video_streams)
         self.audio_radio.setEnabled(editable and has_video_streams)
@@ -2620,19 +2652,24 @@ class MainWindow(QWidget):
 
     # ----- background tasks -----------------------------------------------
 
-    def start_task(self, function):
+    def start_task(self, function, background=False):
         """Create a background thread that cleans itself up when finished."""
 
         task = TaskThread(function, self)
         task.finished.connect(self._on_task_finished)
         task.finished.connect(task.deleteLater)
 
-        self.task = task
+        if background:
+            self._aux_tasks.add(task)
+        else:
+            self.task = task
 
         return task
 
     def _on_task_finished(self):
-        if self.sender() is self.task:
+        sender = self.sender()
+        self._aux_tasks.discard(sender)
+        if sender is self.task:
             self.task = None
 
     # ----- thumbnails -----------------------------------------------------
@@ -2668,12 +2705,15 @@ class MainWindow(QWidget):
     # ----- playlist checklist ---------------------------------------------
 
     def _entry_preview_url(self, entry):
-        url = best_image_url(entry) or entry.get("thumbnail")
-        if not url and entry.get("ie_key") in (None, "Youtube"):
-            vid = str(entry.get("id") or "")
-            if VIDEO_ID_PATTERN.match(vid):
-                url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-        return url or ""
+        return _entry_thumb_url(entry)
+
+    def _cache_preview(self, url, data):
+        if not url or not data:
+            return
+        self._preview_cache[url] = data
+        self._preview_cache.move_to_end(url)
+        while len(self._preview_cache) > 64:
+            self._preview_cache.popitem(last=False)
 
     def _icon_from_bytes(self, data):
         pix = QPixmap()
@@ -2760,7 +2800,7 @@ class MainWindow(QWidget):
         if not data:
             return
 
-        self._preview_cache[url] = data
+        self._cache_preview(url, data)
         if url == self._preview_url and self.mode == "playlist":
             self.show_thumbnail(data)
 
@@ -3118,17 +3158,11 @@ class MainWindow(QWidget):
             self.image_options = []
 
             count = len(self.playlist.entries)
-            is_image_gallery = bool(
-                self.playlist.entries
-                and all(
-                    e.get("_zardit_media_kind") == "image"
-                    for e in self.playlist.entries
-                )
-            )
+            is_image_gallery = is_image_gallery_entries(self.playlist.entries)
             if thumbnail and self.playlist.entries:
-                first_url = best_image_url(self.playlist.entries[0]) or self.playlist.entries[0].get("thumbnail")
+                first_url = _entry_thumb_url(self.playlist.entries[0])
                 if first_url:
-                    self._preview_cache[first_url] = thumbnail
+                    self._cache_preview(first_url, thumbnail)
             self.type_badge.setText(
                 f"{badge_prefix}{'GALLERY' if is_image_gallery else 'PLAYLIST'}"
             )
@@ -3251,8 +3285,8 @@ class MainWindow(QWidget):
 
         if setting is None:
             self.show_status(
-                "No supported MP4 resolutions for this item. "
-                "Try Audio or Image instead.",
+                "No supported quality options for this item. "
+                "Try switching between Video, Audio, or Image.",
                 "warning",
             )
             return
@@ -3290,7 +3324,8 @@ class MainWindow(QWidget):
             folder_name = (
                 self.subfolder_input.text().strip() or self.playlist.title
             )
-            workers = max(1, min(int(load_settings().get("playlist_concurrency", 2) or 2), 4))
+            workers = max(1, min(int(load_settings().get("playlist_concurrency", 1) or 1), 4))
+            self._playlist_workers = workers
 
             def job(thread):
                 return download_playlist(
@@ -3356,11 +3391,13 @@ class MainWindow(QWidget):
         self.fit_window()
 
     def on_stage(self, text):
-        # Merging and converting can't be interrupted.
+        # Merging and converting can't be interrupted; keep Cancel active if other
+        # concurrent playlist workers are still running.
         self.show_status(text)
         self.progress_bar.setRange(0, 0)
         self.progress_label.setText("")
-        self.cancel_button.setEnabled(False)
+        if not (self.mode == "playlist" and getattr(self, "_playlist_workers", 1) > 1):
+            self.cancel_button.setEnabled(False)
 
     def on_progress(self, downloaded, total, speed, eta):
         if total:
@@ -3676,8 +3713,8 @@ class MainWindow(QWidget):
         if not total_count:
             self.history_empty_title.setText("No downloads yet")
             self.history_empty_body.setText(
-                "Videos and audio tracks you download will appear here so you "
-                "can play or manage them anytime."
+                "Videos, audio tracks, and images you download will appear here "
+                "so you can play or manage them anytime."
             )
         elif not has_rows:
             self.history_empty_title.setText("No matching items")
@@ -3784,7 +3821,7 @@ class MainWindow(QWidget):
                 "You can choose whether to keep or delete the downloaded media files."
             )
             delete_check = QCheckBox(
-                "Also delete all downloaded videos and audio files from disk"
+                "Also delete all downloaded media files from disk"
             )
             box.setCheckBox(delete_check)
 
@@ -3895,7 +3932,7 @@ class MainWindow(QWidget):
                 report=lambda text: thread.message.emit(text, "info"),
             )
 
-        task = self.start_task(job)
+        task = self.start_task(job, background=True)
         task.message.connect(lambda text, _level: progress.setLabelText(text))
         task.done.connect(lambda result: self._on_app_update_installed(progress, info, result))
         task.failed.connect(lambda msg: self.on_update_failed(progress, msg))
@@ -3957,7 +3994,7 @@ class MainWindow(QWidget):
 
         progress = self.open_progress("Checking for updates…")
 
-        task = self.start_task(lambda thread: updater.check_for_update())
+        task = self.start_task(lambda thread: updater.check_for_update(), background=True)
         task.done.connect(lambda info: self.on_update_checked(progress, info))
         task.failed.connect(
             lambda message: self.on_update_failed(progress, message)
@@ -4044,7 +4081,7 @@ class MainWindow(QWidget):
                 info=info,
             )
 
-        task = self.start_task(job)
+        task = self.start_task(job, background=True)
         task.message.connect(lambda text, level: progress.setLabelText(text))
         task.done.connect(
             lambda version: self.on_update_installed(progress, version)
@@ -4126,6 +4163,13 @@ class MainWindow(QWidget):
                 # acceptable because the program is exiting.
                 task.terminate()
                 task.wait(2000)
+
+        for aux in list(self._aux_tasks):
+            if aux is not None and aux.isRunning():
+                aux.detach()
+                if not aux.wait(1500):
+                    aux.terminate()
+                    aux.wait(500)
 
         if hasattr(self, "_update_tray"):
             try:

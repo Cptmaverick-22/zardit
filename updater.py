@@ -408,6 +408,16 @@ def _require_trusted(url):
         raise UpdateError("The download address isn't a trusted PyPI address.")
 
 
+class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_trusted(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_ORIG_URLOPEN = urllib.request.urlopen
+_TRUSTED_OPENER = urllib.request.build_opener(_TrustedRedirectHandler())
+
+
 def _open(url, accept="*/*", timeout=TIMEOUT):
     """Open a PyPI address. Redirects to other hosts are refused."""
 
@@ -416,7 +426,10 @@ def _open(url, accept="*/*", timeout=TIMEOUT):
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": accept}
     )
-    response = urllib.request.urlopen(request, timeout=timeout)
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        response = urllib.request.urlopen(request, timeout=timeout)
+    else:
+        response = _TRUSTED_OPENER.open(request, timeout=timeout)
 
     try:
         _require_trusted(response.geturl())
@@ -884,7 +897,15 @@ def restart_command():
             return [appimage, *sys.argv[1:]]
         return [sys.executable, *sys.argv[1:]]
 
-    return [sys.executable, *sys.argv]
+    cmd = [sys.executable, *sys.argv]
+    if (
+        os.environ.get("ZARDIT_CLI_MODE") == "1"
+        and "--cli" not in cmd
+        and sys.argv
+        and Path(sys.argv[0]).name == "zardit_app.py"
+    ):
+        cmd.append("--cli")
+    return cmd
 
 
 def restart():

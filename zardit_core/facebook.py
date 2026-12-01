@@ -5,15 +5,14 @@ from __future__ import annotations
 import hashlib
 import html
 import http.cookiejar
-import json
 import re
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 from zardit_core.errors import DownloadError
-from zardit_core.formats import _OG_TAG_RE, _make_image_info
+from zardit_core.formats import _make_image_info, parse_og_meta
 from zardit_core.instagram import _decode_json_str, _parse_meta_dash_manifest
-from zardit_core.urls import detect_platform, is_cropped_thumb_url, validate_url
+from zardit_core.urls import detect_platform, is_cropped_thumb_url, safe_urlopen, validate_url
 
 FB_MAX_HTML_BYTES = 4 * 1024 * 1024
 
@@ -136,14 +135,10 @@ def _extract_fb_cookie_header(browser: str | None) -> str | None:
 def fetch_facebook_media(url: str, browser: str | None = None, urlopen=None) -> dict | None:
     """Fetch & parse Facebook HTML across profiles until media is extracted cleanly."""
 
-    if detect_platform(url) != "Facebook" or not validate_url(url):
+    if detect_platform(url) != "Facebook" or not validate_url(url, check_dns=True):
         return None
 
-    if urlopen is not None:
-        open_fn = urlopen
-    else:
-        cj = http.cookiejar.CookieJar()
-        open_fn = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj)).open
+    handlers = () if urlopen is not None else (urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),)
 
     cookie_header = _extract_fb_cookie_header(browser)
     profiles = []
@@ -158,10 +153,15 @@ def fetch_facebook_media(url: str, browser: str | None = None, urlopen=None) -> 
     for hdrs in profiles:
         try:
             req = urllib.request.Request(url, headers=dict(hdrs))
-            with open_fn(req, timeout=10) as resp:
+            with safe_urlopen(
+                req,
+                timeout=10,
+                check_dns=True,
+                require_https=True,
+                handlers=handlers,
+                urlopen=urlopen,
+            ) as resp:
                 final_url = resp.geturl()
-                if urlparse(final_url).scheme != "https" or not validate_url(final_url):
-                    continue
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 if "html" not in ctype:
                     continue
@@ -175,40 +175,6 @@ def fetch_facebook_media(url: str, browser: str | None = None, urlopen=None) -> 
             continue
 
     return None
-
-
-def fetch_facebook_html(url: str, browser: str | None = None, urlopen=None) -> tuple[str, str] | tuple[None, None]:
-    """Download Facebook HTML safely with browser/crawler profiles and optional local cookies."""
-
-    if detect_platform(url) != "Facebook" or not validate_url(url):
-        return (None, None)
-
-    open_fn = urlopen or urllib.request.urlopen
-    cookie_header = _extract_fb_cookie_header(browser)
-    profiles = []
-    if cookie_header:
-        fb_hdr = dict(_FB_HEADER_PROFILES[2])
-        fb_hdr["Cookie"] = cookie_header
-        profiles.append(fb_hdr)
-    profiles.extend((_FB_HEADER_PROFILES[2], _FB_HEADER_PROFILES[0], _FB_HEADER_PROFILES[1]))
-
-    for hdrs in profiles:
-        try:
-            req = urllib.request.Request(url, headers=dict(hdrs))
-            with open_fn(req, timeout=10) as resp:
-                final_url = resp.geturl()
-                if urlparse(final_url).scheme != "https" or not validate_url(final_url):
-                    continue
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-                if "html" not in ctype:
-                    continue
-                body = resp.read(FB_MAX_HTML_BYTES).decode("utf-8", errors="replace")
-                if body:
-                    return (body, final_url)
-        except Exception:
-            continue
-
-    return (None, None)
 
 
 def _extract_media_id(url: str) -> str:
@@ -232,12 +198,7 @@ def parse_facebook_html(raw_html: str, source_url: str = "https://www.facebook.c
     if not body.strip():
         return None
 
-    meta: dict[str, str] = {}
-    for match in _OG_TAG_RE.finditer(body):
-        key = (match.group(1) or match.group(4) or "").lower()
-        val = html.unescape(match.group(2) or match.group(3) or "").strip()
-        if key and val and key not in meta:
-            meta[key] = val
+    meta = parse_og_meta(body)
 
     canon = meta.get("og:url") or source_url
     media_id = _extract_media_id(canon if validate_url(canon) else source_url)
@@ -336,7 +297,7 @@ def parse_facebook_html(raw_html: str, source_url: str = "https://www.facebook.c
             "extractor_key": "Facebook",
             "ext": "mp4",
             "formats": formats,
-            "_zardit_alt_ids": [media_id],
+            "_alt_ids": [media_id],
         }
 
     # 2. Extract post / album photos
@@ -447,12 +408,6 @@ def parse_facebook_source(raw_text: str, source_url: str | None = None) -> dict:
         clean_url = clean_url[len("view-source:"):].strip()
     if not validate_url(clean_url):
         clean_url = "https://www.facebook.com/"
-
-    if text.lstrip().startswith("{"):
-        try:
-            json.loads(text)
-        except ValueError:
-            pass
 
     parsed = parse_facebook_html(text, clean_url)
     if parsed is None:

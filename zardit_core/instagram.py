@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
 from zardit_core.errors import DownloadError
-from zardit_core.formats import _make_image_info, _OG_TAG_RE, resolution_label
+from zardit_core.formats import _make_image_info, parse_og_meta, resolution_label
 from zardit_core.naming import clean_ig_title
 from zardit_core.urls import is_cropped_thumb_url
 
@@ -444,12 +444,7 @@ def parse_instagram_source(raw_text, source_url=None):
                     )
 
     # 2. Parse pasted view-source HTML from browser.
-    meta = {}
-    for match in _OG_TAG_RE.finditer(text):
-        key = (match.group(1) or match.group(4) or "").lower()
-        val = html.unescape(match.group(2) or match.group(3) or "").strip()
-        if key and val and key not in meta:
-            meta[key] = val
+    meta = parse_og_meta(text)
 
     canon_match = re.search(
         r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\'](https://[^"\']+)["\']',

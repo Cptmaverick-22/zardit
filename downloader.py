@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import html
 import json
 import logging
 import re
@@ -18,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -54,11 +53,11 @@ from zardit_core.formats import (
     _DIRECT_IMAGE_EXTS,
     _IMAGE_FORMAT_META,
     _IMAGE_MIME_TO_EXT,
-    _OG_TAG_RE,
     IMAGE_MAX_BYTES,
     NOTE_PATTERN,
     _image_ext_from_url,
     _make_image_info,
+    parse_og_meta,
     resolution_label,
 )
 from zardit_core.facebook import fetch_facebook_media
@@ -96,16 +95,27 @@ from zardit_core.urls import (
     SUPPORTED_PLATFORMS,
     detect_platform,
     extract_media_url,
-    extract_youtube_url,
     has_playlist_and_video,
     host_matches as _host_matches,
     is_cropped_thumb_url as _is_cropped_thumb_url,
     is_mix_list,
     is_unsupported_reddit_url,
     list_id as _list_id,
+    safe_urlopen,
     validate_url,
     validate_youtube_url,
 )
+
+
+def _safe_open(req_or_url, timeout=10, check_dns=True, require_https=False):
+    patched = urllib.request.urlopen if urllib.request.urlopen is not _ORIG_URLOPEN else None
+    return safe_urlopen(
+        req_or_url,
+        timeout=timeout,
+        check_dns=check_dns,
+        require_https=require_https,
+        urlopen=patched,
+    )
 
 # Messages go to the log file once an interface calls logs.setup_logging().
 log = logging.getLogger("zardit")
@@ -183,9 +193,7 @@ __all__ = [
     "download_image",
     "download_playlist",
     "download_video",
-    "estimate_size",
     "extract_media_url",
-    "extract_youtube_url",
     "fetch_playlist",
     "fetch_video_info",
     "find_existing_download",
@@ -201,7 +209,6 @@ __all__ = [
     "max_title_bytes",
     "parse_instagram_source",
     "parse_range",
-    "quality_options",
     "resolution_label",
     "safe_folder_name",
     "sanitize_name",
@@ -347,14 +354,9 @@ def _resolve_instagram_share_url(url):
 
     try:
         req = urllib.request.Request(url, headers=dict(_THREADS_HEADERS))
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _safe_open(req, timeout=8, check_dns=True, require_https=True) as resp:
             final_url = resp.geturl()
-            final_parsed = urlparse(final_url)
-            if (
-                final_parsed.scheme == "https"
-                and validate_url(final_url)
-                and detect_platform(final_url) == "Instagram"
-            ):
+            if detect_platform(final_url) == "Instagram":
                 return final_url
     except Exception:
         pass
@@ -368,17 +370,10 @@ def _extract_threads_media(url):
         return None
 
     try:
-        parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            return None
         req = urllib.request.Request(url, headers=dict(_THREADS_HEADERS))
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _safe_open(req, timeout=10, check_dns=True, require_https=True) as resp:
             final_url = resp.geturl()
-            final_parsed = urlparse(final_url)
-            if (
-                final_parsed.scheme != "https"
-                or detect_platform(final_url) != "Threads"
-            ):
+            if detect_platform(final_url) != "Threads":
                 return None
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "html" not in ctype:
@@ -387,12 +382,7 @@ def _extract_threads_media(url):
     except Exception:
         return None
 
-    meta = {}
-    for match in _OG_TAG_RE.finditer(body):
-        key = (match.group(1) or match.group(4) or "").lower()
-        val = html.unescape(match.group(2) or match.group(3) or "").strip()
-        if key and val and key not in meta:
-            meta[key] = val
+    meta = parse_og_meta(body)
 
     sc_match = re.search(r"/post/([A-Za-z0-9_-]+)", final_url)
     shortcode = sc_match.group(1) if sc_match else None
@@ -476,8 +466,9 @@ def _extract_threads_media(url):
             or meta.get("twitter:player:stream")
         )
         direct_candidates = [og_video] if og_video else []
-        for vm in _THREADS_VIDEO_URL_RE.finditer(search_windows[0]):
-            direct_candidates.append(_decode_json_str(vm.group(1)))
+        for window in search_windows:
+            for vm in _THREADS_VIDEO_URL_RE.finditer(window):
+                direct_candidates.append(_decode_json_str(vm.group(1)))
         for cand in direct_candidates:
             if (
                 isinstance(cand, str)
@@ -587,6 +578,8 @@ def _cached_video_info(url):
 def _remember_video_info(url, info):
     """Keep the most recent fetched info dicts, dropping the oldest."""
 
+    if not isinstance(info, dict):
+        return
     with _info_cache_lock:
         _info_cache[url] = (time.monotonic(), info)
         while len(_info_cache) > _INFO_CACHE_LIMIT:
@@ -620,6 +613,8 @@ def fetch_video_info(url, use_cache=False):
 
     direct = _probe_direct_image(url)
     if direct is not None:
+        if use_cache:
+            _remember_video_info(url, direct)
         return direct
 
     started = time.monotonic()
@@ -655,6 +650,8 @@ def fetch_video_info(url, use_cache=False):
                     raise PlaylistLinkError(
                         "This post contains multiple items."
                     ) from error
+                if use_cache:
+                    _remember_video_info(url, fallback)
                 return fallback
 
         log.warning("Could not fetch %s: %s", url, error, exc_info=True)
@@ -680,6 +677,8 @@ def fetch_video_info(url, use_cache=False):
         if detect_platform(url) == "Threads":
             threads_info = _extract_threads_media(url)
             if threads_info is not None:
+                if use_cache:
+                    _remember_video_info(url, threads_info)
                 return threads_info
         img_url, width, height = best_image_details(info)
         if img_url:
@@ -694,6 +693,8 @@ def fetch_video_info(url, use_cache=False):
             if fallback is not None:
                 if fallback.get("_type") == "playlist":
                     raise PlaylistLinkError("This post contains multiple items.")
+                if use_cache:
+                    _remember_video_info(url, fallback)
                 return fallback
 
     if use_cache:
@@ -779,8 +780,14 @@ def fetch_playlist(url):
                 if fb_gallery.get("_type") == "playlist"
                 else [fb_gallery]
             )
+            default_title = (
+                "Facebook Photos"
+                if fb_gallery.get("_type") == "playlist"
+                or fb_gallery.get("_zardit_media_kind") == "image"
+                else "Facebook Video"
+            )
             return PlaylistInfo(
-                title=fb_gallery.get("title") or "Facebook Photos",
+                title=fb_gallery.get("title") or default_title,
                 entries=entries,
             )
         log.warning("Could not fetch playlist %s: %s", url, error, exc_info=True)
@@ -804,8 +811,14 @@ def fetch_playlist(url):
                 if fb_gallery.get("_type") == "playlist"
                 else [fb_gallery]
             )
+            default_title = (
+                "Facebook Photos"
+                if fb_gallery.get("_type") == "playlist"
+                or fb_gallery.get("_zardit_media_kind") == "image"
+                else "Facebook Video"
+            )
             return PlaylistInfo(
-                title=fb_gallery.get("title") or "Facebook Photos",
+                title=fb_gallery.get("title") or default_title,
                 entries=fb_entries,
             )
 
@@ -1005,11 +1018,10 @@ def _probe_stream_size(stream, probe_cache):
     size = None
     try:
         req = urllib.request.Request(url, headers=headers, method="HEAD")
-        with urllib.request.urlopen(req, timeout=_SIZE_PROBE_TIMEOUT) as resp:
-            if urlparse(resp.geturl()).scheme == "https":
-                length = resp.headers.get("Content-Length")
-                if length and length.isdigit() and int(length) > 0:
-                    size = int(length)
+        with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
+            length = resp.headers.get("Content-Length")
+            if length and length.isdigit() and int(length) > 0:
+                size = int(length)
     except Exception:
         size = None
 
@@ -1017,17 +1029,16 @@ def _probe_stream_size(stream, probe_cache):
         try:
             range_headers = {**headers, "Range": "bytes=0-0"}
             req = urllib.request.Request(url, headers=range_headers, method="GET")
-            with urllib.request.urlopen(req, timeout=_SIZE_PROBE_TIMEOUT) as resp:
-                if urlparse(resp.geturl()).scheme == "https":
-                    content_range = resp.headers.get("Content-Range", "")
-                    if "/" in content_range:
-                        total_str = content_range.rsplit("/", 1)[1].strip()
-                        if total_str.isdigit() and int(total_str) > 0:
-                            size = int(total_str)
-                    if size is None:
-                        length = resp.headers.get("Content-Length")
-                        if length and length.isdigit() and int(length) > 1:
-                            size = int(length)
+            with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
+                content_range = resp.headers.get("Content-Range", "")
+                if "/" in content_range:
+                    total_str = content_range.rsplit("/", 1)[1].strip()
+                    if total_str.isdigit() and int(total_str) > 0:
+                        size = int(total_str)
+                if size is None:
+                    length = resp.headers.get("Content-Length")
+                    if length and length.isdigit() and int(length) > 1:
+                        size = int(length)
         except Exception:
             size = None
 
@@ -1067,20 +1078,6 @@ def _streams_size(selected, probe_cache=None):
         total += size
 
     return int(total)
-
-
-def estimate_size(info, selection):
-    """Estimated download size in bytes for a selection, or None."""
-
-    selected = select_formats(info, selection)
-
-    return _streams_size(selected) if selected else None
-
-
-def quality_options(info):
-    """List (resolution, estimated_size_or_None) for each available quality."""
-
-    return [(opt.value, opt.size) for opt in video_format_options(info)]
 
 
 _QUALITY_BADGES = {
@@ -1251,10 +1248,7 @@ def _probe_direct_image(url):
         req = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0"}, method="HEAD"
         )
-        with urllib.request.urlopen(req, timeout=_SIZE_PROBE_TIMEOUT) as resp:
-            final_url = resp.geturl()
-            if urlparse(final_url).scheme != "https" or not validate_url(final_url, check_dns=True):
-                return None
+        with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             length = resp.headers.get("Content-Length")
             size = int(length) if length and length.isdigit() else None
@@ -1307,16 +1301,10 @@ def _is_brand_logo_or_login_page(title, img_url):
 
 def _extract_og_image(url):
     try:
-        parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            return None
         req = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0"}
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            final_url = resp.geturl()
-            if urlparse(final_url).scheme != "https" or not validate_url(final_url):
-                return None
+        with _safe_open(req, timeout=8, check_dns=True, require_https=True) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if ctype.startswith("image/"):
                 ext = _IMAGE_MIME_TO_EXT.get(ctype.split(";", 1)[0].strip()) or "jpg"
@@ -1327,12 +1315,7 @@ def _extract_og_image(url):
     except Exception:
         return None
 
-    meta = {}
-    for match in _OG_TAG_RE.finditer(body):
-        key = (match.group(1) or match.group(4) or "").lower()
-        val = html.unescape(match.group(2) or match.group(3) or "").strip()
-        if key and val and key not in meta:
-            meta[key] = val
+    meta = parse_og_meta(body)
 
     img_url = meta.get("og:image:secure_url") or meta.get("og:image") or meta.get("twitter:image")
     if not img_url or not img_url.startswith("https://"):
@@ -1587,10 +1570,10 @@ def find_existing_download(
     extensions = (extension,) if isinstance(extension, str) else tuple(extension)
     cand_ids = []
     for cid in (video_id, *(alt_ids or ())):
-        if isinstance(cid, str) and cid and cid not in cand_ids:
-            cand_ids.append(cid)
-            if len(cid) >= 30 and cid[:11] not in cand_ids:
-                cand_ids.append(cid[:11])
+        if isinstance(cid, str) and cid:
+            for candidate in (cid, cid[:32], cid[:11] if len(cid) >= 30 else None):
+                if candidate and candidate not in cand_ids:
+                    cand_ids.append(candidate)
 
     suffixes = []
     prefixes_with_quality = []
@@ -1599,11 +1582,11 @@ def find_existing_download(
             if quality_label:
                 suffixes.append(f"[{quality_label}] [{cid}].{ext}")
                 suffixes.append(f"[{cid}] [{quality_label}].{ext}")
-                if len(cid) >= 10:
+                if len(cid) >= 11:
                     prefixes_with_quality.append((f"[{quality_label}] [{cid}", f"].{ext}"))
             else:
                 suffixes.append(f"[{cid}].{ext}")
-                if len(cid) >= 10:
+                if len(cid) >= 11:
                     prefixes_with_quality.append((f"[{cid}", f"].{ext}"))
 
     suffixes = tuple(suffixes)
@@ -2085,8 +2068,7 @@ def download_image(
         if not image_url:
             raise DownloadError("No downloadable image found for this link.")
 
-        parsed = urlparse(image_url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        if not validate_url(image_url, check_dns=True):
             raise DownloadError("Image link is not valid.")
 
         media_id = sanitize_name(
@@ -2135,13 +2117,18 @@ def download_image(
         downloaded = 0
 
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with _safe_open(req, timeout=20, check_dns=True) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if ctype in _IMAGE_MIME_TO_EXT and not info.get("ext"):
                     detected = _IMAGE_MIME_TO_EXT[ctype]
                     if fmt == ORIGINAL_IMAGE and detected != target_ext:
                         target_ext = detected
                         final_path = folder / f"{safe_title} {tag} [{media_id}].{target_ext}"
+                        existing = find_existing_download(
+                            folder, media_id, target_ext, quality_label, alt_ids=info.get("_alt_ids")
+                        )
+                        if existing:
+                            return DownloadResult("exists", folder, existing.name, existing)
                     source_ext = detected
 
                 total_hdr = resp.headers.get("Content-Length")
@@ -2261,8 +2248,8 @@ def download_playlist(
 ):
     """Download playlist entries sequentially or concurrently into their own folder.
 
-    kind is "video" (setting = maximum height) or "audio" (setting = bitrate).
-    A failing item is recorded and the playlist continues.
+    kind is "video" (setting = maximum height), "audio" (setting = bitrate),
+    or "image" (setting = format). A failing item is recorded and the playlist continues.
     """
 
     reporter = reporter or Reporter()
@@ -2280,6 +2267,17 @@ def download_playlist(
     result = PlaylistResult(total=len(entries), folder=folder)
     workers = max(1, min(int(max_workers or 1), 4))
     lock = threading.Lock()
+    video_locks = {}
+
+    def _entry_lock(vid):
+        if not vid:
+            return None
+        with lock:
+            entry_lock = video_locks.get(vid)
+            if entry_lock is None:
+                entry_lock = threading.Lock()
+                video_locks[vid] = entry_lock
+            return entry_lock
 
     def _run_entry(number, entry, prefetched=None):
         if _is_cancelled(cancel):
@@ -2300,31 +2298,38 @@ def download_playlist(
             return
 
         entry_url = _playlist_entry_url(entry)
+        id_lock = _entry_lock(video_id)
 
         try:
             is_image_entry = entry.get("_zardit_media_kind") == "image"
-            if kind == "image" or (kind == "video" and is_image_entry):
-                entry_info = (
-                    entry
-                    if is_image_entry or best_image_url(entry)
-                    else None
-                )
-                img_fmt = setting if kind == "image" else ORIGINAL_IMAGE
-                outcome = download_image(
-                    entry_url,
-                    img_fmt,
-                    output_dir=folder,
-                    info=entry_info,
-                    reporter=reporter,
-                    cancel=cancel,
-                )
-            else:
-                pre_info = prefetched or (entry if entry.get("formats") else None)
-                outcome = _download(
-                    entry_url,
-                    kind, setting, folder, pre_info, True, reporter, cancel,
-                    video_id=video_id,
-                )
+            if id_lock is not None:
+                id_lock.acquire()
+            try:
+                if kind == "image" or (kind == "video" and is_image_entry):
+                    entry_info = (
+                        entry
+                        if is_image_entry or best_image_url(entry)
+                        else None
+                    )
+                    img_fmt = setting if kind == "image" else ORIGINAL_IMAGE
+                    outcome = download_image(
+                        entry_url,
+                        img_fmt,
+                        output_dir=folder,
+                        info=entry_info,
+                        reporter=reporter,
+                        cancel=cancel,
+                    )
+                else:
+                    pre_info = prefetched or (entry if entry.get("formats") else None)
+                    outcome = _download(
+                        entry_url,
+                        kind, setting, folder, pre_info, True, reporter, cancel,
+                        video_id=video_id,
+                    )
+            finally:
+                if id_lock is not None:
+                    id_lock.release()
 
         except DownloadError as error:
             with lock:
@@ -2360,38 +2365,42 @@ def download_playlist(
             else:
                 result.cancelled = True
 
+    def _submit_daemon_prefetch(entry):
+        fut = Future()
+
+        def _worker():
+            try:
+                fut.set_result(_prefetch_playlist_info(entry, kind, setting, folder))
+            except BaseException as exc:
+                fut.set_exception(exc)
+
+        threading.Thread(target=_worker, name="zardit-prefetch", daemon=True).start()
+        return fut
+
     if workers == 1 or len(entries) <= 1:
-        prefetch_pool = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="zardit-prefetch"
-        )
         pending = None
 
-        try:
-            for number, entry in enumerate(entries, start=1):
-                if _is_cancelled(cancel) or result.cancelled:
-                    result.cancelled = True
-                    break
+        for number, entry in enumerate(entries, start=1):
+            if _is_cancelled(cancel) or result.cancelled:
+                result.cancelled = True
+                break
 
-                # Collect the metadata resolved during the previous transfer.
-                prefetched = None
-                if pending is not None:
-                    try:
-                        prefetched = pending.result()
-                    except Exception:
-                        prefetched = None
-                    pending = None
+            # Collect the metadata resolved during the previous transfer.
+            prefetched = None
+            if pending is not None:
+                try:
+                    prefetched = pending.result()
+                except Exception:
+                    prefetched = None
+                pending = None
 
-                if number < len(entries) and not _is_cancelled(cancel):
-                    pending = prefetch_pool.submit(
-                        _prefetch_playlist_info, entries[number], kind, setting, folder
-                    )
+            if number < len(entries) and not _is_cancelled(cancel):
+                pending = _submit_daemon_prefetch(entries[number])
 
-                _run_entry(number, entry, prefetched)
+            _run_entry(number, entry, prefetched)
 
-                if result.cancelled:
-                    break
-        finally:
-            prefetch_pool.shutdown(wait=False, cancel_futures=True)
+            if result.cancelled:
+                break
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(_run_entry, number, entry) for number, entry in enumerate(entries, start=1)]

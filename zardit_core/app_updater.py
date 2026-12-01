@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import logging
+import ntpath
 import os
 import re
 import shlex
@@ -20,7 +21,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlparse
 
 import config
@@ -617,16 +618,42 @@ def download_and_verify_asset(asset: ReleaseAsset, dest_dir: Path, report=None) 
 
 def _safe_extract_zip(zip_path: Path, target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
+    target_root = target_dir.resolve()
     total = 0
     with zipfile.ZipFile(zip_path) as zf:
         for member in zf.infolist():
-            rel = PurePosixPath(member.filename.replace("\\", "/"))
-            if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            raw_name = str(member.filename or "")
+            normalized = raw_name.replace("\\", "/")
+            rel = PurePosixPath(normalized)
+            win_rel = PureWindowsPath(raw_name)
+            if (
+                not normalized
+                or ntpath.splitdrive(raw_name)[0]
+                or rel.is_absolute()
+                or win_rel.is_absolute()
+                or ".." in rel.parts
+                or not rel.parts
+            ):
                 raise AppUpdateError("Refused unsafe path inside portable update archive.")
-            total += int(member.file_size or 0)
-            if total > MAX_UNPACKED_BYTES:
-                raise AppUpdateError("Portable update archive exceeds safe unpacked size.")
-        zf.extractall(target_dir)
+
+            dest = (target_root / Path(*rel.parts)).resolve()
+            if dest != target_root and target_root not in dest.parents:
+                raise AppUpdateError("Refused path traversal inside portable update archive.")
+
+            if member.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, open(dest, "wb") as out:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_UNPACKED_BYTES:
+                        raise AppUpdateError("Portable update archive exceeds safe unpacked size.")
+                    out.write(chunk)
 
 
 def _current_appimage_path() -> Path | None:
@@ -685,6 +712,7 @@ def _launch_linux_appimage_swap(
         "  exit 1\n"
         "fi\n"
         f"printf '%s' {shlex.quote(applied_json)} > \"$APPLIED_MARKER\"\n"
+        "cd / 2>/dev/null || true\n"
         "rm -rf \"$STAGING_DIR\" 2>/dev/null || true\n"
         "unset APPDIR APPIMAGE ARGV0 OWD PYTHONHOME PYTHONPATH LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH\n"
         "nohup \"$TARGET\" >/dev/null 2>&1 </dev/null &\n"
@@ -756,7 +784,8 @@ def _launch_windows_portable_swap(
         ")\r\n"
         f">\"{applied_marker}\" echo {applied_json}\r\n"
         f"start \"\" \"{install_dir}\\Zardit.exe\"\r\n"
-        f"rmdir /S /Q \"{staged_root.parent}\" 2>NUL\r\n"
+        f"rmdir /S /Q \"{staged_root}\" 2>NUL\r\n"
+        f"rmdir /S /Q \"{backup_dir}\" 2>NUL\r\n"
     )
     batch_path.write_text(script, encoding="utf-8")
     # CREATE_NEW_PROCESS_GROUP (0x00000200) | CREATE_NO_WINDOW (0x08000000)

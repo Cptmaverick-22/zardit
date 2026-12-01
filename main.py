@@ -13,6 +13,7 @@ updater.activate()   # Must run before anything imports yt-dlp.
 from updater import UpdateError
 from zardit_core import app_updater
 from zardit_core.app_updater import AppUpdateError
+from zardit_core.formats import is_image_gallery_entries
 
 from rich import box
 from rich.console import Console
@@ -328,14 +329,17 @@ def offer_open_folder(folder=None):
         print_line("[warning]Could not open the folder automatically.[/]")
 
 
-def select_option(options, label, default=None):
+_CANCEL = object()
+
+
+def select_option(options, label, default=None, cancel_value=None):
     hint = f"Enter = {default}, Q = cancel" if default in options else "Q = cancel"
 
     while True:
         choice = prompt_line(f"Select {label}", hint=hint).lower()
 
         if choice == "q":
-            return None
+            return cancel_value
 
         if choice == "" and default in options:
             return default
@@ -571,7 +575,7 @@ def manage_updates():
     print_line("  [accent.bold][3][/]  Toggle daily auto-check")
     print_line("  [accent.bold][Q][/]  Back")
 
-    sub = prompt_line("Select update action", default="1").strip().lower()
+    sub = (prompt_line("Select update action", hint="Enter = 1") or "1").strip().lower()
     if sub == "1":
         update_zardit_app()
     elif sub == "2":
@@ -751,7 +755,7 @@ def show_menu():
     meta.add_row("Theme", f"[accent.bold]{escape(theme_summary())}[/]")
     ig_browser = get_ig_browser()
     ig_status = IG_BROWSER_LABELS.get(ig_browser, ig_browser.title()) if ig_browser else "Off"
-    meta.add_row("IG Auth", f"[muted]{escape(ig_status)}[/]")
+    meta.add_row("IG / FB Auth", f"[muted]{escape(ig_status)}[/]")
     meta.add_row("License", f"[muted]{escape(APP_LICENSE)}[/]")
     if not compact:
         meta.add_row("Sites", "[muted]YouTube · Instagram · Facebook · X · Threads[/]")
@@ -1140,15 +1144,18 @@ def configure_instagram_access():
             tag = " [success]● active[/]" if b == current else ""
             b_table.add_row(str(idx), f"{label}{tag}")
         print_block(b_table, top=1)
-        chosen = select_option(opts, "browser", default=current)
+        chosen = select_option(opts, "browser", default=current, cancel_value=_CANCEL)
+        if chosen is _CANCEL:
+            print_line("[muted]Instagram & Facebook browser cookies unchanged.[/]")
+            return
         if chosen is None and current is None:
-            print_line("[muted]Instagram cookies remain Off.[/]")
+            print_line("[muted]Instagram & Facebook browser cookies remain Off.[/]")
             return
         saved = save_ig_browser(chosen)
         print_block(
             status_panel(
-                f"Instagram browser cookies set to [heading]{escape(IG_BROWSER_LABELS.get(saved, 'Off'))}[/].",
-                "Instagram Access Updated",
+                f"Instagram & Facebook browser cookies set to [heading]{escape(IG_BROWSER_LABELS.get(saved, 'Off'))}[/].",
+                "Instagram & Facebook Access Updated",
                 border_style="success",
                 icon="[success]✔[/]",
             ),
@@ -1231,22 +1238,19 @@ def inspect_playlist(url=None, preset_kind=None):
 def _inspect_loaded_playlist(playlist, url, preset_kind=None):
     entries = playlist.entries
     count = len(entries)
+    is_image_gallery = is_image_gallery_entries(entries)
+    noun = "image" if is_image_gallery else "video"
 
     print_block(
         Panel(
             f"[badge] PLAYLIST [/]  [heading]{escape(playlist.title)}[/]\n"
-            f"[muted]{count} {'video' if count == 1 else 'videos'}[/]",
+            f"[muted]{count} {noun if count == 1 else noun + 's'}[/]",
             border_style="card.border",
             box=box.ROUNDED,
             width=ui_width(),
             padding=(1, 2),
         ),
         top=1,
-    )
-
-    is_image_gallery = bool(
-        entries
-        and all(e.get("_zardit_media_kind") == "image" for e in entries)
     )
 
     if is_image_gallery:
@@ -1431,7 +1435,7 @@ def render_history_table(entries):
 
 
 def show_history():
-    """Browse, play, remove, or clear downloaded videos and audio."""
+    """Browse, play, remove, or clear downloaded media."""
 
     print_section("Download History")
 
@@ -1440,7 +1444,7 @@ def show_history():
         if not entries:
             print_block(
                 status_panel(
-                    "No downloaded videos or audio in history yet.",
+                    "No downloaded media in history yet.",
                     "History Empty",
                     border_style="card.border",
                 ),
