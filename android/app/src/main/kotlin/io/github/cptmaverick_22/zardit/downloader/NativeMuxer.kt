@@ -320,8 +320,11 @@ object NativeMuxer {
             info.offset = 0
             info.size = size
             info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-            @Suppress("DEPRECATION")
-            info.flags = extractor.sampleFlags
+            info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                MediaCodec.BUFFER_FLAG_SYNC_FRAME
+            } else {
+                0
+            }
             muxer.writeSampleData(outTrack, buffer, info)
             count++
             extractor.advance()
