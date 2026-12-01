@@ -57,7 +57,10 @@ from zardit_core.formats import (
     NOTE_PATTERN,
     _image_ext_from_url,
     _make_image_info,
+    is_image_gallery_entries,
+    is_mixed_playlist_entries,
     parse_og_meta,
+    playlist_kind_counts,
     resolution_label,
 )
 from zardit_core.facebook import fetch_facebook_media
@@ -73,7 +76,9 @@ from zardit_core.instagram import (
     _ig_formats_from_media_item,
     _parse_meta_dash_manifest,
     _parse_threads_dash_manifest,
+    extract_threads_post_url,
     parse_instagram_source,
+    parse_threads_embed_slides,
 )
 from zardit_core.naming import (
     MAX_TITLE_BYTES,
@@ -508,6 +513,93 @@ def _extract_threads_media(url):
     author = meta.get("og:title") or "Threads"
     media_id = shortcode or hashlib.sha1(url.encode("utf-8", errors="ignore")).hexdigest()[:11]
 
+    # Check the Threads embed endpoint for multi-slide carousels (photo+video or multi-video).
+    post_url = extract_threads_post_url(body, final_url)
+    if post_url is None and "/share/" in url.lower():
+        try:
+            crawler_req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+                    "Accept": "text/html,*/*",
+                },
+            )
+            with _safe_open(crawler_req, timeout=8, check_dns=True, require_https=True) as cresp:
+                cbody = cresp.read(512 * 1024).decode("utf-8", errors="replace")
+                post_url = extract_threads_post_url(cbody, cresp.geturl())
+                cmeta = parse_og_meta(cbody)
+                if title == "Threads video":
+                    title = cmeta.get("og:description") or cmeta.get("og:title") or title
+                if author == "Threads":
+                    author = cmeta.get("og:title") or author
+        except Exception:
+            pass
+
+    if post_url:
+        post_sc = re.search(r"/post/([A-Za-z0-9_-]+)", post_url)
+        if post_sc:
+            media_id = post_sc.group(1)
+        embed_url = f"{post_url}/embed?_fb_noscript=1"
+        try:
+            embed_req = urllib.request.Request(embed_url, headers=dict(_THREADS_HEADERS))
+            with _safe_open(embed_req, timeout=10, check_dns=True, require_https=True) as eresp:
+                ebody = eresp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        except Exception:
+            ebody = ""
+        slides = parse_threads_embed_slides(ebody)
+        if len(slides) > 1:
+            video_slide_count = sum(1 for k, _ in slides if k == "video")
+            entries = []
+            for idx, (slide_kind, slide_url) in enumerate(slides, start=1):
+                slide_id = f"{media_id}_{idx}"
+                if slide_kind == "video":
+                    slide_formats = (
+                        list(formats)
+                        if (video_slide_count == 1 and has_video_stream)
+                        else [{
+                            "format_id": f"threads-embed-{idx}",
+                            "url": slide_url,
+                            "ext": "mp4",
+                            "protocol": "https",
+                            "vcodec": "h264",
+                            "acodec": "aac",
+                            "height": 720,
+                            "format_note": "720p",
+                            "http_headers": dict(_THREADS_MEDIA_HEADERS),
+                        }]
+                    )
+                    entries.append({
+                        "id": slide_id,
+                        "title": f"Video {idx}",
+                        "uploader": author,
+                        "thumbnail": img_url,
+                        "webpage_url": post_url,
+                        "extractor": "threads",
+                        "extractor_key": "Threads",
+                        "ext": "mp4",
+                        "formats": slide_formats,
+                    })
+                else:
+                    entries.append({
+                        "_zardit_media_kind": "image",
+                        "id": slide_id,
+                        "title": f"Photo {idx}",
+                        "uploader": author,
+                        "url": slide_url,
+                        "webpage_url": slide_url,
+                        "image_url": slide_url,
+                        "thumbnail": slide_url,
+                        "http_headers": dict(_THREADS_MEDIA_HEADERS),
+                    })
+            return {
+                "_type": "playlist",
+                "id": media_id,
+                "title": title,
+                "uploader": author,
+                "webpage_url": post_url,
+                "entries": entries,
+            }
+
     if formats and has_video_stream:
         return {
             "id": media_id,
@@ -647,6 +739,7 @@ def fetch_video_info(url, use_cache=False):
             fallback = _try_image_fallback(url)
             if fallback is not None:
                 if fallback.get("_type") == "playlist":
+                    _remember_video_info(url, fallback)
                     raise PlaylistLinkError(
                         "This post contains multiple items."
                     ) from error
@@ -666,6 +759,12 @@ def fetch_video_info(url, use_cache=False):
         raise PlaylistLinkError(
             "This is a playlist link. Use the playlist option instead."
         )
+
+    if detect_platform(url) == "Threads":
+        threads_carousel = _extract_threads_media(url)
+        if threads_carousel is not None and threads_carousel.get("_type") == "playlist":
+            _remember_video_info(url, threads_carousel)
+            raise PlaylistLinkError("This post contains multiple items.")
 
     if info.get("live_status") in ("is_live", "is_upcoming"):
         raise DownloadError(
@@ -692,6 +791,7 @@ def fetch_video_info(url, use_cache=False):
             fallback = _try_image_fallback(url)
             if fallback is not None:
                 if fallback.get("_type") == "playlist":
+                    _remember_video_info(url, fallback)
                     raise PlaylistLinkError("This post contains multiple items.")
                 if use_cache:
                     _remember_video_info(url, fallback)
@@ -742,6 +842,13 @@ def fetch_playlist(url):
 
     url = _resolve_instagram_share_url(url)
 
+    cached_pl = _cached_video_info(url)
+    if cached_pl is not None and cached_pl.get("_type") == "playlist":
+        entries = list(cached_pl.get("entries") or [])
+        playlist_title = cached_pl.get("title") or "Threads Post"
+        _normalize_playlist_entries(entries, playlist_title, cached_pl.get("webpage_url") or url)
+        return PlaylistInfo(title=playlist_title, entries=entries)
+
     list_id = _list_id(url)
 
     if is_unsupported_reddit_url(url):
@@ -773,6 +880,15 @@ def fetch_playlist(url):
             info = ydl.extract_info(url, download=False)
 
     except Exception as error:
+        if detect_platform(url) == "Threads":
+            threads_pl = _extract_threads_media(url)
+            if threads_pl is not None and threads_pl.get("_type") == "playlist":
+                entries = list(threads_pl.get("entries") or [])
+                playlist_title = threads_pl.get("title") or "Threads Post"
+                _normalize_playlist_entries(
+                    entries, playlist_title, threads_pl.get("webpage_url") or url
+                )
+                return PlaylistInfo(title=playlist_title, entries=entries)
         fb_gallery = _extract_facebook_images(url)
         if fb_gallery is not None:
             entries = (
@@ -1180,8 +1296,26 @@ def video_format_options(info):
     return options
 
 
-def playlist_video_format_options():
-    """Return structured FormatOption objects for playlist max-quality ceilings."""
+def playlist_video_format_options(entries=None):
+    """Return structured FormatOption objects for playlist/carousel video qualities."""
+
+    detected_qualities = set()
+    for entry in entries or ():
+        if entry.get("_zardit_media_kind") == "image":
+            continue
+        detected_qualities.update(available_qualities(entry))
+
+    if detected_qualities:
+        return [
+            FormatOption(
+                value=quality,
+                label=f"{quality}p",
+                badge=_QUALITY_BADGES.get(quality, ""),
+                details="MP4 · Best available up to limit",
+                size=None,
+            )
+            for quality in sorted(detected_qualities, reverse=True)
+        ]
 
     return [
         FormatOption(
@@ -2244,12 +2378,21 @@ def _prefetch_playlist_info(entry, kind, setting, folder):
 
 
 def download_playlist(
-    entries, kind, setting, folder_name, reporter=None, cancel=None, max_workers=1,
+    entries,
+    kind,
+    setting,
+    folder_name,
+    reporter=None,
+    cancel=None,
+    max_workers=1,
+    image_format=ORIGINAL_IMAGE,
 ):
     """Download playlist entries sequentially or concurrently into their own folder.
 
     kind is "video" (setting = maximum height), "audio" (setting = bitrate),
-    or "image" (setting = format). A failing item is recorded and the playlist continues.
+    or "image" (setting = format). For mixed video+image carousels in "video"
+    mode, image slides use image_format. A failing item is recorded and the
+    playlist continues.
     """
 
     reporter = reporter or Reporter()
@@ -2302,6 +2445,10 @@ def download_playlist(
 
         try:
             is_image_entry = entry.get("_zardit_media_kind") == "image"
+            if kind == "audio" and is_image_entry:
+                with lock:
+                    reporter.message(f"Skipped photo in audio mode: {title}")
+                return
             if id_lock is not None:
                 id_lock.acquire()
             try:
@@ -2311,7 +2458,7 @@ def download_playlist(
                         if is_image_entry or best_image_url(entry)
                         else None
                     )
-                    img_fmt = setting if kind == "image" else ORIGINAL_IMAGE
+                    img_fmt = setting if kind == "image" else image_format
                     outcome = download_image(
                         entry_url,
                         img_fmt,
@@ -2342,8 +2489,9 @@ def download_playlist(
                 result.completed += 1
                 if outcome.file_path is not None:
                     actual_kind = "image" if (kind == "image" or is_image_entry) else kind
+                    chosen_img_fmt = setting if kind == "image" else image_format
                     desc = (
-                        f"{(setting if kind == 'image' else ORIGINAL_IMAGE).upper()} image"
+                        f"{chosen_img_fmt.upper()} image"
                         if actual_kind == "image"
                         else _plan(kind, setting, True)["description"]
                     )

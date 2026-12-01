@@ -66,7 +66,11 @@ updater.activate()   # Must run before anything imports yt-dlp.
 from updater import UpdateError
 from zardit_core import app_updater
 from zardit_core.app_updater import AppUpdateError
-from zardit_core.formats import is_image_gallery_entries
+from zardit_core.formats import (
+    is_image_gallery_entries,
+    is_mixed_playlist_entries,
+    playlist_kind_counts,
+)
 from zardit_core.urls import safe_urlopen
 
 from config import (
@@ -77,6 +81,7 @@ from config import (
     APP_VERSION,
     IG_BROWSER_LABELS,
     IG_BROWSERS,
+    ORIGINAL_IMAGE,
     audio_label,
     get_build_info,
     get_download_dir,
@@ -936,7 +941,11 @@ class MediaPreviewDialog(QDialog):
     def _render_current(self):
         entry = self.entries[self.index]
         total = len(self.entries)
-        self.counter_badge.setText(f"{self.index + 1} of {total}")
+        kind_tag = "[Photo]" if entry.get("_zardit_media_kind") == "image" else "[Video]"
+        has_mixed = is_mixed_playlist_entries(self.entries)
+        self.counter_badge.setText(
+            f"{self.index + 1} of {total} · {kind_tag[1:-1]}" if has_mixed else f"{self.index + 1} of {total}"
+        )
         self.title_label.setText(entry.get("title") or f"Item {self.index + 1}")
 
         self.prev_btn.setEnabled(self.index > 0)
@@ -1522,6 +1531,7 @@ class MainWindow(QWidget):
         self.last_folder = None
         self.download_kind = "video"
         self.download_setting = None
+        self.download_image_setting = None
         self._syncing_checks = False
         self._status_text = ""
         self._status_level = "info"
@@ -2055,6 +2065,51 @@ class MainWindow(QWidget):
         self.format_list.currentRowChanged.connect(self.on_format_row_changed)
         format_section_layout.addWidget(self.format_list, 1)
 
+        # Separate Image format options section (shown alongside Video options for mixed posts)
+        self.image_format_section = QWidget()
+        image_format_layout = QVBoxLayout(self.image_format_section)
+        image_format_layout.setContentsMargins(0, 4, 0, 0)
+        image_format_layout.setSpacing(10)
+
+        img_divider = QFrame()
+        img_divider.setObjectName("divider")
+        img_divider.setFrameShape(QFrame.Shape.HLine)
+        image_format_layout.addWidget(img_divider)
+
+        img_label_pair = QHBoxLayout()
+        img_label_pair.setSpacing(8)
+        self.image_quality_label = QLabel("Image quality")
+        self.image_quality_label.setObjectName("sectionTitle")
+        self.image_format_count_label = plain_label(
+            "", wrap=False, object_name="countBadge"
+        )
+        self.image_format_count_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        img_label_pair.addWidget(self.image_quality_label)
+        img_label_pair.addWidget(self.image_format_count_label)
+        img_label_pair.addStretch(1)
+        image_format_layout.addLayout(img_label_pair)
+
+        self.image_format_list = QListWidget()
+        self.image_format_list.setObjectName("formatList")
+        self.image_format_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.image_format_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.image_format_list.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.image_format_list.setMinimumHeight(120)
+        self.image_format_list.currentRowChanged.connect(
+            self.on_image_format_row_changed
+        )
+        image_format_layout.addWidget(self.image_format_list, 1)
+        self.image_format_section.hide()
+        format_section_layout.addWidget(self.image_format_section)
+
         # Playlist-only options
         self.playlist_options = QWidget()
         playlist_layout = QVBoxLayout(self.playlist_options)
@@ -2069,8 +2124,8 @@ class MainWindow(QWidget):
         playlist_header = QHBoxLayout()
         playlist_header.setSpacing(8)
 
-        playlist_title = QLabel("Playlist items")
-        playlist_title.setObjectName("sectionTitle")
+        self.playlist_title_label = QLabel("Playlist items")
+        self.playlist_title_label.setObjectName("sectionTitle")
 
         self.selection_count_label = plain_label(
             wrap=False, object_name="countBadge"
@@ -2100,7 +2155,7 @@ class MainWindow(QWidget):
         )
         self.preview_button.clicked.connect(self.open_preview_dialog)
 
-        playlist_header.addWidget(playlist_title)
+        playlist_header.addWidget(self.playlist_title_label)
         playlist_header.addWidget(self.selection_count_label)
         playlist_header.addStretch(1)
         playlist_header.addWidget(self.preview_button)
@@ -2560,6 +2615,7 @@ class MainWindow(QWidget):
         self.audio_radio.setEnabled(editable and has_video_streams)
         self.image_radio.setEnabled(editable)
         self.format_list.setEnabled(editable)
+        self.image_format_list.setEnabled(editable)
         self.range_input.setEnabled(editable)
         self.search_input.setEnabled(editable)
         self.preview_button.setEnabled(editable)
@@ -2751,7 +2807,7 @@ class MainWindow(QWidget):
             for index, entry in enumerate(self.playlist.entries, start=1):
                 title = entry.get("title") or entry.get("id") or "Untitled"
                 if mixed:
-                    tag = "[Image]" if entry.get("_zardit_media_kind") == "image" else "[Video]"
+                    tag = "[Photo]" if entry.get("_zardit_media_kind") == "image" else "[Video]"
                     label = f"{index}.  {tag} {title}"
                 else:
                     label = f"{index}.  {title}"
@@ -3112,6 +3168,8 @@ class MainWindow(QWidget):
         badge_prefix = f"{platform.upper()} · " if platform else ""
 
         if self.mode == "video":
+            self.video_radio.setText("Video (MP4)")
+            self.image_radio.setText("Image")
             _, self.info, self.summary, self.video_options, thumbnail = result
             self.image_options = []
             self.playlist = None
@@ -3135,6 +3193,8 @@ class MainWindow(QWidget):
                 self.video_radio.setChecked(True)
 
         elif self.mode == "image":
+            self.video_radio.setText("Video (MP4)")
+            self.image_radio.setText("Image")
             _, self.info, self.summary, self.image_options, thumbnail = result
             self.video_options = []
             self.playlist = None
@@ -3158,23 +3218,47 @@ class MainWindow(QWidget):
             self.image_options = []
 
             count = len(self.playlist.entries)
+            img_count, vid_count = playlist_kind_counts(self.playlist.entries)
             is_image_gallery = is_image_gallery_entries(self.playlist.entries)
+            is_mixed = img_count > 0 and vid_count > 0
             if thumbnail and self.playlist.entries:
                 first_url = _entry_thumb_url(self.playlist.entries[0])
                 if first_url:
                     self._cache_preview(first_url, thumbnail)
-            self.type_badge.setText(
-                f"{badge_prefix}{'GALLERY' if is_image_gallery else 'PLAYLIST'}"
-            )
+            if is_mixed:
+                self.type_badge.setText(f"{badge_prefix}MIXED")
+                photo_word = "photo" if img_count == 1 else "photos"
+                video_word = "video" if vid_count == 1 else "videos"
+                self.meta_label.setText(
+                    f"Mixed post  ·  {img_count} {photo_word}, {vid_count} {video_word}"
+                )
+                self.playlist_title_label.setText("Post items")
+                self.search_input.setPlaceholderText("Filter photos & videos…")
+                self.video_radio.setText("Video & Photos")
+                self.image_radio.setText("Photos only")
+            elif is_image_gallery:
+                self.type_badge.setText(f"{badge_prefix}GALLERY")
+                self.meta_label.setText(
+                    f"Gallery  ·  {count} {'image' if count == 1 else 'images'}"
+                )
+                self.playlist_title_label.setText("Photos")
+                self.search_input.setPlaceholderText("Filter photos…")
+                self.video_radio.setText("Video (MP4)")
+                self.image_radio.setText("Image")
+            else:
+                self.type_badge.setText(f"{badge_prefix}PLAYLIST")
+                self.meta_label.setText(
+                    f"Playlist  ·  {count} {'video' if count == 1 else 'videos'}"
+                )
+                self.playlist_title_label.setText("Playlist items")
+                self.search_input.setPlaceholderText("Filter videos by title…")
+                self.video_radio.setText("Video (MP4)")
+                self.image_radio.setText("Image")
+
             self.title_label.setText(self.playlist.title)
-            item_word = "image" if is_image_gallery else "video"
-            self.meta_label.setText(
-                f"{'Gallery' if is_image_gallery else 'Playlist'}  ·  "
-                f"{count} {item_word if count == 1 else item_word + 's'}"
-            )
             self.show_thumbnail(
                 thumbnail,
-                placeholder="GALLERY" if is_image_gallery else "PLAYLIST",
+                placeholder="MIXED" if is_mixed else ("GALLERY" if is_image_gallery else "PLAYLIST"),
             )
 
             self.range_input.clear()
@@ -3184,7 +3268,7 @@ class MainWindow(QWidget):
             self.populate_playlist_checklist()
             if is_image_gallery:
                 self.image_radio.setChecked(True)
-            elif self.image_radio.isChecked():
+            elif self.image_radio.isChecked() or is_mixed:
                 self.video_radio.setChecked(True)
 
         self.populate_quality()
@@ -3195,6 +3279,39 @@ class MainWindow(QWidget):
         self.show_status(message, "error")
         self.set_state("idle")
 
+    def _populate_format_list_widget(
+        self, list_widget, count_label, options, saved, row_changed_cb, max_height=310
+    ):
+        list_widget.blockSignals(True)
+        list_widget.clear()
+
+        count = len(options)
+        count_label.setText(f"{count} {'format' if count == 1 else 'formats'}")
+
+        selected_row = 0
+        total_height = 0
+        for row, option in enumerate(options):
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, option.value)
+            widget = FormatRowWidget(option)
+            row_height = max(54, widget.sizeHint().height() + 4)
+            item.setSizeHint(QSize(0, row_height))
+            total_height += row_height + 4
+            list_widget.addItem(item)
+            list_widget.setItemWidget(item, widget)
+
+            if option.value == saved:
+                selected_row = row
+
+        list_height = min(max(total_height + 12, 110), max_height)
+        list_widget.setMinimumHeight(list_height)
+        list_widget.setMaximumHeight(list_height)
+        list_widget.blockSignals(False)
+
+        if count > 0:
+            list_widget.setCurrentRow(selected_row)
+            row_changed_cb(selected_row)
+
     def populate_quality(self):
         if self.mode in ("video", "image") and self.info is None:
             return
@@ -3203,16 +3320,24 @@ class MainWindow(QWidget):
             return
 
         settings = load_settings()
-        self.format_list.blockSignals(True)
-        self.format_list.clear()
+        is_mixed = (
+            self.mode == "playlist"
+            and self.playlist is not None
+            and is_mixed_playlist_entries(self.playlist.entries)
+        )
+        show_separate_image_options = is_mixed and self.video_radio.isChecked()
 
         if self.video_radio.isChecked():
             if self.mode == "video":
                 self.quality_label.setText("Video formats")
                 options = list(self.video_options)
             else:
-                self.quality_label.setText("Max video quality")
-                options = playlist_video_format_options()
+                self.quality_label.setText(
+                    "Video quality" if is_mixed else "Max video quality"
+                )
+                options = playlist_video_format_options(
+                    self.playlist.entries if self.playlist else None
+                )
 
             saved = settings.get("video_quality")
 
@@ -3233,47 +3358,51 @@ class MainWindow(QWidget):
                 )
             saved = settings.get("image_format")
 
-        count = len(options)
-        self.format_count_label.setText(
-            f"{count} {'format' if count == 1 else 'formats'}"
+        self._populate_format_list_widget(
+            self.format_list,
+            self.format_count_label,
+            options,
+            saved,
+            self.on_format_row_changed,
+            max_height=210 if show_separate_image_options else 310,
         )
 
-        selected_row = 0
-        total_height = 0
-        for row, option in enumerate(options):
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, option.value)
-            widget = FormatRowWidget(option)
-            row_height = max(54, widget.sizeHint().height() + 4)
-            item.setSizeHint(QSize(0, row_height))
-            total_height += row_height + 4
-            self.format_list.addItem(item)
-            self.format_list.setItemWidget(item, widget)
-
-            if option.value == saved:
-                selected_row = row
-
-        list_height = min(max(total_height + 12, 120), 310)
-        self.format_list.setMinimumHeight(list_height)
-        self.format_list.setMaximumHeight(list_height)
-
-        self.format_list.blockSignals(False)
-
-        if count > 0:
-            self.format_list.setCurrentRow(selected_row)
-            self.on_format_row_changed(selected_row)
+        self.image_format_section.setVisible(show_separate_image_options)
+        if show_separate_image_options:
+            self._populate_format_list_widget(
+                self.image_format_list,
+                self.image_format_count_label,
+                image_format_options(),
+                settings.get("image_format"),
+                self.on_image_format_row_changed,
+                max_height=240,
+            )
+        else:
+            self.image_format_list.clear()
 
         self.fit_window()
 
-    def on_format_row_changed(self, current_row):
-        for row in range(self.format_list.count()):
-            item = self.format_list.item(row)
-            widget = self.format_list.itemWidget(item)
+    def _sync_list_selection(self, list_widget, current_row):
+        for row in range(list_widget.count()):
+            item = list_widget.item(row)
+            widget = list_widget.itemWidget(item)
             if widget is not None:
                 widget.set_selected(row == current_row)
 
+    def on_format_row_changed(self, current_row):
+        self._sync_list_selection(self.format_list, current_row)
+
+    def on_image_format_row_changed(self, current_row):
+        self._sync_list_selection(self.image_format_list, current_row)
+
     def selected_quality(self):
         item = self.format_list.currentItem()
+        if item is None:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def selected_image_quality(self):
+        item = self.image_format_list.currentItem()
         if item is None:
             return None
         return item.data(Qt.ItemDataRole.UserRole)
@@ -3321,6 +3450,31 @@ class MainWindow(QWidget):
                 )
                 return
 
+            is_mixed = is_mixed_playlist_entries(self.playlist.entries)
+            image_fmt = ORIGINAL_IMAGE
+            if is_mixed and kind == "video":
+                image_fmt = self.selected_image_quality() or ORIGINAL_IMAGE
+            elif is_mixed and kind == "image":
+                selected = [
+                    e for e in selected if e.get("_zardit_media_kind") == "image"
+                ]
+                if not selected:
+                    self.show_status(
+                        "No photos are selected. Check at least one photo or switch to Video & Photos.",
+                        "warning",
+                    )
+                    return
+            elif is_mixed and kind == "audio":
+                selected = [
+                    e for e in selected if e.get("_zardit_media_kind") != "image"
+                ]
+                if not selected:
+                    self.show_status(
+                        "No videos are selected for audio extraction.",
+                        "warning",
+                    )
+                    return
+
             folder_name = (
                 self.subfolder_input.text().strip() or self.playlist.title
             )
@@ -3332,9 +3486,11 @@ class MainWindow(QWidget):
                     selected, kind, setting, folder_name,
                     reporter=QtReporter(thread), cancel=cancel,
                     max_workers=workers,
+                    image_format=image_fmt,
                 )
 
             done_handler = self.on_playlist_done
+            self.download_image_setting = image_fmt if (is_mixed and kind == "video") else None
 
         else:
             if kind == "video":
@@ -3352,6 +3508,7 @@ class MainWindow(QWidget):
                 )
 
             done_handler = self.on_download_done
+            self.download_image_setting = None
 
         self.download_kind = kind
         self.download_setting = setting
@@ -3433,6 +3590,8 @@ class MainWindow(QWidget):
         else:
             key = "image_format"
         remember_setting(key, self.download_setting)
+        if self.download_kind == "video" and self.download_image_setting:
+            remember_setting("image_format", self.download_image_setting)
 
     def _quality_description(self):
         if self.download_kind == "video":

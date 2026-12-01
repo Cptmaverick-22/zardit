@@ -119,6 +119,83 @@ def _parse_threads_dash_manifest(xml_text):
     return _parse_meta_dash_manifest(xml_text, _THREADS_MEDIA_HEADERS)
 
 
+_THREADS_POST_URL_RE = re.compile(
+    r"https?://(?:www\.)?threads\.(?:com|net)/@[^/\"'\s<>]+/post/[A-Za-z0-9_-]+",
+    re.IGNORECASE,
+)
+_THREADS_EMBED_TOKEN_RE = re.compile(
+    r"<(?:video)\b.*?</video>|<img\b[^>]*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_THREADS_SOURCE_SRC_RE = re.compile(
+    r"""<(?:source|video)\b[^>]*\bsrc=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+_THREADS_IMG_SRC_RE = re.compile(r"""\bsrc=["']([^"']+)["']""", re.IGNORECASE)
+_THREADS_DIM_ATTR_RE = lambda name: re.compile(
+    rf"""\b{name}=["']?(\d+)""", re.IGNORECASE
+)
+_THREADS_IMG_W_RE = _THREADS_DIM_ATTR_RE("width")
+_THREADS_IMG_H_RE = _THREADS_DIM_ATTR_RE("height")
+
+
+def extract_threads_post_url(raw_html: str, source_url: str = "") -> str | None:
+    """Extract the canonical /@user/post/CODE URL from a Threads page or share URL."""
+
+    decoded = html.unescape(raw_html or "")
+    match = _THREADS_POST_URL_RE.search(decoded)
+    if match:
+        return match.group(0).split("?", 1)[0].rstrip("/")
+    if "/post/" in (source_url or "").lower():
+        return source_url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    return None
+
+
+def parse_threads_embed_slides(raw_html: str) -> list[tuple[str, str]]:
+    """Return ordered (kind, url) slides ('video' or 'image') from Threads embed HTML."""
+
+    if not raw_html:
+        return []
+    decoded = html.unescape(raw_html)
+    slides: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
+
+    for match in _THREADS_EMBED_TOKEN_RE.finditer(decoded):
+        token = match.group(0)
+        if token.lower().startswith("<video"):
+            src_m = _THREADS_SOURCE_SRC_RE.search(token)
+            if not src_m:
+                continue
+            url = _decode_json_str(src_m.group(1)).strip()
+            low = url.lower()
+            if (
+                url.startswith("http")
+                and "rsrc.php" not in low
+                and "static.cdninstagram.com" not in low
+                and url not in seen_urls
+            ):
+                seen_urls.add(url)
+                slides.append(("video", url))
+        else:
+            src_m = _THREADS_IMG_SRC_RE.search(token)
+            if not src_m:
+                continue
+            url = _decode_json_str(src_m.group(1)).strip()
+            low = url.lower()
+            if not url.startswith("http"):
+                continue
+            if "rsrc.php" in low or "static.cdninstagram.com" in low or "profile_pic" in low:
+                continue
+            w = int(_THREADS_IMG_W_RE.search(token).group(1)) if _THREADS_IMG_W_RE.search(token) else 0
+            h = int(_THREADS_IMG_H_RE.search(token).group(1)) if _THREADS_IMG_H_RE.search(token) else 0
+            if (0 < w <= 100) or (0 < h <= 100):
+                continue
+            if url not in seen_urls:
+                seen_urls.add(url)
+                slides.append(("image", url))
+    return slides
+
+
 def _ig_best_candidate_from_obj(candidates):
     """Return (url, width, height) for the largest uncropped Instagram image candidate."""
 

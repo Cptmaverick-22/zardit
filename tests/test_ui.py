@@ -1119,6 +1119,86 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertEqual(photo_info["_zardit_media_kind"], "image")
         self.assertIn("Referer", photo_info["http_headers"])
 
+    def test_mixed_post_separate_video_and_image_quality_options_and_threads_carousel(self):
+        mixed_entries = [
+            {
+                "_zardit_media_kind": "image",
+                "id": "mix_1",
+                "title": "Photo 1",
+                "image_url": "https://scontent.cdninstagram.com/photo1.jpg",
+                "thumbnail": "https://scontent.cdninstagram.com/photo1.jpg",
+            },
+            {
+                "id": "mix_2",
+                "title": "Video 2",
+                "ext": "mp4",
+                "webpage_url": "https://www.instagram.com/p/MIXED/",
+                "formats": [
+                    {"format_id": "v1080", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 1080, "height": 1920},
+                    {"format_id": "v720", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 720, "height": 1280},
+                ],
+            },
+        ]
+        playlist = SimpleNamespace(title="Mixed IG Post", entries=mixed_entries)
+        self.window.url = "https://www.instagram.com/p/MIXED/"
+        with mock.patch.object(self.window.preview_loader, "fetch_batch"):
+            self.window.on_fetched(("playlist", playlist, None))
+
+        self.assertEqual(self.window.type_badge.text(), "INSTAGRAM · MIXED")
+        self.assertEqual(self.window.video_radio.text(), "Video & Photos")
+        self.assertTrue(self.window.video_radio.isChecked())
+        self.assertFalse(self.window.image_format_section.isHidden())
+        self.assertEqual(self.window.format_list.count(), 2)
+        self.assertEqual(self.window.image_format_list.count(), len(config.IMAGE_FORMATS))
+        self.assertEqual(self.window.selected_quality(), 1080)
+
+        # Selecting PNG for images while keeping 720p for videos passes both to download_playlist
+        self.window.format_list.setCurrentRow(1)
+        self.window.image_format_list.setCurrentRow(config.IMAGE_FORMATS.index("png"))
+        self.assertEqual(self.window.selected_quality(), 720)
+        self.assertEqual(self.window.selected_image_quality(), "png")
+
+        # Switching to Audio hides the separate image format section; switching back restores it
+        self.window.audio_radio.setChecked(True)
+        self.assertTrue(self.window.image_format_section.isHidden())
+        self.window.video_radio.setChecked(True)
+        self.assertFalse(self.window.image_format_section.isHidden())
+
+        # Threads embed carousel helper extracts ordered mixed photo+video and multi-video slides
+        from zardit_core.instagram import parse_threads_embed_slides
+
+        embed_html = (
+            '<div class="AvatarContainer"><img src="https://scontent.cdninstagram.com/av.jpg" width="36" height="36" /></div>'
+            '<div class="MediaScrollImageContainer"><video><source src="https://instagram.fna.fbcdn.net/v1.mp4" /></video></div>'
+            '<div class="MediaScrollImageContainer"><img src="https://scontent.cdninstagram.com/p2.jpg" height="300" /></div>'
+        )
+        self.assertEqual(
+            parse_threads_embed_slides(embed_html),
+            [
+                ("video", "https://instagram.fna.fbcdn.net/v1.mp4"),
+                ("image", "https://scontent.cdninstagram.com/p2.jpg"),
+            ],
+        )
+
+        # download_playlist passes image_format for image slides in video mode
+        out_dir = Path(self.temporary.name) / "mixed_out"
+        with mock.patch.object(config, "get_download_dir", return_value=out_dir), \
+                mock.patch.object(downloader, "get_output_directory", return_value=out_dir), \
+                mock.patch.object(downloader, "download_image", return_value=downloader.DownloadResult("completed", out_dir, "p.png", out_dir / "p.png")) as img_dl, \
+                mock.patch.object(downloader, "_download", return_value=downloader.DownloadResult("completed", out_dir, "v.mp4", out_dir / "v.mp4")) as vid_dl:
+            res = downloader.download_playlist(
+                mixed_entries,
+                "video",
+                720,
+                "Mixed IG Post",
+                image_format="png",
+            )
+        self.assertEqual(res.completed, 2)
+        img_dl.assert_called_once()
+        self.assertEqual(img_dl.call_args.args[1], "png")
+        vid_dl.assert_called_once()
+        self.assertEqual(vid_dl.call_args.args[2], 720)
+
 
 class TerminalUiTests(unittest.TestCase):
     def setUp(self):

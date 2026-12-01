@@ -58,6 +58,21 @@ def is_image_gallery_entries(entries):
     )
 
 
+def playlist_kind_counts(entries):
+    """Return (image_count, video_count) for a playlist or carousel entry list."""
+
+    images = sum(1 for e in (entries or ()) if e.get("_zardit_media_kind") == "image")
+    videos = len(entries or ()) - images
+    return images, videos
+
+
+def is_mixed_playlist_entries(entries):
+    """True when playlist/carousel entries contain both images and videos."""
+
+    images, videos = playlist_kind_counts(entries)
+    return images > 0 and videos > 0
+
+
 def resolution_label(video_format):
     """The resolution a source calls a format, such as 1080 for '1080p60'."""
 
