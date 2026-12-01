@@ -1900,6 +1900,7 @@ object ZarditEngine {
                 }
                 if (isThreads && threadsSlides.size > 1) {
                     val mediaId = postShortcode ?: url.hashCode().toString()
+                    val imageSlideUrls = threadsSlides.filter { !it.isVideo }.map { it.url }.toSet()
                     val singleVideoDash = if (threadsSlides.count { it.isVideo } == 1) {
                         windows.firstNotNullOfOrNull { win ->
                             dashManifestRegex.findAll(win).firstNotNullOfOrNull { dm ->
@@ -1922,7 +1923,7 @@ object ZarditEngine {
                                 title = "Video ${idx + 1}",
                                 isImage = false,
                                 url = threadsPostUrl ?: url,
-                                thumbnailUrl = imgUrl,
+                                thumbnailUrl = imgUrl?.takeIf { it !in imageSlideUrls },
                                 videoOptions = opts,
                                 directVideoUrl = opts.firstOrNull()?.directUrl ?: slide.url,
                                 directAudioUrl = singleVideoDash?.audioUrl,

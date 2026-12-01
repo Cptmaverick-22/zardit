@@ -546,6 +546,7 @@ def _extract_threads_media(url):
         slides = parse_threads_embed_slides(ebody)
         if len(slides) > 1:
             video_slide_count = sum(1 for k, _ in slides if k == "video")
+            image_slide_urls = {u for k, u in slides if k != "video"}
             entries = []
             for idx, (slide_kind, slide_url) in enumerate(slides, start=1):
                 slide_id = f"{media_id}_{idx}"
@@ -569,7 +570,7 @@ def _extract_threads_media(url):
                         "id": slide_id,
                         "title": f"Video {idx}",
                         "uploader": author,
-                        "thumbnail": img_url,
+                        "thumbnail": img_url if img_url not in image_slide_urls else None,
                         "webpage_url": post_url,
                         "extractor": "threads",
                         "extractor_key": "Threads",
