@@ -365,6 +365,20 @@ class AppUpdaterTests(unittest.TestCase):
         self.assertIn("update_failed.json", cmd_script)
         self.assertIn("backup\\Zardit.exe", cmd_script)
 
+    def test_safe_extract_zip_rejects_drive_paths_and_streaming_oversize(self):
+        drive_zip = Path(self.temp.name) / "drive.zip"
+        with zipfile.ZipFile(drive_zip, "w") as zf:
+            zf.writestr("C:evil.txt", b"bad")
+        with self.assertRaises(app_updater.AppUpdateError):
+            app_updater._safe_extract_zip(drive_zip, Path(self.temp.name) / "out1")
+
+        big_zip = Path(self.temp.name) / "big.zip"
+        with zipfile.ZipFile(big_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("payload.bin", b"A" * 2048)
+        with mock.patch.object(app_updater, "MAX_UNPACKED_BYTES", 512):
+            with self.assertRaises(app_updater.AppUpdateError):
+                app_updater._safe_extract_zip(big_zip, Path(self.temp.name) / "out2")
+
 
 if __name__ == "__main__":
     unittest.main()

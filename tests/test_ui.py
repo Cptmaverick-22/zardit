@@ -1378,6 +1378,45 @@ class LauncherAndPackagingTests(unittest.TestCase):
             cli_run.assert_called_once_with()
             self.assertEqual(sys.argv, ["zardit", "--diagnostics"])
 
+    def test_cli_manage_updates_and_ig_cancel_preserve_state(self):
+        out = io.StringIO()
+        test_console = Console(file=out, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "prompt_line", return_value="q") as p_mock:
+            main.manage_updates()
+            p_mock.assert_called_once_with("Select update action", hint="Enter = 1")
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with mock.patch.object(config, "CONFIG_DIR", root / "config"), \
+                mock.patch.object(config, "SETTINGS_FILE", root / "config" / "settings.json"), \
+                mock.patch.object(main, "console", test_console):
+            config.save_ig_browser("firefox")
+            with mock.patch.object(main, "prompt_line", side_effect=["1", "q"]):
+                main.configure_instagram_access()
+            self.assertEqual(config.get_ig_browser(), "firefox")
+
+    def test_download_image_rejects_local_ssrf_and_history_prunes_thumbnails(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with self.assertRaises(downloader.DownloadError):
+            downloader.download_image(
+                "http://127.0.0.1/secret.png",
+                output_dir=root,
+                info={"id": "x", "image_url": "http://127.0.0.1/secret.png"},
+            )
+
+        with mock.patch.object(config, "CONFIG_DIR", root / "config"), \
+                mock.patch.object(history, "MAX_HISTORY_ENTRIES", 1):
+            f1 = root / "one.mp4"
+            f2 = root / "two.mp4"
+            f1.write_bytes(b"1")
+            f2.write_bytes(b"2")
+            e1 = history.add_history_entry("One", f1, "video", thumbnail_bytes=b"img1")
+            e2 = history.add_history_entry("Two", f2, "video", thumbnail_bytes=b"img2")
+            self.assertFalse(Path(e1["thumbnail_path"]).exists())
+            self.assertTrue(Path(e2["thumbnail_path"]).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

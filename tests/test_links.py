@@ -1,4 +1,4 @@
-print ("File for Test links")
+"""Reference links for manual and live end-to-end platform verification."""
 #Threads Links
 threads_link_photo_video = "https://www.threads.com/share/BAU9aggw87" #Threads Link of a post with photo and video
 threads_link_video = "https://www.threads.com/share/RDcdjuvOs" #Threads link of a post with video
