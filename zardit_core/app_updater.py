@@ -351,34 +351,220 @@ def _select_platform_asset(
     return None
 
 
+_NON_USER_HEADINGS = frozenset({
+    "verification",
+    "verification cleanup",
+    "testing",
+    "test results",
+    "test report",
+    "test plan",
+    "test suite",
+    "tests",
+    "qa",
+    "checks",
+    "build",
+    "builds",
+    "build log",
+    "build logs",
+    "build notes",
+    "build status",
+    "ci",
+    "ci cd",
+    "internal",
+    "internal notes",
+    "internal changes",
+    "implementation",
+    "implementation notes",
+    "implementation details",
+    "implementation checklist",
+    "developer notes",
+    "developer checklist",
+    "dev notes",
+    "checklist",
+    "downloads",
+    "download links",
+    "assets",
+    "release assets",
+    "checksums",
+    "sha256",
+    "sha256sums",
+    "contributors",
+    "new contributors",
+})
+
+_NON_USER_HEADING_PREFIXES = (
+    "verification",
+    "testing",
+    "test result",
+    "test report",
+    "test plan",
+    "test suite",
+    "build log",
+    "build note",
+    "build status",
+    "internal note",
+    "implementation",
+    "developer",
+    "dev note",
+    "checklist",
+    "download",
+    "checksum",
+    "sha256",
+    "new contributor",
+)
+
+_NON_USER_LINE_PATTERNS = (
+    re.compile(r"^sha256sums\.txt\b", re.IGNORECASE),
+    re.compile(r"\bcovers every asset\b", re.IGNORECASE),
+    re.compile(
+        r"^(?:\d+\s+)?(?:python|android|jvm|unit|integration)\s+(?:unit\s+)?tests?\s+(?:pass|passed|succeed)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:android|linux|windows)?\s*ci\s+(?:pass|passed|succeed|is green)\b", re.IGNORECASE),
+    re.compile(r"^(?:pyflakes|pytest|gradlew|gradle|lint|static analysis)\b.*\b(?:pass|passed|clean|succeed)\b", re.IGNORECASE),
+    re.compile(
+        r"^(?:verification|testing|test report|test result|internal note|developer note|dev note|implementation note|checklist|build log)\s*:",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _normalize_heading_key(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]+", " ", str(text or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_non_user_heading(text: str) -> bool:
+    key = _normalize_heading_key(text)
+    if not key:
+        return False
+    if key in _NON_USER_HEADINGS:
+        return True
+    return any(key.startswith(prefix) for prefix in _NON_USER_HEADING_PREFIXES)
+
+
 def _clean_markdown_line(raw: str) -> str:
     line = str(raw or "").strip()
     if not line:
         return ""
     if re.fullmatch(r"[-*_]{3,}", line):
         return ""
+    if re.fullmatch(r"eof", line, re.IGNORECASE):
+        return ""
+    if re.fullmatch(r"<[^>]+>", line):
+        return ""
+    # Drop markdown table separator and data rows (e.g. Downloads asset tables).
+    if re.fullmatch(r"\|?[\s:|-]+\|[\s:|-]*", line):
+        return ""
+    if line.startswith("|") and line.endswith("|") and line.count("|") >= 2:
+        return ""
+    line = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", line)
     line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+    line = re.sub(r"<https?://[^>]+>", "", line)
     line = re.sub(r"^\s*#{1,6}\s*", "", line)
     line = line.replace("**", "").replace("__", "").replace("`", "")
-    if re.match(r"^\s*[-*]\s+", line):
-        line = "• " + re.sub(r"^\s*[-*]\s+", "", line)
+    if re.match(r"^\s*[-*+•]\s+", line):
+        line = "• " + re.sub(r"^\s*[-*+•]\s+", "", line)
     return re.sub(r"\s+", " ", line).strip()
 
 
-def _summarize_release_notes(body: str, max_lines: int = 10) -> str:
-    lines = []
-    for raw in str(body or "").splitlines():
+def _summarize_release_notes(body: str, max_lines: int = 40) -> str:
+    """Filter release notes down to concise, readable user-facing content."""
+
+    text = str(body or "")
+    if not text.strip():
+        return ""
+    # Strip HTML comments and convert inline HTML line breaks before line parsing.
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+
+    lines: list[str] = []
+    content_count = 0
+    in_code_block = False
+    skip_section = False
+    pending_heading: str | None = None
+    pending_blank = False
+
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block:
+            continue
+        if not stripped:
+            if lines and not skip_section and pending_heading is None:
+                pending_blank = True
+            continue
+
+        is_md_heading = bool(re.match(r"^\s*#{1,6}\s+\S", raw))
+        is_bold_heading = bool(re.fullmatch(r"\*\*[^*]+\*\*:?", stripped))
+
         line = _clean_markdown_line(raw)
         if not line:
             continue
-        if not lines and re.match(r"^zardit\s+v?\d+(?:\.\d+)*$", line, re.IGNORECASE):
+        if (
+            not lines
+            and pending_heading is None
+            and re.match(r"^(?:zardit\s+)?v?\d+(?:\.\d+)*$", line, re.IGNORECASE)
+        ):
             continue
         if line.lower().startswith("full changelog:"):
             continue
+
+        # Also catch standalone section headers written without markdown '#'
+        # (e.g. "Verification:" or "Downloads").
+        plain_section_match = (not line.startswith("• ")) and len(line) <= 40 and _is_non_user_heading(line)
+
+        if is_md_heading or is_bold_heading or plain_section_match:
+            heading_text = line.rstrip(":").strip()
+            if not heading_text:
+                continue
+            if _is_non_user_heading(heading_text):
+                skip_section = True
+                pending_heading = None
+                pending_blank = False
+            else:
+                skip_section = False
+                pending_heading = heading_text
+                pending_blank = False
+            continue
+
+        if skip_section:
+            continue
+
+        check_text = line[2:].strip() if line.startswith("• ") else line
+        if any(pat.search(check_text) for pat in _NON_USER_LINE_PATTERNS):
+            continue
+
+        if pending_heading is not None:
+            if lines and lines[-1] != "":
+                lines.append("")
+            lines.append(pending_heading)
+            content_count += 1
+            pending_heading = None
+            pending_blank = False
+            if content_count >= max_lines:
+                break
+        elif pending_blank:
+            if lines and lines[-1] != "":
+                lines.append("")
+            pending_blank = False
+
         lines.append(line)
-        if len(lines) >= max_lines:
+        content_count += 1
+        if content_count >= max_lines:
             break
+
+    while lines and lines[-1] == "":
+        lines.pop()
     return "\n".join(lines)
+
+
+def summarize_release_notes(body: str, max_lines: int = 40) -> str:
+    """Public alias for filtering release notes to user-facing entries."""
+
+    return _summarize_release_notes(body, max_lines=max_lines)
 
 
 def _fetch_tag_commit(tag_name: str, timeout: int) -> str:
@@ -529,7 +715,7 @@ def _cached_info_if_valid() -> AppUpdateInfo | None:
         available=True,
         same_tag_hotfix=hotfix,
         release_url=str(state.get("release_url") or RELEASES_PAGE_URL),
-        release_notes=str(state.get("release_notes") or ""),
+        release_notes=summarize_release_notes(str(state.get("release_notes") or "")),
         asset=asset,
         install_mode=detect_install_mode(),
         remote_commit=str(state.get("remote_commit") or ""),

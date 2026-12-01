@@ -107,4 +107,84 @@ class AppUpdaterTest {
         assertTrue(formatted.contains("What's New"))
         assertTrue(formatted.contains("• Private Facebook: Works via IG/FB pill and GitHub."))
     }
+
+    @Test
+    fun `summarizeNotes excludes verification downloads tables comments and EOF`() {
+        val formatted = AppUpdater.summarizeNotes(
+            """
+            ## Zardit 1.6.3
+
+            True backdrop blur for the floating dock.
+
+            ### Dock & Appearance
+
+            - **Real blur behind the dock:** Frosted and Liquid glass blur scrolling content.
+            - **Solid remains opaque:** Solid keeps its opaque surface.
+
+            ### Bug Fixes
+
+            - **Release Notes:** Excluded verification logs cleanly.
+
+            ### Verification
+
+            - Android JVM unit tests pass and debug/release builds succeed.
+            - Android CI passes with the new Haze dependency.
+
+            ### Empty Heading
+
+            <!-- internal note -->
+
+            ### Downloads
+
+            | Platform | Asset |
+            | --- | --- |
+            | Android (arm64) | `Zardit-1.6.3-android-arm64.apk` |
+
+            `SHA256SUMS.txt` covers every asset.
+
+            **Full changelog:** https://github.com/Cptmaverick-22/zardit/compare/v1.6.2...v1.6.3
+            EOF
+            """.trimIndent(),
+        )
+        assertTrue(formatted.contains("True backdrop blur for the floating dock."))
+        assertTrue(formatted.contains("Dock & Appearance"))
+        assertTrue(formatted.contains("• Real blur behind the dock: Frosted and Liquid glass blur scrolling content."))
+        assertTrue(formatted.contains("Bug Fixes"))
+        assertTrue(formatted.contains("• Release Notes: Excluded verification logs cleanly."))
+        assertFalse(formatted.contains("Verification"))
+        assertFalse(formatted.contains("Android JVM"))
+        assertFalse(formatted.contains("Empty Heading"))
+        assertFalse(formatted.contains("Downloads"))
+        assertFalse(formatted.contains("Platform | Asset"))
+        assertFalse(formatted.contains("SHA256SUMS"))
+        assertFalse(formatted.contains("EOF"))
+        // Idempotency when re-summarizing cleaned notes.
+        assertEquals(formatted, AppUpdater.summarizeNotes(formatted))
+    }
+
+    @Test
+    fun `summarizeNotes handles empty malformed and unsectioned content gracefully`() {
+        assertEquals("", AppUpdater.summarizeNotes(""))
+        assertEquals("", AppUpdater.summarizeNotes("   \n\n  "))
+        assertEquals(
+            "",
+            AppUpdater.summarizeNotes(
+                """
+                <!-- internal -->
+                | a | b |
+                | --- | --- |
+                ```
+                debug log
+                ```
+                EOF
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "• Fixed crash on startup.",
+            AppUpdater.summarizeNotes(
+                "- Fixed crash on startup.<br>- 211 Python unit tests pass.\nVerification: all green",
+            ),
+        )
+    }
 }

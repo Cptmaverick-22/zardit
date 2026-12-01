@@ -504,8 +504,20 @@ def update_zardit_app():
         )
         return
 
-    if info.release_notes:
-        print_line(f"  [muted]{escape(info.release_notes.splitlines()[0])}[/]")
+    notes_text = app_updater.summarize_release_notes(info.release_notes)
+    if notes_text:
+        print_line("  [heading]What's New[/]")
+        for note_line in notes_text.splitlines():
+            if not note_line:
+                print_line("")
+            elif note_line.startswith("• "):
+                print_line(f"    [muted]{escape(note_line)}[/]")
+            elif len(note_line) <= 60 and not note_line.endswith((".", "!")) and ": " not in note_line:
+                print_line(f"  [bold]{escape(note_line)}[/]")
+            else:
+                print_line(f"  [muted]{escape(note_line)}[/]")
+    else:
+        print_line("  [muted]No user-facing release notes provided for this update.[/]")
 
     if not info.asset:
         print_line(f"  [muted]Download from: {escape(info.release_url)}[/]")

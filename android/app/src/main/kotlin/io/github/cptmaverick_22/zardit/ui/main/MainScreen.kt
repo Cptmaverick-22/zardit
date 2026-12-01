@@ -22,6 +22,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,9 +47,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.haze
-import dev.chrisbanes.haze.hazeChild
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -99,11 +104,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -229,19 +236,24 @@ fun MainScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
+        // Capture full-bleed theme background + scrolling tab content in HazeSource
+        // so backdrop blur never samples transparent gaps or outer margin mismatches.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(top = 12.dp)
-                .haze(hazeState),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .hazeSource(hazeState)
+                .background(MaterialTheme.colorScheme.background),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // Compact Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -511,6 +523,7 @@ fun MainScreen(
                     )
                 }
             }
+        }
         }
 
         FloatingBottomDock(
@@ -1811,42 +1824,106 @@ private fun HomeTab(
 }
 
 private data class DockVisuals(
-    val containerColor: Color,
+    val solidContainerColor: Color,
     val borderColor: Color,
     val sheen: Brush?,
+    val hazeStyle: HazeStyle?,
     val shadowElevation: Dp,
 )
 
 @Composable
 private fun dockVisuals(style: DockStyle): DockVisuals {
     val scheme = MaterialTheme.colorScheme
-    val glassTint = scheme.primary.copy(alpha = 0.16f)
+    val isLight = scheme.background.luminance() > 0.5f
     return when (style) {
         DockStyle.SOLID -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 1f),
+            solidContainerColor = scheme.surface,
             borderColor = scheme.outline.copy(alpha = 0.95f),
             sheen = null,
+            hazeStyle = null,
             shadowElevation = 14.dp,
         )
         DockStyle.FROSTED -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 0.58f),
-            borderColor = Color.White.copy(alpha = 0.32f),
+            solidContainerColor = Color.Transparent,
+            borderColor = if (isLight) {
+                scheme.onSurface.copy(alpha = 0.14f)
+            } else {
+                Color.White.copy(alpha = 0.24f)
+            },
             sheen = Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f), Color.Transparent),
+                listOf(
+                    Color.White.copy(alpha = if (isLight) 0.18f else 0.12f),
+                    Color.Transparent,
+                ),
             ),
-            shadowElevation = 20.dp,
-        )
-        DockStyle.LIQUID_GLASS -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 0.42f),
-            borderColor = Color.White.copy(alpha = 0.45f),
-            sheen = Brush.linearGradient(
-                listOf(glassTint, Color.White.copy(alpha = 0.18f), glassTint.copy(alpha = 0.06f), Color.Transparent),
+            hazeStyle = HazeStyle(
+                backgroundColor = scheme.background,
+                tints = listOf(
+                    HazeTint(
+                        if (isLight) {
+                            scheme.surfaceVariant.copy(alpha = 0.42f)
+                        } else {
+                            scheme.surface.copy(alpha = 0.48f)
+                        },
+                    ),
+                ),
+                blurRadius = 22.dp,
+                noiseFactor = 0.10f,
+                fallbackTint = HazeTint(
+                    if (isLight) {
+                        scheme.surfaceVariant.copy(alpha = 0.86f)
+                    } else {
+                        scheme.surface.copy(alpha = 0.88f)
+                    },
+                ),
             ),
-            shadowElevation = 24.dp,
+            shadowElevation = 0.dp,
         )
+        DockStyle.LIQUID_GLASS -> {
+            val primaryGlow = scheme.primary.copy(alpha = if (isLight) 0.08f else 0.12f)
+            DockVisuals(
+                solidContainerColor = Color.Transparent,
+                borderColor = if (isLight) {
+                    scheme.primary.copy(alpha = 0.24f)
+                } else {
+                    Color.White.copy(alpha = 0.32f)
+                },
+                sheen = Brush.linearGradient(
+                    listOf(
+                        primaryGlow,
+                        Color.White.copy(alpha = if (isLight) 0.20f else 0.12f),
+                        Color.Transparent,
+                    ),
+                ),
+                hazeStyle = HazeStyle(
+                    backgroundColor = scheme.background,
+                    tints = listOf(
+                        HazeTint(
+                            if (isLight) {
+                                scheme.surfaceVariant.copy(alpha = 0.26f)
+                            } else {
+                                scheme.surface.copy(alpha = 0.30f)
+                            },
+                        ),
+                        HazeTint(primaryGlow),
+                    ),
+                    blurRadius = 28.dp,
+                    noiseFactor = 0.06f,
+                    fallbackTint = HazeTint(
+                        if (isLight) {
+                            scheme.surfaceVariant.copy(alpha = 0.80f)
+                        } else {
+                            scheme.surface.copy(alpha = 0.82f)
+                        },
+                    ),
+                ),
+                shadowElevation = 0.dp,
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun DockSurface(
     style: DockStyle,
@@ -1856,22 +1933,38 @@ private fun DockSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val visuals = dockVisuals(style)
-    Surface(
-        shape = shape,
-        color = visuals.containerColor,
-        border = BorderStroke(1.dp, visuals.borderColor),
-        shadowElevation = visuals.shadowElevation,
-        modifier = modifier.hazeChild(hazeState),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            visuals.sheen?.let { sheen ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(shape)
-                        .background(sheen),
-                )
+    val hazeStyle = visuals.hazeStyle
+    if (hazeStyle == null) {
+        Surface(
+            shape = shape,
+            color = visuals.solidContainerColor,
+            border = BorderStroke(1.dp, visuals.borderColor),
+            shadowElevation = visuals.shadowElevation,
+            modifier = modifier,
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                content()
             }
+        }
+    } else {
+        // Clip before hazeEffect and avoid Surface elevation fills so translucent glass
+        // blurs only inside the pill/circle shape with zero white halo or corner bleed.
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .hazeEffect(state = hazeState, style = hazeStyle) {
+                    inputScale = HazeInputScale.Auto
+                    blurredEdgeTreatment = BlurredEdgeTreatment(shape)
+                }
+                .then(
+                    if (visuals.sheen != null) {
+                        Modifier.background(visuals.sheen, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .border(1.dp, visuals.borderColor, shape),
+        ) {
             content()
         }
     }

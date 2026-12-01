@@ -47,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.cptmaverick_22.zardit.BuildConfig
 import io.github.cptmaverick_22.zardit.downloader.AppUpdateInfo
+import io.github.cptmaverick_22.zardit.downloader.AppUpdater
 
 /**
  * Updates sheet for the Android app.
@@ -187,12 +188,11 @@ fun UpdatesDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (appInfo?.available == true && appInfo.releaseNotes.isNotEmpty()) {
+                                if (appInfo?.available == true) {
                                     val noteLines = remember(appInfo.releaseNotes) {
-                                        appInfo.releaseNotes
+                                        AppUpdater.summarizeNotes(appInfo.releaseNotes)
                                             .lineSequence()
                                             .map { it.trim() }
-                                            .filter { it.isNotEmpty() }
                                             .toList()
                                     }
                                     Surface(
@@ -204,36 +204,53 @@ fun UpdatesDialog(
                                         color = MaterialTheme.colorScheme.surface,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 156.dp),
+                                            .heightIn(max = 176.dp),
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            noteLines.forEach { line ->
-                                                val isHeading = !line.startsWith("• ") &&
-                                                    line.length <= 42 &&
-                                                    !line.endsWith(".")
-                                                Text(
-                                                    text = line,
-                                                    style = if (isHeading) {
-                                                        MaterialTheme.typography.labelMedium
+                                        if (noteLines.none { it.isNotEmpty() }) {
+                                            Text(
+                                                text = "No user-facing release notes provided for this update.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            )
+                                        } else {
+                                            Column(
+                                                modifier = Modifier
+                                                    .verticalScroll(rememberScrollState())
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                noteLines.forEachIndexed { idx, line ->
+                                                    if (line.isEmpty()) {
+                                                        if (idx > 0 && idx < noteLines.lastIndex) {
+                                                            Spacer(Modifier.size(2.dp))
+                                                        }
                                                     } else {
-                                                        MaterialTheme.typography.bodySmall
-                                                    },
-                                                    fontWeight = if (isHeading) {
-                                                        FontWeight.SemiBold
-                                                    } else {
-                                                        FontWeight.Normal
-                                                    },
-                                                    color = if (isHeading) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                )
+                                                        val isHeading = !line.startsWith("• ") &&
+                                                            line.length <= 60 &&
+                                                            !line.endsWith(".") &&
+                                                            !line.endsWith("!") &&
+                                                            !line.contains(": ")
+                                                        Text(
+                                                            text = line,
+                                                            style = if (isHeading) {
+                                                                MaterialTheme.typography.labelMedium
+                                                            } else {
+                                                                MaterialTheme.typography.bodySmall
+                                                            },
+                                                            fontWeight = if (isHeading) {
+                                                                FontWeight.SemiBold
+                                                            } else {
+                                                                FontWeight.Normal
+                                                            },
+                                                            color = if (isHeading) {
+                                                                MaterialTheme.colorScheme.primary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            },
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }

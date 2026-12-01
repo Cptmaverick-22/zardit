@@ -218,33 +218,206 @@ object AppUpdater {
         }.getOrDefault("")
     }
 
-    internal fun summarizeNotes(body: String): String {
-        val cleaned = mutableListOf<String>()
-        for (raw in body.lineSequence()) {
-            var line = raw.trim()
-            if (line.isEmpty()) continue
-            if (Regex("^[-*_]{3,}$").matches(line)) continue
-            line = line
-                .replace(Regex("""\[([^\]]+)\]\([^)]+\)"""), "$1")
-                .replace(Regex("""^\s*#{1,6}\s*"""), "")
-                .replace("**", "")
-                .replace("__", "")
-                .replace("`", "")
-            line = if (Regex("""^\s*[-*]\s+.*""").matches(line)) {
-                "• " + line.replaceFirst(Regex("""^\s*[-*]\s+"""), "")
-            } else {
-                line
+    private val nonUserHeadings = setOf(
+        "verification",
+        "verification cleanup",
+        "testing",
+        "test results",
+        "test report",
+        "test plan",
+        "test suite",
+        "tests",
+        "qa",
+        "checks",
+        "build",
+        "builds",
+        "build log",
+        "build logs",
+        "build notes",
+        "build status",
+        "ci",
+        "ci cd",
+        "internal",
+        "internal notes",
+        "internal changes",
+        "implementation",
+        "implementation notes",
+        "implementation details",
+        "implementation checklist",
+        "developer notes",
+        "developer checklist",
+        "dev notes",
+        "checklist",
+        "downloads",
+        "download links",
+        "assets",
+        "release assets",
+        "checksums",
+        "sha256",
+        "sha256sums",
+        "contributors",
+        "new contributors",
+    )
+
+    private val nonUserHeadingPrefixes = listOf(
+        "verification",
+        "testing",
+        "test result",
+        "test report",
+        "test plan",
+        "test suite",
+        "build log",
+        "build note",
+        "build status",
+        "internal note",
+        "implementation",
+        "developer",
+        "dev note",
+        "checklist",
+        "download",
+        "checksum",
+        "sha256",
+        "new contributor",
+    )
+
+    private val nonUserLinePatterns = listOf(
+        Regex("""^sha256sums\.txt\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bcovers every asset\b""", RegexOption.IGNORE_CASE),
+        Regex(
+            """^(?:\d+\s+)?(?:python|android|jvm|unit|integration)\s+(?:unit\s+)?tests?\s+(?:pass|passed|succeed)\b""",
+            RegexOption.IGNORE_CASE,
+        ),
+        Regex("""^(?:android|linux|windows)?\s*ci\s+(?:pass|passed|succeed|is green)\b""", RegexOption.IGNORE_CASE),
+        Regex("""^(?:pyflakes|pytest|gradlew|gradle|lint|static analysis)\b.*\b(?:pass|passed|clean|succeed)\b""", RegexOption.IGNORE_CASE),
+        Regex(
+            """^(?:verification|testing|test report|test result|internal note|developer note|dev note|implementation note|checklist|build log)\s*:""",
+            RegexOption.IGNORE_CASE,
+        ),
+    )
+
+    private fun normalizeHeadingKey(text: String): String {
+        val cleaned = text.lowercase().replace(Regex("""[^a-z0-9\s]+"""), " ")
+        return cleaned.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private fun isNonUserHeading(text: String): Boolean {
+        val key = normalizeHeadingKey(text)
+        if (key.isEmpty()) return false
+        if (key in nonUserHeadings) return true
+        return nonUserHeadingPrefixes.any { key.startsWith(it) }
+    }
+
+    private fun cleanMarkdownLine(raw: String): String {
+        var line = raw.trim()
+        if (line.isEmpty()) return ""
+        if (Regex("""^[-*_]{3,}$""").matches(line)) return ""
+        if (Regex("""^eof$""", RegexOption.IGNORE_CASE).matches(line)) return ""
+        if (Regex("""^<[^>]+>$""").matches(line)) return ""
+        if (Regex("""^\|?[\s:|-]+\|[\s:|-]*$""").matches(line)) return ""
+        if (line.startsWith("|") && line.endsWith("|") && line.count { it == '|' } >= 2) return ""
+        line = line
+            .replace(Regex("""!\[[^\]]*\]\([^)]+\)"""), "")
+            .replace(Regex("""\[([^\]]+)\]\([^)]+\)"""), "$1")
+            .replace(Regex("""<https?://[^>]+>"""), "")
+            .replace(Regex("""^\s*#{1,6}\s*"""), "")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+        if (Regex("""^\s*[-*+•]\s+.*""").matches(line)) {
+            line = "• " + line.replaceFirst(Regex("""^\s*[-*+•]\s+"""), "")
+        }
+        return line.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    internal fun summarizeNotes(body: String, maxLines: Int = 40): String {
+        if (body.isBlank()) return ""
+        val sanitized = body
+            .replace(Regex("""<!--.*?-->""", setOf(RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+
+        val lines = mutableListOf<String>()
+        var contentCount = 0
+        var inCodeBlock = false
+        var skipSection = false
+        var pendingHeading: String? = null
+        var pendingBlank = false
+
+        for (raw in sanitized.lineSequence()) {
+            val stripped = raw.trim()
+            if (stripped.startsWith("```")) {
+                inCodeBlock = !inCodeBlock
+                continue
             }
-            line = line.replace(Regex("""\s+"""), " ").trim()
+            if (inCodeBlock) continue
+            if (stripped.isEmpty()) {
+                if (lines.isNotEmpty() && !skipSection && pendingHeading == null) {
+                    pendingBlank = true
+                }
+                continue
+            }
+
+            val isMdHeading = Regex("""^\s*#{1,6}\s+\S.*""").matches(raw)
+            val isBoldHeading = Regex("""^\*\*[^*]+\*\*:?$""").matches(stripped)
+
+            val line = cleanMarkdownLine(raw)
             if (line.isEmpty()) continue
-            if (cleaned.isEmpty() && Regex("""^zardit\s+v?\d+(?:\.\d+)*$""", RegexOption.IGNORE_CASE).matches(line)) {
+            if (
+                lines.isEmpty() &&
+                pendingHeading == null &&
+                Regex("""^(?:zardit\s+)?v?\d+(?:\.\d+)*$""", RegexOption.IGNORE_CASE).matches(line)
+            ) {
                 continue
             }
             if (line.startsWith("Full Changelog:", ignoreCase = true)) continue
-            cleaned += line
-            if (cleaned.size >= 10) break
+
+            val plainSectionMatch =
+                !line.startsWith("• ") && line.length <= 40 && isNonUserHeading(line)
+
+            if (isMdHeading || isBoldHeading || plainSectionMatch) {
+                val headingText = line.trimEnd(':').trim()
+                if (headingText.isEmpty()) continue
+                if (isNonUserHeading(headingText)) {
+                    skipSection = true
+                    pendingHeading = null
+                    pendingBlank = false
+                } else {
+                    skipSection = false
+                    pendingHeading = headingText
+                    pendingBlank = false
+                }
+                continue
+            }
+
+            if (skipSection) continue
+
+            val checkText = if (line.startsWith("• ")) line.substring(2).trim() else line
+            if (nonUserLinePatterns.any { it.containsMatchIn(checkText) }) continue
+
+            if (pendingHeading != null) {
+                if (lines.isNotEmpty() && lines.last().isNotEmpty()) {
+                    lines += ""
+                }
+                lines += pendingHeading
+                contentCount++
+                pendingHeading = null
+                pendingBlank = false
+                if (contentCount >= maxLines) break
+            } else if (pendingBlank) {
+                if (lines.isNotEmpty() && lines.last().isNotEmpty()) {
+                    lines += ""
+                }
+                pendingBlank = false
+            }
+
+            lines += line
+            contentCount++
+            if (contentCount >= maxLines) break
         }
-        return cleaned.joinToString("\n")
+
+        while (lines.isNotEmpty() && lines.last().isEmpty()) {
+            lines.removeAt(lines.lastIndex)
+        }
+        return lines.joinToString("\n")
     }
 
     fun checkForUpdate(context: Context, timeoutMs: Int = 12000): AppUpdateInfo {

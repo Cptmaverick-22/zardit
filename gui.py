@@ -1150,7 +1150,7 @@ class UpdatesDialog(QDialog):
 
         self.app_notes_box = QPlainTextEdit()
         self.app_notes_box.setReadOnly(True)
-        self.app_notes_box.setMaximumHeight(96)
+        self.app_notes_box.setMaximumHeight(160)
         self.app_notes_box.hide()
         app_col.addWidget(self.app_notes_box)
 
@@ -1247,11 +1247,15 @@ class UpdatesDialog(QDialog):
                 self.app_status_lbl.setText(
                     f"Zardit {info.tag_name} is available (you have v{info.current_version})."
                 )
-            if info.release_notes:
-                self.app_notes_box.setPlainText(info.release_notes)
+            notes_text = app_updater.summarize_release_notes(info.release_notes)
+            if notes_text:
+                self.app_notes_box.setPlainText(notes_text)
                 self.app_notes_box.show()
             else:
-                self.app_notes_box.hide()
+                self.app_notes_box.setPlainText(
+                    "No user-facing release notes provided for this update."
+                )
+                self.app_notes_box.show()
 
             if info.asset:
                 if info.install_mode == "linux_appimage" and not app_updater.can_self_update_appimage():

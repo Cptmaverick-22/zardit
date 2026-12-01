@@ -261,6 +261,151 @@ class AppUpdaterTests(unittest.TestCase):
         self.assertIn("What's New", cleaned)
         self.assertIn("• Private Facebook: Works with IG / FB cookies & Release.", cleaned)
 
+    def test_release_notes_filter_verification_tables_and_internal_sections(self):
+        raw = (
+            "## Zardit 1.6.3\n\n"
+            "True backdrop blur for the floating dock.\n\n"
+            "### Dock & Appearance\n\n"
+            "- **Real blur behind the dock:** Frosted and Liquid glass blur scrolling content.\n"
+            "- **Solid remains opaque:** Solid keeps its opaque surface.\n\n"
+            "### Bug Fixes\n\n"
+            "- **Release Notes:** Excluded verification logs cleanly.\n\n"
+            "### Verification & Cleanup\n\n"
+            "- 211 Python unit tests pass and pyflakes is clean.\n"
+            "- Android JVM unit tests pass and debug/release builds succeed.\n\n"
+            "### Developer Notes\n\n"
+            "- Checklist: manual build check.\n\n"
+            "### Empty Section\n\n"
+            "<!-- internal comment -->\n"
+            "```\ninternal build log\n```\n\n"
+            "### Downloads\n\n"
+            "| Platform | Asset |\n"
+            "| --- | --- |\n"
+            "| Linux x86_64 | `Zardit-1.6.3-x86_64.AppImage` |\n\n"
+            "`SHA256SUMS.txt` covers every asset.\n\n"
+            "**Full changelog:** https://github.com/Cptmaverick-22/zardit/compare/v1.6.2...v1.6.3\n"
+            "EOF\n"
+        )
+        cleaned = app_updater.summarize_release_notes(raw)
+        self.assertIn("True backdrop blur for the floating dock.", cleaned)
+        self.assertIn("Dock & Appearance", cleaned)
+        self.assertIn("• Real blur behind the dock: Frosted and Liquid glass blur scrolling content.", cleaned)
+        self.assertIn("Bug Fixes", cleaned)
+        self.assertIn("• Release Notes: Excluded verification logs cleanly.", cleaned)
+        self.assertNotIn("Verification", cleaned)
+        self.assertNotIn("211 Python", cleaned)
+        self.assertNotIn("Developer Notes", cleaned)
+        self.assertNotIn("Empty Section", cleaned)
+        self.assertNotIn("Downloads", cleaned)
+        self.assertNotIn("Platform | Asset", cleaned)
+        self.assertNotIn("SHA256SUMS", cleaned)
+        self.assertNotIn("EOF", cleaned)
+        self.assertNotIn("internal build log", cleaned)
+        # Re-summarizing already-filtered notes is idempotent.
+        self.assertEqual(app_updater.summarize_release_notes(cleaned), cleaned)
+
+    def test_release_notes_handle_missing_empty_malformed_and_unsectioned(self):
+        self.assertEqual(app_updater.summarize_release_notes(None), "")
+        self.assertEqual(app_updater.summarize_release_notes("   \n\n  "), "")
+        self.assertEqual(
+            app_updater.summarize_release_notes(
+                "<!-- comment -->\n| a | b |\n| --- | --- |\nEOF\n```sh\ntest\n```"
+            ),
+            "",
+        )
+        unsectioned = app_updater.summarize_release_notes(
+            "- Fixed crash on startup.<br>- 211 Python unit tests pass.\n"
+            "Verification: all green\n"
+        )
+        self.assertEqual(unsectioned, "• Fixed crash on startup.")
+
+    def test_cached_info_and_cli_render_multiline_filtered_notes(self):
+        app_updater._write_state(
+            available=True,
+            latest_version="9.9.9",
+            tag_name="v9.9.9",
+            release_notes=(
+                "## Zardit 9.9.9\n"
+                "### Features\n"
+                "- Improved dock blur.\n"
+                "- Cleaner release notes.\n"
+                "### Verification\n"
+                "- All unit tests pass.\n"
+            ),
+        )
+        cached = app_updater._cached_info_if_valid()
+        self.assertIsNotNone(cached)
+        self.assertIn("Features", cached.release_notes)
+        self.assertIn("• Improved dock blur.", cached.release_notes)
+        self.assertIn("• Cleaner release notes.", cached.release_notes)
+        self.assertNotIn("Verification", cached.release_notes)
+
+        import main as cli_main
+
+        printed = []
+        with mock.patch.object(app_updater, "check_for_app_update", return_value=cached), \
+                mock.patch.object(cli_main, "print_section"), \
+                mock.patch.object(cli_main.console, "status"), \
+                mock.patch.object(cli_main, "print_block"), \
+                mock.patch.object(cli_main, "print_line", side_effect=printed.append):
+            cli_main.update_zardit_app()
+
+        joined = "\n".join(printed)
+        self.assertIn("Features", joined)
+        self.assertIn("• Improved dock blur.", joined)
+        self.assertIn("• Cleaner release notes.", joined)
+        self.assertNotIn("Verification", joined)
+
+    def test_gui_updates_dialog_displays_filtered_notes_and_empty_fallback(self):
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        import gui
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        rich_info = app_updater.AppUpdateInfo(
+            current_version="1.6.2",
+            latest_version="1.6.3",
+            tag_name="v1.6.3",
+            available=True,
+            same_tag_hotfix=False,
+            release_url=app_updater.RELEASES_PAGE_URL,
+            release_notes=(
+                "## Zardit 1.6.3\n"
+                "### Dock & Appearance\n"
+                "- **Real blur:** True backdrop blur via Haze.\n"
+                "### Verification\n"
+                "- 214 tests pass.\n"
+            ),
+            asset=None,
+            install_mode="source",
+        )
+        dlg = gui.UpdatesDialog(None, app_info=rich_info)
+        self.addCleanup(dlg.close)
+        self.assertFalse(dlg.app_notes_box.isHidden())
+        notes_plain = dlg.app_notes_box.toPlainText()
+        self.assertIn("Dock & Appearance", notes_plain)
+        self.assertIn("• Real blur: True backdrop blur via Haze.", notes_plain)
+        self.assertNotIn("Verification", notes_plain)
+
+        empty_info = app_updater.AppUpdateInfo(
+            current_version="1.6.2",
+            latest_version="1.6.3",
+            tag_name="v1.6.3",
+            available=True,
+            same_tag_hotfix=False,
+            release_url=app_updater.RELEASES_PAGE_URL,
+            release_notes="",
+            asset=None,
+            install_mode="source",
+        )
+        dlg._apply_app_info(empty_info)
+        self.assertFalse(dlg.app_notes_box.isHidden())
+        self.assertIn("No user-facing release notes", dlg.app_notes_box.toPlainText())
+
     def test_linux_appimage_self_update_stages_and_launches_swapper(self):
         payload = b"new-appimage-binary"
         sha = hashlib.sha256(payload).hexdigest()
