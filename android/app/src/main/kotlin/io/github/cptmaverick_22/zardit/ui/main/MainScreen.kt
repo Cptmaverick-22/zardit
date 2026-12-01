@@ -1816,26 +1816,26 @@ private fun dockVisuals(style: DockStyle): DockVisuals {
     val glassTint = scheme.primary.copy(alpha = 0.16f)
     return when (style) {
         DockStyle.SOLID -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 0.96f),
-            borderColor = scheme.outline.copy(alpha = 0.85f),
+            containerColor = scheme.surface.copy(alpha = 1f),
+            borderColor = scheme.outline.copy(alpha = 0.95f),
             sheen = null,
-            shadowElevation = 12.dp,
+            shadowElevation = 14.dp,
         )
         DockStyle.FROSTED -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 0.86f),
-            borderColor = Color.White.copy(alpha = 0.18f),
+            containerColor = scheme.surface.copy(alpha = 0.58f),
+            borderColor = Color.White.copy(alpha = 0.32f),
             sheen = Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.10f), Color.Transparent),
-            ),
-            shadowElevation = 16.dp,
-        )
-        DockStyle.LIQUID_GLASS -> DockVisuals(
-            containerColor = scheme.surface.copy(alpha = 0.72f),
-            borderColor = Color.White.copy(alpha = 0.28f),
-            sheen = Brush.linearGradient(
-                listOf(glassTint, Color.White.copy(alpha = 0.09f), Color.Transparent),
+                listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f), Color.Transparent),
             ),
             shadowElevation = 20.dp,
+        )
+        DockStyle.LIQUID_GLASS -> DockVisuals(
+            containerColor = scheme.surface.copy(alpha = 0.42f),
+            borderColor = Color.White.copy(alpha = 0.45f),
+            sheen = Brush.linearGradient(
+                listOf(glassTint, Color.White.copy(alpha = 0.18f), glassTint.copy(alpha = 0.06f), Color.Transparent),
+            ),
+            shadowElevation = 24.dp,
         )
     }
 }
