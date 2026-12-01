@@ -3,6 +3,7 @@ package io.github.cptmaverick_22.zardit.data
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 
 class ZarditPrefs(context: Context) {
@@ -17,6 +18,16 @@ class ZarditPrefs(context: Context) {
 
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME, mode.name).apply()
+    }
+
+    fun getDockStyle(): DockStyle {
+        val raw = prefs.getString(KEY_DOCK_STYLE, DockStyle.LIQUID_GLASS.name)
+        return runCatching { DockStyle.valueOf(raw ?: DockStyle.LIQUID_GLASS.name) }
+            .getOrDefault(DockStyle.LIQUID_GLASS)
+    }
+
+    fun setDockStyle(style: DockStyle) {
+        prefs.edit().putString(KEY_DOCK_STYLE, style.name).apply()
     }
 
     fun getDefaultVideoQuality(): Int = prefs.getInt(KEY_DEFAULT_VIDEO_QUALITY, 1080)
@@ -82,6 +93,7 @@ class ZarditPrefs(context: Context) {
 
     companion object {
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_DOCK_STYLE = "dock_style"
         private const val KEY_DEFAULT_VIDEO_QUALITY = "default_video_quality"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_TREE_URI = "download_tree_uri"

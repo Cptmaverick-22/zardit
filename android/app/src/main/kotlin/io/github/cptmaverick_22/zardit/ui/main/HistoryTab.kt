@@ -1,8 +1,10 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -126,6 +128,53 @@ internal fun shareHistoryMedia(context: Context, item: HistoryItem) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Share media"))
+    }
+}
+
+internal fun openDownloadsFolder(context: Context, treeUri: Uri?, folderDocId: String = "primary:Download/Zardit"): Boolean {
+    val directoryType = DocumentsContract.Document.MIME_TYPE_DIR
+    val candidates = buildList {
+        if (treeUri != null) {
+            val docUri = runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri),
+                )
+            }.getOrNull()
+            if (docUri != null) {
+                add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(docUri, directoryType)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    },
+                )
+            }
+        } else {
+            // Public Downloads/Zardit lives under the primary external storage
+            // provider, so Files/DocumentsUI can open it without SAF access.
+            val docUri = runCatching {
+                val tree = DocumentsContract.buildTreeDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Download",
+                )
+                DocumentsContract.buildDocumentUriUsingTree(tree, folderDocId)
+            }.getOrNull()
+            if (docUri != null) {
+                add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(docUri, directoryType)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    },
+                )
+            }
+        }
+        add(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+    }
+    return candidates.any { intent ->
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.isSuccess
     }
 }
 

@@ -26,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -95,7 +96,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -105,12 +108,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.downloader.AppTab
+import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
@@ -475,10 +480,12 @@ fun MainScreen(
                     AppTab.SETTINGS -> SettingsTab(
                         ui = ui,
                         onPickFolder = { folderPickerLauncher.launch(null) },
+                        onOpenFolder = { viewModel.openDownloadsFolder() },
                         onResetFolder = { viewModel.resetFolder() },
                         onDefaultQualitySelected = viewModel::setDefaultVideoQuality,
                         onWifiOnlyChanged = viewModel::setWifiOnlyDownloads,
                         onThemeModeSelected = viewModel::onThemeModeSelected,
+                        onDockStyleSelected = viewModel::onDockStyleSelected,
                         onManageAccounts = { showAccountsSheet = true },
                         onInstallFfmpeg = viewModel::installFfmpegAddon,
                         onRemoveFfmpeg = viewModel::removeFfmpegAddon,
@@ -503,6 +510,7 @@ fun MainScreen(
             downloadState = downloadState,
             activeThumbnailUrl = ui.preview?.thumbnailUrl,
             dockMinimized = dockMinimized,
+            dockStyle = ui.dockStyle,
             onTabSelected = viewModel::onTabSelected,
             onPauseDownload = viewModel::pauseDownload,
             onResumeDownload = viewModel::resumeDownload,
@@ -1630,6 +1638,72 @@ private fun HomeTab(
     }
 }
 
+private data class DockVisuals(
+    val containerColor: Color,
+    val borderColor: Color,
+    val sheen: Brush?,
+    val shadowElevation: Dp,
+)
+
+@Composable
+private fun dockVisuals(style: DockStyle): DockVisuals {
+    val scheme = MaterialTheme.colorScheme
+    val glassTint = scheme.primary.copy(alpha = 0.16f)
+    return when (style) {
+        DockStyle.SOLID -> DockVisuals(
+            containerColor = scheme.surface.copy(alpha = 0.96f),
+            borderColor = scheme.outline.copy(alpha = 0.85f),
+            sheen = null,
+            shadowElevation = 12.dp,
+        )
+        DockStyle.FROSTED -> DockVisuals(
+            containerColor = scheme.surface.copy(alpha = 0.86f),
+            borderColor = Color.White.copy(alpha = 0.18f),
+            sheen = Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.10f), Color.Transparent),
+            ),
+            shadowElevation = 16.dp,
+        )
+        DockStyle.LIQUID_GLASS -> DockVisuals(
+            containerColor = scheme.surface.copy(alpha = 0.72f),
+            borderColor = Color.White.copy(alpha = 0.28f),
+            sheen = Brush.linearGradient(
+                listOf(glassTint, Color.White.copy(alpha = 0.09f), Color.Transparent),
+            ),
+            shadowElevation = 20.dp,
+        )
+    }
+}
+
+@Composable
+private fun DockSurface(
+    style: DockStyle,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val visuals = dockVisuals(style)
+    Surface(
+        shape = shape,
+        color = visuals.containerColor,
+        border = BorderStroke(1.dp, visuals.borderColor),
+        shadowElevation = visuals.shadowElevation,
+        modifier = modifier,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            visuals.sheen?.let { sheen ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(shape)
+                        .background(sheen),
+                )
+            }
+            content()
+        }
+    }
+}
+
 @Composable
 private fun FloatingBottomDock(
     activeTab: AppTab,
@@ -1637,6 +1711,7 @@ private fun FloatingBottomDock(
     downloadState: DownloadState,
     activeThumbnailUrl: String?,
     dockMinimized: Boolean,
+    dockStyle: DockStyle,
     onTabSelected: (AppTab) -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
@@ -1676,6 +1751,7 @@ private fun FloatingBottomDock(
                             icon = Icons.Rounded.Home,
                             contentDescription = "Home",
                             selected = activeTab == AppTab.DOWNLOADER,
+                            dockStyle = dockStyle,
                             onClick = { onTabSelected(AppTab.DOWNLOADER) },
                         )
                         Spacer(Modifier.width(10.dp))
@@ -1686,6 +1762,7 @@ private fun FloatingBottomDock(
                     downloadState = downloadState,
                     activeThumbnailUrl = activeThumbnailUrl,
                     showInlineCancel = !dockMinimized,
+                    dockStyle = dockStyle,
                     onClick = { onTabSelected(AppTab.DOWNLOADER) },
                     onPauseDownload = onPauseDownload,
                     onResumeDownload = onResumeDownload,
@@ -1706,6 +1783,7 @@ private fun FloatingBottomDock(
                             icon = Icons.Rounded.Close,
                             contentDescription = "Cancel download",
                             selected = false,
+                            dockStyle = dockStyle,
                             onClick = onCancelDownload,
                         )
                     }
@@ -1719,11 +1797,9 @@ private fun FloatingBottomDock(
             enter = slideInVertically(initialOffsetY = { it }) + expandVertically() + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically() + fadeOut(),
         ) {
-            Surface(
+            DockSurface(
+                style = dockStyle,
                 shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)),
-                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(60.dp),
@@ -1813,13 +1889,12 @@ private fun DockCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     selected: Boolean,
+    dockStyle: DockStyle,
     onClick: () -> Unit,
 ) {
-    Surface(
+    DockSurface(
+        style = dockStyle,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)),
-        shadowElevation = 12.dp,
         modifier = Modifier
             .size(58.dp)
             .clip(CircleShape)
@@ -1858,6 +1933,7 @@ private fun ActiveTransferPill(
     downloadState: DownloadState,
     activeThumbnailUrl: String?,
     showInlineCancel: Boolean,
+    dockStyle: DockStyle,
     onClick: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
@@ -1881,11 +1957,9 @@ private fun ActiveTransferPill(
     }
     val isPausedState = downloadState is DownloadState.Paused
 
-    Surface(
+    DockSurface(
+        style = dockStyle,
         shape = RoundedCornerShape(30.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)),
-        shadowElevation = 12.dp,
         modifier = modifier
             .height(58.dp)
             .clip(RoundedCornerShape(30.dp))

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.cptmaverick_22.zardit.BuildConfig
+import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 
@@ -55,10 +56,12 @@ private val DEFAULT_QUALITY_CHOICES = listOf(2160, 1440, 1080, 720, 480)
 internal fun SettingsTab(
     ui: MainUiState,
     onPickFolder: () -> Unit,
+    onOpenFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onDefaultQualitySelected: (Int) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
+    onDockStyleSelected: (DockStyle) -> Unit,
     onManageAccounts: () -> Unit,
     onInstallFfmpeg: () -> Unit,
     onRemoveFfmpeg: () -> Unit,
@@ -114,19 +117,34 @@ internal fun SettingsTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (ui.hasCustomFolder) {
-                        TextButton(
-                            onClick = onResetFolder,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text("Reset", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
                     OutlinedButton(
                         onClick = onPickFolder,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text("Change", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenFolder,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open folder", style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (ui.hasCustomFolder) {
+                        OutlinedButton(
+                            onClick = onResetFolder,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Reset", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
 
@@ -218,6 +236,37 @@ internal fun SettingsTab(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Dock style",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = ui.dockStyle == style,
+                                onClick = { onDockStyleSelected(style) },
+                                label = { Text(style.label) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (ui.dockStyle) {
+                            DockStyle.SOLID -> "Opaque dock, matching the app cards."
+                            DockStyle.FROSTED -> "Translucent surface with a soft, light-catching edge."
+                            DockStyle.LIQUID_GLASS -> "Most translucent, with a prismatic sheen over your content."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

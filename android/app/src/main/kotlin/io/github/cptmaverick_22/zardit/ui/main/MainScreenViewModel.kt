@@ -18,6 +18,7 @@ import io.github.cptmaverick_22.zardit.downloader.AppUpdateInfo
 import io.github.cptmaverick_22.zardit.downloader.AppUpdater
 import io.github.cptmaverick_22.zardit.downloader.AudioOption
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
+import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonAvailability
 import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonManager
@@ -40,6 +41,7 @@ data class MainUiState(
     val activeTab: AppTab = AppTab.DOWNLOADER,
     val url: String = "",
     val themeMode: ThemeMode = ThemeMode.AUTO,
+    val dockStyle: DockStyle = DockStyle.LIQUID_GLASS,
     val defaultVideoQuality: Int = 1080,
     val wifiOnlyDownloads: Boolean = false,
     val folderDisplayName: String = "Downloads/Zardit",
@@ -91,6 +93,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     private val _uiState = MutableStateFlow(
         MainUiState(
             themeMode = prefs.getThemeMode(),
+            dockStyle = prefs.getDockStyle(),
             defaultVideoQuality = prefs.getDefaultVideoQuality(),
             wifiOnlyDownloads = prefs.isWifiOnlyDownloadsEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
@@ -165,6 +168,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun onThemeModeSelected(mode: ThemeMode) {
         prefs.setThemeMode(mode)
         _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun onDockStyleSelected(style: DockStyle) {
+        prefs.setDockStyle(style)
+        _uiState.update { it.copy(dockStyle = style) }
     }
 
     fun setDefaultVideoQuality(height: Int) {
@@ -774,6 +782,13 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 selectedAudioId = if (!installed && state.selectedAudioId.startsWith("mp3_")) "orig_m4a" else state.selectedAudioId,
                 preview = updatedPreview,
             )
+        }
+    }
+
+    fun openDownloadsFolder() {
+        val opened = openDownloadsFolder(app, prefs.getTreeUri())
+        if (!opened) {
+            showInfoBanner("Could not open the downloads folder on this device. Open your file manager and browse to ${_uiState.value.folderDisplayName}.")
         }
     }
 
