@@ -1239,7 +1239,7 @@ class GuiInterfaceTests(unittest.TestCase):
             self.assertNotIn("postprocessors", no_ffmpeg_opts)
             self.assertTrue(no_ffmpeg_opts["writeautomaticsub"])
 
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
 
         captured_opts = []
@@ -1279,7 +1279,8 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertIn({"key": "FFmpegSubtitlesConvertor", "format": "srt"}, captured_opts[1]["postprocessors"])
 
         # Existing video + existing en-US subtitle -> "exists" without running yt-dlp
-        with mock.patch("downloader._run_once") as no_run:
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader._run_once") as no_run:
             res_exists = downloader.download_video(
                 "https://www.youtube.com/watch?v=subVid123",
                 720,
@@ -1340,7 +1341,7 @@ class GuiInterfaceTests(unittest.TestCase):
                 }
             ],
         }
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
         stem = "Multi Lang Video [360p] [Q8Sq9r50gc0]"
 
@@ -1414,7 +1415,7 @@ class GuiInterfaceTests(unittest.TestCase):
 
         # 2. Fresh video download where selected direct subtitle fails with 429:
         #    video still completes and is preserved on disk; GUI reports partial warning
-        fresh_root = Path(tempfile.mkdtemp())
+        fresh_root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(fresh_root, ignore_errors=True))
 
         def fake_fresh_video_sub_429(options, url, passed_info):
@@ -2015,7 +2016,7 @@ class LauncherAndPackagingTests(unittest.TestCase):
             main.manage_updates()
             p_mock.assert_called_once_with("Select update action", hint="Enter = 1")
 
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
         with mock.patch.object(config, "CONFIG_DIR", root / "config"), \
                 mock.patch.object(config, "SETTINGS_FILE", root / "config" / "settings.json"), \
@@ -2026,7 +2027,7 @@ class LauncherAndPackagingTests(unittest.TestCase):
             self.assertEqual(config.get_ig_browser(), "firefox")
 
     def test_download_image_rejects_local_ssrf_and_history_prunes_thumbnails(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
         with self.assertRaises(downloader.DownloadError):
             downloader.download_image(
