@@ -2,6 +2,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -1198,6 +1199,554 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertEqual(img_dl.call_args.args[1], "png")
         vid_dl.assert_called_once()
         self.assertEqual(vid_dl.call_args.args[2], 720)
+
+    def test_subtitle_extraction_summary_and_download_sidecar(self):
+        info = {
+            "id": "subVid123",
+            "title": "Subtitle Test",
+            "subtitles": {
+                "es": [{"ext": "vtt", "name": "Spanish"}],
+                "en-US": [{"ext": "srt", "name": "English (US)"}],
+                "live_chat": [{"ext": "json", "name": "Live chat"}],
+            },
+            "automatic_captions": {
+                "en-US": [{"ext": "vtt", "name": "English (auto)"}],
+                "fr": [{"ext": "vtt", "name": "French"}],
+                "xx": [{"ext": "json3", "name": "Only JSON3"}],
+            },
+            "formats": [
+                {
+                    "format_id": "22",
+                    "ext": "mp4",
+                    "height": 720,
+                    "vcodec": "avc1.64001f",
+                    "acodec": "mp4a.40.2",
+                    "filesize": 1000,
+                }
+            ],
+        }
+        tracks = downloader.extract_subtitle_tracks(info)
+        # Manual and automatic tracks with the same language code remain distinct.
+        self.assertEqual(
+            [(t.lang, t.is_auto) for t in tracks],
+            [("en-US", False), ("es", False), ("en-US", True), ("fr", True)],
+        )
+        self.assertEqual(downloader.subtitle_availability_summary(tracks), "2 manual · 2 auto")
+        self.assertEqual(downloader.subtitle_availability_summary([]), "No subtitles")
+
+        with mock.patch("downloader.shutil.which", return_value=None):
+            no_ffmpeg_opts = downloader._subtitle_ydl_options("fr", True, info)
+            self.assertNotIn("postprocessors", no_ffmpeg_opts)
+            self.assertTrue(no_ffmpeg_opts["writeautomaticsub"])
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+
+        captured_opts = []
+
+        def fake_run_once(options, url, passed_info):
+            captured_opts.append(dict(options))
+            stem = "Subtitle Test [720p] [subVid123]"
+            if not options.get("skip_download"):
+                (root / f"{stem}.mp4").write_bytes(b"mp4data")
+            if options.get("writesubtitles"):
+                (root / f"{stem}.en-US.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+            elif options.get("writeautomaticsub"):
+                (root / f"{stem}.fr.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSalut\n", encoding="utf-8")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader._run_once", side_effect=fake_run_once):
+            res = downloader.download_video(
+                "https://www.youtube.com/watch?v=subVid123",
+                720,
+                output_dir=root,
+                info=info,
+                subtitle_lang="en-US",
+                subtitle_auto=False,
+            )
+        self.assertEqual(res.status, "completed")
+        self.assertIsNone(res.subtitle_error)
+        self.assertIsNotNone(res.file_path)
+        self.assertIsNotNone(res.subtitle_path)
+        self.assertEqual(res.subtitle_path.name, "Subtitle Test [720p] [subVid123].en-US.srt")
+        # Video download and subtitle download are decoupled into two steps.
+        self.assertEqual(len(captured_opts), 2)
+        self.assertFalse(captured_opts[0].get("writesubtitles", False))
+        self.assertTrue(captured_opts[1]["skip_download"])
+        self.assertTrue(captured_opts[1]["writesubtitles"])
+        self.assertFalse(captured_opts[1]["writeautomaticsub"])
+        self.assertEqual(captured_opts[1]["subtitleslangs"], [r"^en\-US$"])
+        self.assertIn({"key": "FFmpegSubtitlesConvertor", "format": "srt"}, captured_opts[1]["postprocessors"])
+
+        # Existing video + existing en-US subtitle -> "exists" without running yt-dlp
+        with mock.patch("downloader._run_once") as no_run:
+            res_exists = downloader.download_video(
+                "https://www.youtube.com/watch?v=subVid123",
+                720,
+                output_dir=root,
+                info=info,
+                subtitle_lang="en-US",
+                subtitle_auto=False,
+            )
+            no_run.assert_not_called()
+        self.assertEqual(res_exists.status, "exists")
+        self.assertEqual(res_exists.subtitle_path.name, "Subtitle Test [720p] [subVid123].en-US.srt")
+
+        # Existing video + missing fr auto-subtitle -> skip_download=True writes only .fr.vtt
+        captured_opts.clear()
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader._run_once", side_effect=fake_run_once):
+            res_sub_only = downloader.download_video(
+                "https://www.youtube.com/watch?v=subVid123",
+                720,
+                output_dir=root,
+                info=info,
+                subtitle_lang="fr",
+                subtitle_auto=True,
+            )
+        self.assertEqual(res_sub_only.status, "completed")
+        self.assertTrue(captured_opts[0]["skip_download"])
+        self.assertTrue(captured_opts[0]["writeautomaticsub"])
+        self.assertEqual(res_sub_only.subtitle_path.name, "Subtitle Test [720p] [subVid123].fr.vtt")
+
+    def test_subtitle_429_isolation_bounded_retry_cancellation_and_invalid_selection(self):
+        from yt_dlp.utils import DownloadError as YtdlpDownloadError
+
+        info = {
+            "id": "Q8Sq9r50gc0",
+            "title": "Multi Lang Video",
+            "uploader": "Creator",
+            "duration": 120,
+            "subtitles": {
+                "hi": [{"ext": "vtt", "name": "Hindi"}],
+                "en": [{"ext": "vtt", "name": "English"}],
+            },
+            "automatic_captions": {
+                "en": [{"ext": "vtt", "name": "English (auto)"}],
+                "ak": [{
+                    "ext": "vtt",
+                    "name": "Akan",
+                    "url": "https://www.youtube.com/api/timedtext?v=Q8Sq9r50gc0&lang=en&kind=asr&tlang=ak&fmt=vtt",
+                }],
+            },
+            "formats": [
+                {
+                    "format_id": "18",
+                    "ext": "mp4",
+                    "height": 360,
+                    "vcodec": "avc1.42001E",
+                    "acodec": "mp4a.40.2",
+                    "filesize": 1000,
+                }
+            ],
+        }
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        stem = "Multi Lang Video [360p] [Q8Sq9r50gc0]"
+
+        # 1. Hindi succeeds, then Akan (auto-translated, excluded) is rejected cleanly
+        #    without touching video/existing files, and direct auto retry on 429 works:
+        passed_infos = []
+        sub_attempts = []
+
+        def fake_run_once_hi_then_en_429(options, url, passed_info):
+            if not options.get("skip_download"):
+                (root / f"{stem}.mp4").write_bytes(b"video-bytes")
+                return
+            passed_infos.append(passed_info is not None)
+            langs = options.get("subtitleslangs") or []
+            if langs == [r"^hi$"]:
+                (root / f"{stem}.hi.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nNamaste\n", encoding="utf-8")
+            else:
+                sub_attempts.append(langs)
+                (root / f"{stem}.en.srt.part").write_bytes(b"partial")
+                (root / f"{stem}.en.srt").write_bytes(b"")
+                raise YtdlpDownloadError("ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (0, 0)), \
+                mock.patch("downloader._run_once", side_effect=fake_run_once_hi_then_en_429):
+            res_hi = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=root,
+                info=info,
+                subtitle_lang="hi",
+                subtitle_auto=False,
+            )
+            self.assertEqual(res_hi.status, "completed")
+            self.assertIsNotNone(res_hi.subtitle_path)
+            self.assertEqual(res_hi.subtitle_path.name, f"{stem}.hi.srt")
+
+            # Auto-translated track ('ak') is filtered out and cannot be downloaded
+            res_ak = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=root,
+                info=info,
+                subtitle_lang="ak",
+                subtitle_auto=True,
+            )
+            self.assertEqual(res_ak.status, "exists")
+            self.assertIsNone(res_ak.subtitle_path)
+            self.assertIn("not available", res_ak.subtitle_error)
+
+            passed_infos.clear()
+            res_en_429 = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=root,
+                info=info,
+                subtitle_lang="en",
+                subtitle_auto=True,
+            )
+
+        self.assertEqual(res_en_429.status, "exists")
+        self.assertEqual(res_en_429.file_path, root / f"{stem}.mp4")
+        self.assertIsNone(res_en_429.subtitle_path)
+        self.assertIn("429", res_en_429.subtitle_error)
+        self.assertEqual(len(sub_attempts), 3)
+        self.assertTrue(all(passed_infos))
+        self.assertTrue((root / f"{stem}.mp4").is_file())
+        self.assertTrue((root / f"{stem}.hi.srt").is_file())
+        self.assertFalse((root / f"{stem}.en.srt.part").exists())
+        self.assertFalse((root / f"{stem}.en.srt").exists())
+
+        # 2. Fresh video download where selected direct subtitle fails with 429:
+        #    video still completes and is preserved on disk; GUI reports partial warning
+        fresh_root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(fresh_root, ignore_errors=True))
+
+        def fake_fresh_video_sub_429(options, url, passed_info):
+            if not options.get("skip_download"):
+                (fresh_root / f"{stem}.mp4").write_bytes(b"fresh-video")
+                return
+            raise YtdlpDownloadError("HTTP Error 429: Too Many Requests")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (0, 0)), \
+                mock.patch("downloader._run_once", side_effect=fake_fresh_video_sub_429):
+            res_fresh = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=fresh_root,
+                info=info,
+                subtitle_lang="en",
+                subtitle_auto=True,
+            )
+        self.assertEqual(res_fresh.status, "completed")
+        self.assertEqual(res_fresh.file_path, fresh_root / f"{stem}.mp4")
+        self.assertTrue(res_fresh.file_path.is_file())
+        self.assertIsNone(res_fresh.subtitle_path)
+        self.assertIn("429", res_fresh.subtitle_error)
+
+        # GUI on_download_done preserves video access & surfaces subtitle warning
+        self.window.url = "https://www.youtube.com/watch?v=Q8Sq9r50gc0"
+        self.window.summary = downloader.summarize_video(info)
+        self.window.info = info
+        self.window.download_kind = "video"
+        self.window.download_setting = 360
+        with mock.patch("gui.notify"), mock.patch("gui.add_history_entry") as hist_add:
+            self.window.on_download_done(res_fresh)
+        hist_add.assert_called_once()
+        self.assertIn("subtitles failed", self.window._status_text)
+        self.assertEqual(self.window._status_level, "warning")
+        self.assertTrue(self.window.open_button.isVisibleTo(self.window) or self.window.last_folder == fresh_root)
+
+        # 3. Successful retry on 2nd attempt produces valid subtitle file
+        retry_calls = []
+
+        def fake_retry_succeeds(options, url, passed_info):
+            retry_calls.append(1)
+            if len(retry_calls) == 1:
+                raise YtdlpDownloadError("HTTP Error 429: Too Many Requests")
+            (fresh_root / f"{stem}.en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (0, 0)), \
+                mock.patch("downloader._run_once", side_effect=fake_retry_succeeds):
+            res_retry_ok = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=fresh_root,
+                info=info,
+                subtitle_lang="en",
+                subtitle_auto=True,
+            )
+        self.assertEqual(len(retry_calls), 2)
+        self.assertEqual(res_retry_ok.status, "completed")
+        self.assertIsNone(res_retry_ok.subtitle_error)
+        self.assertEqual(res_retry_ok.subtitle_path, fresh_root / f"{stem}.en.srt")
+
+        # 4. Cancellation stops subtitle retries immediately and preserves video
+        cancel_ev = threading.Event()
+        cancel_attempts = []
+
+        def fake_cancel_during_wait(options, url, passed_info):
+            cancel_attempts.append(1)
+            cancel_ev.set()
+            raise YtdlpDownloadError("HTTP Error 429: Too Many Requests")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (5, 15)), \
+                mock.patch("downloader._run_once", side_effect=fake_cancel_during_wait):
+            res_cancelled = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=fresh_root,
+                info=info,
+                cancel=cancel_ev,
+                subtitle_lang="hi",
+                subtitle_auto=False,
+            )
+        self.assertEqual(res_cancelled.status, "cancelled")
+        self.assertEqual(len(cancel_attempts), 1)
+        self.assertTrue((fresh_root / f"{stem}.mp4").is_file())
+        self.assertTrue((fresh_root / f"{stem}.en.srt").is_file())
+
+        # 5. Mixed direct + tlang= formats (e.g. multi-dub video) strip tlang= during download
+        mixed_info = {
+            **info,
+            "automatic_captions": {
+                "hi": [
+                    {
+                        "ext": "srt",
+                        "name": "Hindi",
+                        "url": "https://www.youtube.com/api/timedtext?v=Q8Sq9r50gc0&lang=en&kind=asr&tlang=hi&fmt=srt",
+                    },
+                    {
+                        "ext": "srt",
+                        "name": "Hindi",
+                        "url": "https://www.youtube.com/api/timedtext?v=Q8Sq9r50gc0&lang=hi&kind=asr&fmt=srt",
+                    },
+                ],
+            },
+        }
+        seen_sub_urls = []
+
+        def fake_mixed_dl(options, url, passed_info):
+            fmts = (passed_info or {}).get("automatic_captions", {}).get("hi", [])
+            seen_sub_urls.extend(f.get("url") for f in fmts)
+            (fresh_root / f"{stem}.hi.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nNamaste\n", encoding="utf-8")
+
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader._run_once", side_effect=fake_mixed_dl):
+            res_mixed = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=fresh_root,
+                info=mixed_info,
+                subtitle_lang="hi",
+                subtitle_auto=True,
+            )
+        self.assertIsNone(res_mixed.subtitle_error)
+        self.assertEqual(len(seen_sub_urls), 1)
+        self.assertNotIn("tlang=", seen_sub_urls[0])
+
+        # 6. Missing/invalid subtitle selection & no-subtitle video handled safely without failing video
+        no_sub_info = {**info, "subtitles": {}, "automatic_captions": {}}
+        with mock.patch("downloader.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch("downloader._run_once") as no_sub_run:
+            res_missing = downloader.download_video(
+                "https://www.youtube.com/watch?v=Q8Sq9r50gc0",
+                360,
+                output_dir=fresh_root,
+                info=no_sub_info,
+                subtitle_lang="nonexistent",
+                subtitle_auto=False,
+            )
+            no_sub_run.assert_not_called()
+        self.assertEqual(res_missing.status, "exists")
+        self.assertIn("not available", res_missing.subtitle_error)
+
+    def test_gui_and_cli_show_subtitle_availability_and_selection(self):
+        info = {
+            "id": "uiSub123",
+            "title": "UI Subtitle Video",
+            "uploader": "Creator",
+            "duration": 42,
+            "subtitles": {"en": [{"ext": "srt", "name": "English"}]},
+            "automatic_captions": {
+                "en": [{"ext": "vtt", "name": "English"}],
+                "de": [{"ext": "vtt", "name": "German"}],
+            },
+            "formats": [
+                {
+                    "format_id": "18",
+                    "ext": "mp4",
+                    "height": 360,
+                    "vcodec": "avc1.42001E",
+                    "acodec": "mp4a.40.2",
+                    "filesize": 1000,
+                }
+            ],
+        }
+        # GUI MainWindow compact expandable selector shows availability & distinguishes Manual vs Auto
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+        self.window.url = "https://www.youtube.com/watch?v=uiSub123"
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.assertFalse(self.window.subtitle_section.isHidden())
+        self.assertEqual(self.window.subtitle_count_label.text(), "1 manual · 2 auto")
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertTrue(self.window.subtitle_toggle_btn.isEnabled())
+        self.assertIn("None (video only)", self.window.subtitle_toggle_btn.text())
+        self.assertEqual(self.window.subtitle_list.count(), 4)
+        self.assertEqual(self.window.selected_subtitle(), (None, False))
+
+        # Expanding selector shows compact rows + hides search for short lists (<= 6 tracks)
+        self.window.subtitle_toggle_btn.click()
+        self.assertFalse(self.window.subtitle_drawer.isHidden())
+        self.assertTrue(self.window.subtitle_search_input.isHidden())
+
+        # Selecting manual 'en' vs auto 'en' vs auto 'de' updates selection and collapses drawer
+        self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(1))
+        self.assertEqual(self.window.selected_subtitle(), ("en", False))
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertIn("Manual", self.window.subtitle_toggle_btn.text())
+
+        self.window.subtitle_toggle_btn.click()
+        self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(2))
+        self.assertEqual(self.window.selected_subtitle(), ("en", True))
+        self.assertIn("Auto", self.window.subtitle_toggle_btn.text())
+
+        self.window.select_subtitle("de", True)
+        self.assertEqual(self.window.selected_subtitle(), ("de", True))
+
+        # Auto-translated (tlang=) tracks, m3u8_native+tlang= tracks, and HLS duplicates of manual
+        # tracks are filtered out cleanly, while direct auto & mixed direct+tlang= tracks remain.
+        trans_info = {
+            **info,
+            "subtitles": {
+                "ar": [{"ext": "vtt", "name": "Arabic", "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=ar&fmt=vtt"}],
+            },
+            "automatic_captions": {
+                "ar": [
+                    {"ext": "vtt", "protocol": "m3u8_native", "url": "https://manifest.googlevideo.com/api/manifest/hls_timedtext_playlist/x"},
+                    {"ext": "srt", "name": "Arabic", "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=hi&kind=asr&tlang=ar&fmt=srt"},
+                ],
+                "bn": [{
+                    "ext": "srt",
+                    "name": "Bangla",
+                    "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=hi&kind=asr&tlang=bn&fmt=srt",
+                }],
+                "en": [{
+                    "ext": "srt",
+                    "name": "English",
+                    "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=hi&kind=asr&tlang=en&fmt=srt",
+                }],
+                "hi": [
+                    {
+                        "ext": "srt",
+                        "name": "Hindi",
+                        "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=en&kind=asr&tlang=hi&fmt=srt",
+                    },
+                    {
+                        "ext": "srt",
+                        "name": "Hindi",
+                        "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=hi&kind=asr&fmt=srt",
+                    },
+                ],
+                "hi-orig": [{
+                    "ext": "srt",
+                    "name": "Hindi (Original)",
+                    "url": "https://www.youtube.com/api/timedtext?v=uiSub123&lang=hi&kind=asr&fmt=srt",
+                }],
+            },
+        }
+        trans_tracks = downloader.extract_subtitle_tracks(trans_info)
+        self.assertEqual(
+            [(t.lang, t.is_auto) for t in trans_tracks],
+            [("ar", False), ("hi-orig", True), ("hi", True)],
+        )
+        self.assertEqual(downloader.subtitle_availability_summary(trans_tracks), "1 manual · 2 auto")
+        self.window.on_fetched(("video", trans_info, summary, vid_opts, None))
+        self.assertEqual(self.window.subtitle_count_label.text(), "1 manual · 2 auto")
+        self.assertEqual(self.window.subtitle_list.count(), 4)
+        for row in range(self.window.subtitle_list.count()):
+            widget = self.window.subtitle_list.itemWidget(self.window.subtitle_list.item(row))
+            if widget.badge_label is not None:
+                self.assertIn(widget.badge_label.text(), ("Manual", "Auto"))
+
+        # Long track lists (> 6) enable inline search filtering and empty-match state
+        many_info = {
+            **info,
+            "subtitles": {
+                f"l{i}": [{"ext": "srt", "name": f"Lang {i}"}] for i in range(8)
+            },
+            "automatic_captions": {},
+        }
+        self.window.on_fetched(("video", many_info, summary, vid_opts, None))
+        self.window.subtitle_toggle_btn.click()
+        self.assertFalse(self.window.subtitle_search_input.isHidden())
+        self.assertEqual(self.window.subtitle_list.count(), 9)
+        self.window.subtitle_search_input.setText("Lang 3")
+        self.assertEqual(self.window.subtitle_list.count(), 1)
+        self.window.subtitle_search_input.setText("zzz-nope")
+        self.assertEqual(self.window.subtitle_list.count(), 1)
+        no_match_w = self.window.subtitle_list.itemWidget(self.window.subtitle_list.item(0))
+        self.assertEqual(no_match_w.title_label.text(), "No matching subtitles")
+
+        # Missing/malformed metadata is handled safely
+        self.assertEqual(downloader.extract_subtitle_tracks(None), [])
+        self.assertEqual(downloader.extract_subtitle_tracks({"subtitles": "bad", "automatic_captions": [1]}), [])
+
+        # Video with no subtitles disables subtitle selector cleanly
+        no_sub_info = {**info, "subtitles": {}, "automatic_captions": {}}
+        self.window.on_fetched(("video", no_sub_info, summary, vid_opts, None))
+        self.assertEqual(self.window.subtitle_count_label.text(), "No subtitles")
+        self.assertFalse(self.window.subtitle_toggle_btn.isEnabled())
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertEqual(self.window.subtitle_toggle_btn.text(), "No subtitles available")
+        self.assertEqual(self.window.selected_subtitle(), (None, False))
+
+        # CLI show_quality_table prints subtitle availability & select_subtitle_track picks track
+        out = io.StringIO()
+        test_console = Console(file=out, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", test_console):
+            qualities = main.show_quality_table(info, default_quality=360)
+        self.assertEqual(qualities, [360])
+        self.assertIn("1 manual · 2 auto", out.getvalue())
+
+        with mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "confirm", return_value=True), \
+                mock.patch.object(main, "prompt_line", return_value="en"):
+            self.assertEqual(main.select_subtitle_track(info), ("en", False))
+        with mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "confirm", return_value=True), \
+                mock.patch.object(main, "prompt_line", return_value="3"):
+            self.assertEqual(main.select_subtitle_track(info), ("de", True))
+
+        # CLI run_download reports subtitle failure without dropping saved video
+        cli_root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(cli_root, ignore_errors=True))
+        saved_mp4 = cli_root / "UI Subtitle Video [360p] [uiSub123].mp4"
+        saved_mp4.write_bytes(b"mp4")
+        partial_res = downloader.DownloadResult(
+            "completed",
+            cli_root,
+            saved_mp4.name,
+            saved_mp4,
+            subtitle_path=None,
+            subtitle_error="Too many requests (HTTP 429). Wait a few minutes and try again.",
+        )
+        buf2 = io.StringIO()
+        c2 = Console(file=buf2, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "add_history_entry") as cli_hist, \
+                mock.patch.object(main, "notify"):
+            ok = main.run_download(
+                lambda *a, **kw: partial_res,
+                "https://www.youtube.com/watch?v=uiSub123",
+                360,
+                info,
+                kind="video",
+                subtitle_lang="de",
+                subtitle_auto=True,
+            )
+        self.assertTrue(ok)
+        cli_hist.assert_called_once()
+        self.assertIn("Subtitles Failed", buf2.getvalue())
 
 
 class TerminalUiTests(unittest.TestCase):

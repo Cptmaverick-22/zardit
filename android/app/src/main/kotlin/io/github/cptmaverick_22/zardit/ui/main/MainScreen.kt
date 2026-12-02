@@ -66,12 +66,15 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -440,6 +443,7 @@ fun MainScreen(
                         onVideoHeightSelected = viewModel::onVideoHeightSelected,
                         onAudioOptionSelected = viewModel::onAudioOptionSelected,
                         onImageFormatSelected = viewModel::onImageFormatSelected,
+                        onSubtitleSelected = viewModel::onSubtitleSelected,
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onResetFolder = { viewModel.resetFolder() },
                         onTriggerDownload = { triggerDownload() },
@@ -898,6 +902,7 @@ private fun HomeTab(
     onVideoHeightSelected: (Int) -> Unit,
     onAudioOptionSelected: (io.github.cptmaverick_22.zardit.downloader.AudioOption) -> Unit,
     onImageFormatSelected: (ImageFormat) -> Unit,
+    onSubtitleSelected: (String?, Boolean) -> Unit,
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onTriggerDownload: () -> Unit,
@@ -1609,6 +1614,18 @@ private fun HomeTab(
                                     onClick = { onVideoHeightSelected(opt.height) },
                                 )
                             }
+                            if (!preview.isPlaylist && preview.carouselItems.isEmpty()) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                )
+                                SubtitlePickerSection(
+                                    tracks = preview.subtitleTracks,
+                                    selectedLang = ui.selectedSubtitleLang,
+                                    selectedIsAuto = ui.selectedSubtitleIsAuto,
+                                    onSubtitleSelected = onSubtitleSelected,
+                                )
+                            }
                         }
 
                         DownloadMode.AUDIO -> {
@@ -1728,6 +1745,20 @@ private fun HomeTab(
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium,
                             )
+                            state.subtitleFileName?.takeIf { it.isNotBlank() }?.let { subName ->
+                                Text(
+                                    text = "Subtitles: $subName",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            state.subtitleError?.takeIf { it.isNotBlank() }?.let { subErr ->
+                                Text(
+                                    text = "Subtitles failed: $subErr",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             state.contentUri?.let { uriStr ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
@@ -2405,6 +2436,280 @@ private fun FormatOptionRow(
                 Text(
                     text = trailing,
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitlePickerSection(
+    tracks: List<io.github.cptmaverick_22.zardit.downloader.SubtitleTrack>,
+    selectedLang: String?,
+    selectedIsAuto: Boolean,
+    onSubtitleSelected: (String?, Boolean) -> Unit,
+) {
+    var showPickerDialog by remember { mutableStateOf(false) }
+    val availabilityText = remember(tracks) {
+        ZarditParser.subtitleAvailabilitySummary(tracks)
+    }
+    val selectedTrack = remember(tracks, selectedLang, selectedIsAuto) {
+        ZarditParser.findSubtitleTrack(tracks, selectedLang, selectedIsAuto)
+    }
+    val selectedTitle = when {
+        tracks.isEmpty() -> "No subtitles available"
+        selectedTrack == null -> "None (video only)"
+        else -> ZarditParser.formatSubtitleTrackTitle(selectedTrack)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            Icons.Rounded.Subtitles,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = "Subtitles",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(6.dp),
+        ) {
+            Text(
+                text = availabilityText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = if (selectedTrack != null) 1.5.dp else 1.dp,
+            color = if (selectedTrack != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        ),
+        color = if (selectedTrack != null) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (tracks.isNotEmpty()) {
+                    Modifier.clickable { showPickerDialog = true }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = selectedTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selectedTrack != null) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (tracks.isNotEmpty()) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selectedTrack != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = if (selectedTrack.isAuto) "Auto" else "Manual",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (tracks.isNotEmpty()) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Choose subtitle language",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+
+    if (showPickerDialog && tracks.isNotEmpty()) {
+        var searchQuery by remember { mutableStateOf("") }
+        val filtered = remember(tracks, searchQuery) {
+            ZarditParser.filterSubtitleTracks(tracks, searchQuery)
+        }
+        AlertDialog(
+            onDismissRequest = { showPickerDialog = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Subtitle language")
+                    Text(
+                        text = availabilityText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (tracks.size > 6) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search language or code…") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val trimmedQuery = searchQuery.trim().lowercase(java.util.Locale.US)
+                        if (trimmedQuery.isEmpty() || "none".contains(trimmedQuery) || "video only".contains(trimmedQuery)) {
+                            SubtitleOptionRow(
+                                selected = selectedTrack == null,
+                                title = "None (video only)",
+                                badge = "",
+                                trailing = "",
+                                onClick = {
+                                    onSubtitleSelected(null, false)
+                                    showPickerDialog = false
+                                },
+                            )
+                        }
+                        if (filtered.isEmpty() && trimmedQuery.isNotEmpty()) {
+                            Text(
+                                text = "No matching subtitles",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            )
+                        }
+                        filtered.forEach { track ->
+                            val isSelected = selectedTrack != null &&
+                                selectedTrack.lang == track.lang &&
+                                selectedTrack.isAuto == track.isAuto
+                            SubtitleOptionRow(
+                                selected = isSelected,
+                                title = ZarditParser.formatSubtitleTrackTitle(track),
+                                badge = if (track.isAuto) "Auto" else "Manual",
+                                trailing = ".${track.formatExt}",
+                                onClick = {
+                                    onSubtitleSelected(track.lang, track.isAuto)
+                                    showPickerDialog = false
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPickerDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SubtitleOptionRow(
+    selected: Boolean,
+    title: String,
+    badge: String,
+    trailing: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+        ),
+        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = onClick,
+                modifier = Modifier.size(32.dp),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (badge.isNotEmpty()) {
+                Surface(
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (trailing.isNotEmpty()) {
+                Text(
+                    text = trailing,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

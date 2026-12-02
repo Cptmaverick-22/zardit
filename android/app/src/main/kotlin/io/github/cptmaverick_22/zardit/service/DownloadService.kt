@@ -22,6 +22,7 @@ import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
+import io.github.cptmaverick_22.zardit.downloader.ZarditParser
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -121,6 +122,10 @@ class DownloadService : Service() {
                 val customTitle = intent.getStringExtra(EXTRA_CUSTOM_TITLE)
                 val formatId = intent.getStringExtra(EXTRA_FORMAT_ID)
                 val needsAudioMux = intent.getBooleanExtra(EXTRA_NEEDS_AUDIO_MUX, false)
+                val subtitleLang = intent.getStringExtra(EXTRA_SUBTITLE_LANG)
+                val subtitleAuto = intent.getBooleanExtra(EXTRA_SUBTITLE_AUTO, false)
+                val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
+                val subtitleExt = intent.getStringExtra(EXTRA_SUBTITLE_EXT)
 
                 if (!isResume) {
                     pausedWorkDir?.deleteRecursively()
@@ -154,6 +159,10 @@ class DownloadService : Service() {
                     customTitle = customTitle,
                     formatId = formatId,
                     needsAudioMux = needsAudioMux,
+                    subtitleLang = subtitleLang,
+                    subtitleAuto = subtitleAuto,
+                    subtitleUrl = subtitleUrl,
+                    subtitleExt = subtitleExt,
                     resumeWorkDir = if (isResume) pausedWorkDir else null,
                 )
             }
@@ -187,6 +196,10 @@ class DownloadService : Service() {
         customTitle: String?,
         formatId: String?,
         needsAudioMux: Boolean,
+        subtitleLang: String? = null,
+        subtitleAuto: Boolean = false,
+        subtitleUrl: String? = null,
+        subtitleExt: String? = null,
         resumeWorkDir: File? = null,
     ) {
         ensureNotificationChannel()
@@ -475,11 +488,66 @@ class DownloadService : Service() {
                     treeUri = treeUri,
                 )
                 if (existing != null) {
+                    val existingName = existing.substringAfterLast('/')
+                    if (mode == DownloadMode.VIDEO && !subtitleLang.isNullOrBlank()) {
+                        val existingSub = ZarditEngine.findExistingSubtitle(
+                            context = applicationContext,
+                            mediaFileName = existingName,
+                            subtitleLang = subtitleLang,
+                            treeUri = treeUri,
+                        )
+                        if (existingSub == null) {
+                            val subPid = UUID.randomUUID().toString()
+                            activeProcessId = subPid
+                            val subOutcome = runCatching {
+                                ZarditEngine.downloadSubtitleOnly(
+                                    context = applicationContext,
+                                    url = url,
+                                    mediaFileName = existingName,
+                                    subtitleLang = subtitleLang,
+                                    subtitleAuto = subtitleAuto,
+                                    subtitleUrl = subtitleUrl,
+                                    subtitleExt = subtitleExt,
+                                    useInstagramCookies = useInstagramCookies,
+                                    treeUri = treeUri,
+                                    processId = subPid,
+                                ) { pct, statusLine ->
+                                    updateProgress(title, pct, statusLine)
+                                }
+                            }.getOrElse { err ->
+                                val msg = ZarditParser.friendlySubtitleError(err.message ?: "")
+                                DiagnosticLog.log("SubErr", msg)
+                                ZarditEngine.SubtitleOutcome(error = msg)
+                            }
+                            if (!cancelled.get() && !paused.get()) {
+                                pausedWorkDir?.deleteRecursively()
+                                pausedWorkDir = null
+                                lastStartIntent = null
+                                finishCompleted(
+                                    title = title,
+                                    savedLocation = existing,
+                                    alreadyExisted = subOutcome.saved == null,
+                                    fileName = existingName,
+                                    subtitleFileName = subOutcome.saved?.fileName,
+                                    subtitleError = subOutcome.error,
+                                )
+                            }
+                            return@launch
+                        }
+                        finishCompleted(
+                            title = title,
+                            savedLocation = existing,
+                            alreadyExisted = true,
+                            fileName = existingName,
+                            subtitleFileName = existingSub.substringAfterLast('/'),
+                        )
+                        return@launch
+                    }
                     finishCompleted(
                         title = title,
                         savedLocation = existing,
                         alreadyExisted = true,
-                        fileName = existing.substringAfterLast('/'),
+                        fileName = existingName,
                     )
                     return@launch
                 }
@@ -505,6 +573,10 @@ class DownloadService : Service() {
                     shouldKeepWorkDirOnExit = { paused.get() },
                     coverUrl = thumbnailUrl,
                     artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
+                    subtitleLang = subtitleLang,
+                    subtitleAuto = subtitleAuto,
+                    subtitleUrl = subtitleUrl,
+                    subtitleExt = subtitleExt,
                 ) { pct, statusLine ->
                     updateProgress(title, pct, statusLine)
                 }
@@ -536,6 +608,8 @@ class DownloadService : Service() {
                         alreadyExisted = false,
                         contentUri = saved.contentUri,
                         fileName = saved.fileName,
+                        subtitleFileName = saved.subtitleFileName,
+                        subtitleError = saved.subtitleError,
                     )
                 }
             } catch (t: Throwable) {
@@ -593,6 +667,8 @@ class DownloadService : Service() {
         alreadyExisted: Boolean,
         contentUri: String? = null,
         fileName: String = "",
+        subtitleFileName: String? = null,
+        subtitleError: String? = null,
     ) {
         _state.value = DownloadState.Completed(
             title = title,
@@ -600,13 +676,15 @@ class DownloadService : Service() {
             alreadyExisted = alreadyExisted,
             contentUri = contentUri,
             fileName = fileName,
+            subtitleFileName = subtitleFileName,
+            subtitleError = subtitleError,
         )
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.notify(
             NOTIFICATION_ID + 1,
             buildNotification(
-                title = "Saved: $title",
-                text = savedLocation,
+                title = if (subtitleError != null) "Saved (subtitles failed): $title" else "Saved: $title",
+                text = if (subtitleError != null) "$savedLocation · $subtitleError" else savedLocation,
                 progress = 100,
                 indeterminate = false,
                 ongoing = false,
@@ -704,6 +782,10 @@ class DownloadService : Service() {
         private const val EXTRA_CUSTOM_TITLE = "extra_custom_title"
         private const val EXTRA_FORMAT_ID = "extra_format_id"
         private const val EXTRA_NEEDS_AUDIO_MUX = "extra_needs_audio_mux"
+        private const val EXTRA_SUBTITLE_LANG = "extra_subtitle_lang"
+        private const val EXTRA_SUBTITLE_AUTO = "extra_subtitle_auto"
+        private const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
+        private const val EXTRA_SUBTITLE_EXT = "extra_subtitle_ext"
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state.asStateFlow()
@@ -747,6 +829,10 @@ class DownloadService : Service() {
             customTitle: String? = null,
             formatId: String? = null,
             needsAudioMux: Boolean = false,
+            subtitleLang: String? = null,
+            subtitleAuto: Boolean = false,
+            subtitleUrl: String? = null,
+            subtitleExt: String? = null,
         ) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START
@@ -775,6 +861,10 @@ class DownloadService : Service() {
                 putExtra(EXTRA_CUSTOM_TITLE, customTitle)
                 putExtra(EXTRA_FORMAT_ID, formatId)
                 putExtra(EXTRA_NEEDS_AUDIO_MUX, needsAudioMux)
+                putExtra(EXTRA_SUBTITLE_LANG, subtitleLang)
+                putExtra(EXTRA_SUBTITLE_AUTO, subtitleAuto)
+                putExtra(EXTRA_SUBTITLE_URL, subtitleUrl)
+                putExtra(EXTRA_SUBTITLE_EXT, subtitleExt)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

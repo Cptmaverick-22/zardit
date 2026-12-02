@@ -57,6 +57,8 @@ data class MainUiState(
     val selectedVideoHeight: Int? = null,
     val selectedAudioId: String = "orig_m4a",
     val selectedImageFormat: ImageFormat = ImageFormat.ORIGINAL,
+    val selectedSubtitleLang: String? = null,
+    val selectedSubtitleIsAuto: Boolean = false,
     val selectedImageIndices: Set<Int> = emptySet(),
     val selectedPlaylistIndices: Set<Int> = emptySet(),
     val playlistRangeText: String = "",
@@ -252,6 +254,17 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         checkDuplicateSelection()
     }
 
+    fun onSubtitleSelected(lang: String?, isAuto: Boolean) {
+        DownloadService.resetState()
+        _uiState.update {
+            it.copy(
+                selectedSubtitleLang = lang?.takeIf { s -> s.isNotBlank() },
+                selectedSubtitleIsAuto = if (lang.isNullOrBlank()) false else isAuto,
+            )
+        }
+        checkDuplicateSelection()
+    }
+
     fun toggleImageIndex(index: Int) {
         DownloadService.resetState()
         _uiState.update { state ->
@@ -399,6 +412,8 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             downloadMode = defaultMode,
                             selectedVideoHeight = defaultHeight,
                             selectedAudioId = "orig_m4a",
+                            selectedSubtitleLang = null,
+                            selectedSubtitleIsAuto = false,
                             selectedImageIndices = initialItemSelection,
                             selectedPlaylistIndices = allPlaylistIndices,
                             playlistRangeText = "",
@@ -515,7 +530,21 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 extension = ext,
                 treeUri = treeUri,
             )
-            _uiState.update { it.copy(existingDownloadPath = existing) }
+            val subLang = current.selectedSubtitleLang?.takeIf {
+                current.downloadMode == DownloadMode.VIDEO && it.isNotBlank()
+            }
+            val effectiveExisting = if (existing != null && subLang != null) {
+                val existingSub = ZarditEngine.findExistingSubtitle(
+                    context = app,
+                    mediaFileName = existing.substringAfterLast('/'),
+                    subtitleLang = subLang,
+                    treeUri = treeUri,
+                )
+                if (existingSub != null) existing else null
+            } else {
+                existing
+            }
+            _uiState.update { it.copy(existingDownloadPath = effectiveExisting) }
         }
     }
 
@@ -682,6 +711,15 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         val selectedVidOpt = preview.videoOptions.firstOrNull { it.height == current.selectedVideoHeight }
+        val selectedSubTrack = if (current.downloadMode == DownloadMode.VIDEO && !current.selectedSubtitleLang.isNullOrBlank()) {
+            ZarditParser.findSubtitleTrack(
+                preview.subtitleTracks,
+                current.selectedSubtitleLang,
+                current.selectedSubtitleIsAuto,
+            )
+        } else {
+            null
+        }
         DownloadService.start(
             context = app,
             url = preview.url,
@@ -700,6 +738,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             customTitle = preview.sanitizedTitle,
             formatId = selectedVidOpt?.formatId,
             needsAudioMux = selectedVidOpt?.needsAudioMux ?: false,
+            subtitleLang = selectedSubTrack?.lang,
+            subtitleAuto = selectedSubTrack?.isAuto ?: false,
+            subtitleUrl = selectedSubTrack?.url,
+            subtitleExt = selectedSubTrack?.formatExt,
         )
     }
 

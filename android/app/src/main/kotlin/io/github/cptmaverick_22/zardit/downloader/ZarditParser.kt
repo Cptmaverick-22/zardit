@@ -41,6 +41,13 @@ data class CarouselHtmlSlide(
     val videoUrl: String? = null,
 )
 
+data class RawSubtitleFormat(
+    val ext: String,
+    val url: String? = null,
+    val name: String? = null,
+    val protocol: String? = null,
+)
+
 object ZarditParser {
 
     private val noteResRegex = Regex("""^(\d{3,4})p""", RegexOption.IGNORE_CASE)
@@ -909,5 +916,253 @@ object ZarditParser {
             audioBytes = null,
             imageUrls = list,
         )
+    }
+
+    val subtitleExtPriority = listOf("srt", "vtt", "ass", "ssa", "ttml", "sbv", "lrc", "srv3", "srv2", "srv1")
+    private val subtitleExtSet = subtitleExtPriority.toSet()
+
+    private val commonSubtitleLangs = mapOf(
+        "ar" to "Arabic",
+        "bn" to "Bengali",
+        "cs" to "Czech",
+        "da" to "Danish",
+        "de" to "German",
+        "el" to "Greek",
+        "en" to "English",
+        "es" to "Spanish",
+        "fa" to "Persian",
+        "fi" to "Finnish",
+        "fr" to "French",
+        "he" to "Hebrew",
+        "hi" to "Hindi",
+        "hu" to "Hungarian",
+        "id" to "Indonesian",
+        "it" to "Italian",
+        "ja" to "Japanese",
+        "ko" to "Korean",
+        "mr" to "Marathi",
+        "ms" to "Malay",
+        "nl" to "Dutch",
+        "no" to "Norwegian",
+        "pl" to "Polish",
+        "pt" to "Portuguese",
+        "ro" to "Romanian",
+        "ru" to "Russian",
+        "sv" to "Swedish",
+        "ta" to "Tamil",
+        "te" to "Telugu",
+        "th" to "Thai",
+        "tr" to "Turkish",
+        "uk" to "Ukrainian",
+        "ur" to "Urdu",
+        "vi" to "Vietnamese",
+        "zh" to "Chinese",
+        "zh-cn" to "Chinese (Simplified)",
+        "zh-hans" to "Chinese (Simplified)",
+        "zh-hant" to "Chinese (Traditional)",
+        "zh-tw" to "Chinese (Traditional)",
+    )
+
+    fun subtitleLangLabel(lang: String): String {
+        val code = lang.trim()
+        val low = code.lowercase(Locale.US)
+        commonSubtitleLangs[low]?.let { return it }
+        val base = low.substringBefore('-').substringBefore('.')
+        commonSubtitleLangs[base]?.let { return "$it ($code)" }
+        return code
+    }
+
+    fun isTranslatedSubtitleUrl(url: String?): Boolean {
+        val clean = url?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        val rawQuery = runCatching { URI(clean).rawQuery }.getOrNull().orEmpty()
+        if (rawQuery.isEmpty()) return false
+        return rawQuery.split('&').any { param ->
+            val key = param.substringBefore('=')
+            val value = param.substringAfter('=', "")
+            key.equals("tlang", ignoreCase = true) && value.isNotBlank()
+        }
+    }
+
+    fun isHlsSubtitleUrl(url: String?, protocol: String? = null): Boolean {
+        if (protocol?.trim().equals("m3u8_native", ignoreCase = true)) return true
+        return url?.trim()?.lowercase(Locale.US)?.contains("hls_timedtext_playlist") == true
+    }
+
+    fun extractSubtitleTracks(
+        manualSubs: Map<String, List<RawSubtitleFormat>>,
+        autoCaptions: Map<String, List<RawSubtitleFormat>>,
+    ): List<SubtitleTrack> {
+        val tracks = mutableListOf<SubtitleTrack>()
+        val seenTracks = mutableSetOf<Pair<String, Boolean>>()
+        val manualLangs = mutableSetOf<String>()
+
+        fun process(source: Map<String, List<RawSubtitleFormat>>, isAuto: Boolean) {
+            for ((rawLang, formats) in source) {
+                val code = rawLang.trim()
+                if (code.isEmpty() || code.equals("live_chat", ignoreCase = true)) continue
+                val trackKey = code.lowercase(Locale.US) to isAuto
+                if (trackKey in seenTracks) continue
+
+                var fallbackExt: String? = null
+                var fallbackPriority = Int.MAX_VALUE
+                var fallbackUrl: String? = null
+                var directExt: String? = null
+                var directPriority = Int.MAX_VALUE
+                var directUrl: String? = null
+                var labelName: String? = null
+                val nonHlsUrls = mutableListOf<String>()
+                val hlsUrls = mutableListOf<String>()
+
+                for (fmt in formats) {
+                    val ext = fmt.ext.trim().lowercase(Locale.US)
+                    if (labelName.isNullOrBlank() && !fmt.name.isNullOrBlank()) {
+                        labelName = fmt.name.trim()
+                    }
+                    if (ext !in subtitleExtSet) continue
+                    val priority = subtitleExtPriority.indexOf(ext)
+                    val safeUrl = fmt.url?.takeIf { it.isNotBlank() }?.let { rawUrl ->
+                        canonicalizeMediaUrl(rawUrl).takeIf { isSafePublicUrl(it) }
+                    }
+                    val isHls = isHlsSubtitleUrl(safeUrl ?: fmt.url, fmt.protocol)
+                    val isTrans = isTranslatedSubtitleUrl(safeUrl ?: fmt.url)
+                    if (safeUrl != null) {
+                        if (isHls) {
+                            hlsUrls += safeUrl
+                        } else {
+                            nonHlsUrls += safeUrl
+                        }
+                    } else if (!fmt.url.isNullOrBlank() && isTrans) {
+                        nonHlsUrls += fmt.url.trim()
+                    }
+                    val directHttpUrl = safeUrl?.takeUnless { isHls }
+                    if (!isHls && !isTrans && (priority < directPriority || (priority == directPriority && directUrl == null && directHttpUrl != null))) {
+                        directPriority = priority
+                        directExt = ext
+                        directUrl = directHttpUrl
+                    }
+                    if (priority < fallbackPriority || (priority == fallbackPriority && fallbackUrl == null && directHttpUrl != null)) {
+                        fallbackPriority = priority
+                        fallbackExt = ext
+                        fallbackUrl = directHttpUrl
+                    }
+                }
+                val bestExt = directExt ?: fallbackExt ?: continue
+                val bestUrl = if (directExt != null) directUrl else fallbackUrl
+
+                // Exclude tracks whose non-HLS URLs are all auto-translated (tlang=).
+                if (nonHlsUrls.isNotEmpty() && nonHlsUrls.all { isTranslatedSubtitleUrl(it) }) continue
+                // Exclude stray HLS-only auto entries when a manual track already exists.
+                if (isAuto && nonHlsUrls.isEmpty() && hlsUrls.isNotEmpty() && code.lowercase(Locale.US) in manualLangs) {
+                    continue
+                }
+
+                seenTracks.add(trackKey)
+                if (!isAuto) {
+                    manualLangs.add(code.lowercase(Locale.US))
+                }
+                tracks += SubtitleTrack(
+                    lang = code,
+                    label = labelName ?: subtitleLangLabel(code),
+                    isAuto = isAuto,
+                    formatExt = bestExt,
+                    url = bestUrl,
+                )
+            }
+        }
+
+        process(manualSubs, isAuto = false)
+        process(autoCaptions, isAuto = true)
+
+        return tracks.sortedWith(
+            compareBy<SubtitleTrack>(
+                { if (it.isAuto) 1 else 0 },
+                {
+                    val low = it.lang.lowercase(Locale.US)
+                    if (low.endsWith("-orig") || low.endsWith(".orig")) 0 else 1
+                },
+                {
+                    val low = it.lang.lowercase(Locale.US)
+                    if (low == "en" || low.startsWith("en-")) 0 else 1
+                },
+                { it.label.lowercase(Locale.US) },
+                { it.lang.lowercase(Locale.US) },
+            ),
+        )
+    }
+
+    fun subtitleAvailabilitySummary(tracks: List<SubtitleTrack>): String {
+        if (tracks.isEmpty()) return "No subtitles"
+        val manual = tracks.count { !it.isAuto }
+        val auto = tracks.count { it.isAuto }
+        return when {
+            manual > 0 && auto > 0 -> "$manual manual · $auto auto"
+            manual > 0 -> "$manual ${if (manual == 1) "language" else "languages"}"
+            else -> "$auto auto-generated"
+        }
+    }
+
+    fun formatSubtitleTrackTitle(track: SubtitleTrack): String =
+        if (track.label.equals(track.lang, ignoreCase = true)) {
+            track.lang
+        } else {
+            "${track.label} (${track.lang})"
+        }
+
+    fun findSubtitleTrack(
+        tracks: List<SubtitleTrack>,
+        selectedLang: String?,
+        selectedIsAuto: Boolean,
+    ): SubtitleTrack? {
+        val cleanLang = selectedLang?.trim().orEmpty()
+        if (cleanLang.isEmpty()) return null
+        return tracks.firstOrNull {
+            it.lang.equals(cleanLang, ignoreCase = true) && it.isAuto == selectedIsAuto
+        }
+    }
+
+    fun filterSubtitleTracks(
+        tracks: List<SubtitleTrack>,
+        query: String,
+    ): List<SubtitleTrack> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return tracks
+        return tracks.filter { track ->
+            val typeLabel = if (track.isAuto) "auto" else "manual"
+            track.label.lowercase(Locale.US).contains(q) ||
+                track.lang.lowercase(Locale.US).contains(q) ||
+                typeLabel.contains(q)
+        }
+    }
+
+    fun matchesExistingSubtitleName(
+        fileName: String,
+        mediaFileName: String,
+        subtitleLang: String,
+    ): Boolean {
+        val cleanLang = subtitleLang.trim()
+        if (cleanLang.isEmpty() || mediaFileName.isBlank()) return false
+        val dot = mediaFileName.lastIndexOf('.')
+        val stem = if (dot > 0) mediaFileName.substring(0, dot) else mediaFileName
+        val prefix = "$stem.$cleanLang.".lowercase(Locale.US)
+        val low = fileName.lowercase(Locale.US)
+        if (!low.startsWith(prefix)) return false
+        val ext = low.substringAfterLast('.', "")
+        return ext in subtitleExtSet
+    }
+
+    fun friendlySubtitleError(raw: String): String {
+        val msg = raw.trim()
+        val low = msg.lowercase(Locale.US)
+        return when {
+            "429" in low || "too many requests" in low || "rate" in low ->
+                "Too many requests (HTTP 429). Wait a few minutes and try again."
+            "403" in low ->
+                "Subtitle access refused (HTTP 403). Try refreshing the link."
+            "timed out" in low || "timeout" in low ->
+                "Timed out downloading subtitles. Check your connection and try again."
+            msg.isNotBlank() -> msg.take(160)
+            else -> "Could not download subtitles."
+        }
     }
 }

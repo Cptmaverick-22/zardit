@@ -254,7 +254,7 @@ object ZarditEngine {
             } else if (earlyPlatform == "Instagram" || earlyPlatform == "Facebook") {
                 throttleMetaFetch(1_100L)
             }
-            YoutubeDL.getInstance().getInfo(cleanUrl)
+            fetchYtDlpJson(cleanUrl)
         } catch (t: Throwable) {
             val msg = t.message.orEmpty()
             DiagnosticLog.log("getInfoError", msg)
@@ -339,21 +339,33 @@ object ZarditEngine {
             throw IllegalStateException(friendlyError(msg, isInstagram = isIg, isFacebook = isFb))
         }
 
-        val formats = info.formats.orEmpty()
-        val durationSec = info.duration.coerceAtLeast(0)
+        val formatsArr = info.optJSONArray("formats")
+        val formatList = buildList {
+            if (formatsArr != null) {
+                for (i in 0 until formatsArr.length()) {
+                    formatsArr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+        val durationSec = info.optInt("duration", 0).coerceAtLeast(0)
 
-        var bestAudioSize = formats
-            .filter { f -> f.vcodec == "none" && f.acodec != "none" }
+        var bestAudioSize = formatList
+            .filter { f -> jsonSafeString(f, "vcodec") == "none" && jsonSafeString(f, "acodec").let { it.isNotEmpty() && it != "none" } }
             .maxOfOrNull { f ->
-                val raw = f.fileSize.coerceAtLeast(f.fileSizeApproximate)
-                if (raw > 0L) raw else if (durationSec > 0 && f.tbr > 0) (durationSec * f.tbr * 1000.0 / 8.0).toLong() else 0L
+                val raw = f.optLong("filesize", 0L).coerceAtLeast(f.optLong("filesize_approx", 0L))
+                val tbr = f.optDouble("tbr", 0.0).toInt()
+                if (raw > 0L) raw else if (durationSec > 0 && tbr > 0) (durationSec * tbr * 1000.0 / 8.0).toLong() else 0L
             } ?: 0L
 
         if (bestAudioSize <= 0L) {
-            val audioUrl = formats
-                .filter { f -> f.vcodec == "none" && f.acodec != "none" && !f.url.isNullOrBlank() }
-                .maxByOrNull { f -> if (f.ext == "m4a") 1 else 0 }
-                ?.url
+            val audioUrl = formatList
+                .filter { f ->
+                    jsonSafeString(f, "vcodec") == "none" &&
+                        jsonSafeString(f, "acodec").let { it.isNotEmpty() && it != "none" } &&
+                        jsonSafeString(f, "url").isNotEmpty()
+                }
+                .maxByOrNull { f -> if (jsonSafeString(f, "ext").equals("m4a", ignoreCase = true)) 1 else 0 }
+                ?.let { jsonSafeString(it, "url") }
             if (!audioUrl.isNullOrBlank()) {
                 bestAudioSize = probeUrlSize(audioUrl) ?: 0L
             }
@@ -361,22 +373,32 @@ object ZarditEngine {
 
         val heightBuckets = listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)
         val bestByTier = mutableMapOf<Int, Pair<Int, VideoOption>>()
-        for (f in formats) {
-            val ext = (f.ext ?: "").lowercase(Locale.US)
-            val vcodec = f.vcodec ?: ""
-            val note = f.formatNote ?: ""
+        val formatUrlsById = mutableMapOf<String, String>()
+        for (f in formatList) {
+            val ext = jsonSafeString(f, "ext").lowercase(Locale.US)
+            val vcodec = jsonSafeString(f, "vcodec")
+            val acodec = jsonSafeString(f, "acodec")
+            val note = jsonSafeString(f, "format_note")
+            val fWidth = f.optInt("width", 0)
+            val fHeight = f.optInt("height", 0)
+            val fTbr = f.optDouble("tbr", 0.0).toInt()
+            val fId = jsonSafeString(f, "format_id")
+            val fUrl = jsonSafeString(f, "url")
+            if (fId.isNotEmpty() && fUrl.isNotEmpty()) {
+                formatUrlsById[fId] = fUrl
+            }
             if (ext in imageExts || ext == "mhtml" || vcodec == "none" || vcodec == "images") continue
             if ("storyboard" in note.lowercase(Locale.US)) continue
-            if (vcodec.isBlank() && f.height <= 0 && f.width <= 0) continue
+            if (vcodec.isBlank() && fHeight <= 0 && fWidth <= 0) continue
 
-            val tier = classifyVideoTier(f.width, f.height, note, heightBuckets) ?: continue
+            val tier = classifyVideoTier(fWidth, fHeight, note, heightBuckets) ?: continue
             val isMp4 = ext == "mp4"
             val isH264 = vcodec.startsWith("avc1", ignoreCase = true) || vcodec.startsWith("h264", ignoreCase = true)
             val isHevc = vcodec.startsWith("hev1", ignoreCase = true) || vcodec.startsWith("hvc1", ignoreCase = true)
             val isVp9 = vcodec.startsWith("vp09", ignoreCase = true) || vcodec.startsWith("vp9", ignoreCase = true)
             val isAv1 = vcodec.startsWith("av01", ignoreCase = true) || vcodec.startsWith("av1", ignoreCase = true)
             val isMuxableCodec = isH264 || isHevc || isVp9 || isAv1
-            val isMuxed = f.acodec != "none" && !f.acodec.isNullOrBlank()
+            val isMuxed = acodec != "none" && acodec.isNotBlank()
             val needsMux = !isMuxed
 
             // Media3 Mp4Muxer remuxes MP4 H.264, HEVC, VP9, and AV1 video-only DASH streams without FFmpeg
@@ -392,11 +414,11 @@ object ZarditEngine {
                     else -> 0
                 }) +
                 (if (isMuxed) 400 else 0) +
-                f.tbr.coerceIn(0, 350)
+                fTbr.coerceIn(0, 350)
 
-            var videoBytes = f.fileSize.coerceAtLeast(f.fileSizeApproximate)
-            if (videoBytes <= 0L && durationSec > 0 && f.tbr > 0) {
-                videoBytes = (durationSec * f.tbr * 1000.0 / 8.0).toLong()
+            var videoBytes = f.optLong("filesize", 0L).coerceAtLeast(f.optLong("filesize_approx", 0L))
+            if (videoBytes <= 0L && durationSec > 0 && fTbr > 0) {
+                videoBytes = (durationSec * fTbr * 1000.0 / 8.0).toLong()
             }
 
             val existing = bestByTier[tier]
@@ -415,7 +437,7 @@ object ZarditEngine {
                     badge = qualityBadge(tier),
                     codecHint = codecHint,
                     approxSizeBytes = approx,
-                    formatId = f.formatId?.takeIf { it.isNotBlank() },
+                    formatId = fId.takeIf { it.isNotBlank() },
                     needsAudioMux = needsMux,
                 )
                 bestByTier[tier] = score to opt
@@ -430,53 +452,58 @@ object ZarditEngine {
                 if (opt.approxSizeBytes != null || opt.formatId == null) {
                     opt
                 } else {
-                    val matchedFmt = formats.firstOrNull { it.formatId == opt.formatId }
-                    val probed = matchedFmt?.url?.takeIf { it.startsWith("http") }?.let { probeUrlSize(it) }
+                    val probed = formatUrlsById[opt.formatId]?.takeIf { it.startsWith("http") }?.let { probeUrlSize(it) }
                     val approx = probed?.let { it + (if (opt.needsAudioMux) bestAudioSize else 0L) }
                     opt.copy(approxSizeBytes = approx)
                 }
             }
 
-        val hasAnyVideoFormat = formats.any { f ->
-            val fExt = (f.ext ?: "").lowercase(Locale.US)
-            val vc = f.vcodec
-            val nl = (f.formatNote ?: "").lowercase(Locale.US)
+        val hasAnyVideoFormat = formatList.any { f ->
+            val fExt = jsonSafeString(f, "ext").lowercase(Locale.US)
+            val vc = jsonSafeString(f, "vcodec")
+            val nl = jsonSafeString(f, "format_note").lowercase(Locale.US)
+            val fh = f.optInt("height", 0)
+            val fw = f.optInt("width", 0)
             fExt !in imageExts && fExt != "mhtml" && vc != "none" && vc != "images" &&
-                "storyboard" !in nl && ((!vc.isNullOrBlank()) || f.height > 0 || f.width > 0 || fExt in videoContainers)
+                "storyboard" !in nl && (vc.isNotBlank() || fh > 0 || fw > 0 || fExt in videoContainers)
         }
-        val isPureImage = (info.ext?.lowercase(Locale.US) in imageExts) ||
+        val infoExt = jsonSafeString(info, "ext").lowercase(Locale.US)
+        val infoUrl = jsonSafeString(info, "url")
+        val infoThumb = jsonSafeString(info, "thumbnail")
+        val isPureImage = (infoExt in imageExts) ||
             (videoOptions.isEmpty() && !hasAnyVideoFormat)
 
         val imageUrls = buildList {
-            if (isPureImage && !info.url.isNullOrBlank() && info.url!!.startsWith("http")) {
-                add(info.url!!)
+            if (isPureImage && infoUrl.startsWith("http")) {
+                add(infoUrl)
             } else {
-                val thumb = info.thumbnail?.takeIf { it.startsWith("http") }
+                val thumb = infoThumb.takeIf { it.startsWith("http") }
                 if (thumb != null) add(thumb)
             }
         }
 
         if (videoOptions.isEmpty() && !isPureImage) {
             // Pre-muxed MP4 fallback (e.g. Facebook sd/hd or Instagram formats with width=None, height=None)
-            val candidates = formats.filter { f ->
-                (f.ext ?: "").lowercase(Locale.US) in videoContainers &&
-                    f.vcodec != "none" &&
-                    !f.url.isNullOrBlank()
+            val candidates = formatList.filter { f ->
+                jsonSafeString(f, "ext").lowercase(Locale.US) in videoContainers &&
+                    jsonSafeString(f, "vcodec") != "none" &&
+                    jsonSafeString(f, "url").isNotBlank()
             }
             val seenTiers = mutableSetOf<Int>()
             val parsedFallbacks = buildList<VideoOption> {
                 for (f in candidates.reversed()) {
-                    val fidLow = (f.formatId ?: "").lowercase(Locale.US)
-                    val noteLow = (f.formatNote ?: "").lowercase(Locale.US)
+                    val fid = jsonSafeString(f, "format_id")
+                    val fidLow = fid.lowercase(Locale.US)
+                    val noteLow = jsonSafeString(f, "format_note").lowercase(Locale.US)
                     val tier = when {
                         fidLow in setOf("hd", "dash_hd") || "hd" in noteLow -> 720
                         fidLow in setOf("sd", "dash_sd") || "sd" in noteLow -> 480
                         else -> 0
                     }
                     if (!seenTiers.add(tier)) continue
-                    val probeTarget = f.url?.takeIf { it.startsWith("http") }
-                    val size = f.fileSize.takeIf { it > 0L }
-                        ?: f.fileSizeApproximate.takeIf { it > 0L }
+                    val probeTarget = jsonSafeString(f, "url").takeIf { it.startsWith("http") }
+                    val size = f.optLong("filesize", 0L).takeIf { it > 0L }
+                        ?: f.optLong("filesize_approx", 0L).takeIf { it > 0L }
                         ?: probeTarget?.let { probeUrlSize(it) }
                     val label = if (tier > 0) "${tier}p" else "Original"
                     val badge = if (tier > 0) qualityBadge(tier).ifEmpty { "MP4" } else "MP4"
@@ -487,7 +514,7 @@ object ZarditEngine {
                             badge = badge,
                             codecHint = "MP4 · H.264 + AAC",
                             approxSizeBytes = size,
-                            formatId = f.formatId?.takeIf { it.isNotBlank() },
+                            formatId = fid.takeIf { it.isNotBlank() },
                             needsAudioMux = false,
                         ),
                     )
@@ -497,7 +524,7 @@ object ZarditEngine {
             if (parsedFallbacks.isNotEmpty()) {
                 videoOptions = parsedFallbacks
             } else {
-                val probeTarget = info.url?.takeIf { it.startsWith("http") }
+                val probeTarget = infoUrl.takeIf { it.startsWith("http") }
                 val fallbackSize = probeTarget?.let { probeUrlSize(it) }
                 videoOptions = listOf(
                     VideoOption(
@@ -531,31 +558,37 @@ object ZarditEngine {
         }
         val audioOptions = audioOptionsWithAddon(context, baseAudioOptions, durationSec)
 
-        val platform = (info.extractorKey ?: info.extractor ?: "Web")
+        val platform = jsonSafeString(info, "extractor_key")
+            .ifBlank { jsonSafeString(info, "extractor") }
+            .ifBlank { "Web" }
             .replace("Tab", "")
             .uppercase(Locale.US)
         val kindLabel = if (isPureImage && imageUrls.isNotEmpty()) "IMAGE" else "VIDEO"
 
-        val rawTitle = ZarditParser.decodeBasicHtml(info.title?.ifBlank { null } ?: "Untitled media")
+        val infoId = jsonSafeString(info, "id")
+        val infoUploader = jsonSafeString(info, "uploader")
+        val rawTitle = ZarditParser.decodeBasicHtml(jsonSafeString(info, "title").ifBlank { "Untitled media" })
         val displayTitle = if (platform.equals("Instagram", ignoreCase = true)) {
-            ZarditParser.cleanInstagramTitle(rawTitle, info.uploader, info.id ?: "ig")
+            ZarditParser.cleanInstagramTitle(rawTitle, infoUploader.ifBlank { null }, infoId.ifBlank { "ig" })
         } else {
             rawTitle
         }
         val cleanTitle = ZarditParser.sanitizeTitle(displayTitle, fallback = platform)
+        val subtitleTracks = if (isPureImage) emptyList() else extractSubtitleTracksFromJson(info)
 
         return MediaPreview(
-            mediaId = info.id?.ifBlank { null } ?: cleanUrl.hashCode().toString(),
+            mediaId = infoId.ifBlank { cleanUrl.hashCode().toString() },
             url = cleanUrl,
             title = displayTitle,
-            author = ZarditParser.decodeBasicHtml(info.uploader?.ifBlank { null } ?: "Unknown creator"),
+            author = ZarditParser.decodeBasicHtml(infoUploader.ifBlank { "Unknown creator" }),
             platform = "$platform · $kindLabel",
             durationText = formatDuration(durationSec),
-            thumbnailUrl = info.thumbnail?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            thumbnailUrl = infoThumb.takeIf { it.startsWith("https://") || it.startsWith("http://") },
             videoOptions = videoOptions,
             audioOptions = audioOptions,
             imageUrls = imageUrls,
             sanitizedTitle = cleanTitle,
+            subtitleTracks = subtitleTracks,
         )
     }
 
@@ -660,6 +693,49 @@ object ZarditEngine {
 
     private fun jsonSafeString(obj: JSONObject, key: String): String =
         if (obj.isNull(key)) "" else obj.optString(key, "").trim()
+
+    private fun fetchYtDlpJson(url: String): JSONObject {
+        val req = YoutubeDLRequest(url).apply {
+            addOption("--dump-json")
+        }
+        val out = YoutubeDL.getInstance().execute(req, null, null).out
+        val line = out.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("{") }
+            ?: throw IllegalStateException("No media metadata returned.")
+        return JSONObject(line)
+    }
+
+    private fun extractSubtitleTracksFromJson(json: JSONObject): List<SubtitleTrack> {
+        fun parseSubMap(key: String): Map<String, List<RawSubtitleFormat>> {
+            val obj = json.optJSONObject(key) ?: return emptyMap()
+            val out = linkedMapOf<String, List<RawSubtitleFormat>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val lang = keys.next()
+                val arr = obj.optJSONArray(lang) ?: continue
+                val fmts = mutableListOf<RawSubtitleFormat>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val ext = jsonSafeString(item, "ext")
+                    if (ext.isEmpty()) continue
+                    fmts += RawSubtitleFormat(
+                        ext = ext,
+                        url = jsonSafeString(item, "url").takeIf { it.isNotEmpty() },
+                        name = jsonSafeString(item, "name").takeIf { it.isNotEmpty() },
+                        protocol = jsonSafeString(item, "protocol").takeIf { it.isNotEmpty() },
+                    )
+                }
+                if (fmts.isNotEmpty()) out[lang] = fmts
+            }
+            return out
+        }
+
+        return ZarditParser.extractSubtitleTracks(
+            manualSubs = parseSubMap("subtitles"),
+            autoCaptions = parseSubMap("automatic_captions"),
+        )
+    }
 
     private data class JsonExtractedVideo(
         val options: List<VideoOption>,
@@ -1044,6 +1120,7 @@ object ZarditEngine {
                 directAudioUrl = vidInfo.directAudioUrl,
                 usedInstagramAuth = useIgCookies,
                 sanitizedTitle = ZarditParser.sanitizeTitle(cleanTitle, "${platform}_$id"),
+                subtitleTracks = extractSubtitleTracksFromJson(json),
             )
         }
         if (thumb != null) {
@@ -2468,6 +2545,58 @@ object ZarditEngine {
         }
     }
 
+    fun findExistingSubtitle(
+        context: Context,
+        mediaFileName: String,
+        subtitleLang: String,
+        treeUri: Uri?,
+    ): String? {
+        if (mediaFileName.isBlank() || subtitleLang.isBlank()) return null
+        if (treeUri != null) {
+            val dir = DocumentFile.fromTreeUri(context, treeUri)
+            val match = dir?.listFiles()?.firstOrNull { file ->
+                val name = file.name ?: return@firstOrNull false
+                file.isFile && file.length() > 0L &&
+                    ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang)
+            }
+            return match?.let { "${dir.name ?: "Custom folder"}/${it.name}" }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val stem = File(mediaFileName).nameWithoutExtension
+            val projection = arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE)
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("%Zardit%", "$stem.${subtitleLang.trim()}.%")
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(0) ?: continue
+                        val size = cursor.getLong(1)
+                        if (size > 0L && ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang)) {
+                            return "Downloads/Zardit/$name"
+                        }
+                    }
+                }
+            }
+            return null
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "Zardit",
+        )
+        val match = dir.listFiles()?.firstOrNull { file ->
+            file.isFile && file.length() > 0L &&
+                ZarditParser.matchesExistingSubtitleName(file.name, mediaFileName, subtitleLang)
+        }
+        return match?.let { "Downloads/Zardit/${it.name}" }
+    }
+
     private fun prepareCoverArtFile(workDir: File, coverUrl: String?): File? {
         if (coverUrl.isNullOrBlank()) return null
         val target = File(workDir, "cover_art.jpg")
@@ -2593,6 +2722,10 @@ object ZarditEngine {
         coverUrl: String? = null,
         artistName: String? = null,
         customMediaId: String? = null,
+        subtitleLang: String? = null,
+        subtitleAuto: Boolean = false,
+        subtitleUrl: String? = null,
+        subtitleExt: String? = null,
         onProgress: (Float, String) -> Unit,
     ): SaveResult {
         val qTag = qualityTag(mode, videoHeight, audioOption)
@@ -2603,6 +2736,274 @@ object ZarditEngine {
             mkdirs()
         }
 
+        try {
+            val mediaResult = downloadMediaCore(
+                context = context,
+                url = url,
+                mode = mode,
+                videoHeight = videoHeight,
+                audioOption = audioOption,
+                treeUri = treeUri,
+                processId = processId,
+                workDir = workDir,
+                qTag = qTag,
+                directVideoUrl = directVideoUrl,
+                directAudioUrl = directAudioUrl,
+                useInstagramCookies = useInstagramCookies,
+                customTitle = customTitle,
+                formatId = formatId,
+                needsAudioMux = needsAudioMux,
+                isResume = resumeDir != null,
+                coverUrl = coverUrl,
+                artistName = artistName,
+                customMediaId = customMediaId,
+                onProgress = onProgress,
+            )
+            if (mode == DownloadMode.VIDEO && !subtitleLang.isNullOrBlank()) {
+                val subOutcome = saveSubtitleSidecar(
+                    context = context,
+                    url = url,
+                    workDir = workDir,
+                    processId = "${processId}_sub",
+                    mediaFileName = mediaResult.fileName,
+                    subtitleLang = subtitleLang.trim(),
+                    subtitleAuto = subtitleAuto,
+                    subtitleUrl = subtitleUrl,
+                    subtitleExt = subtitleExt,
+                    useInstagramCookies = useInstagramCookies,
+                    treeUri = treeUri,
+                    onProgress = onProgress,
+                )
+                return mediaResult.copy(
+                    subtitleFileName = subOutcome.saved?.fileName,
+                    subtitleError = subOutcome.error,
+                )
+            }
+            return mediaResult
+        } finally {
+            cancelledDirectIds.remove(processId)
+            cancelledDirectIds.remove("${processId}_sub")
+            if (!shouldKeepWorkDirOnExit()) {
+                workDir.deleteRecursively()
+            }
+        }
+    }
+
+    data class SubtitleOutcome(
+        val saved: SaveResult? = null,
+        val error: String? = null,
+    )
+
+    fun downloadSubtitleOnly(
+        context: Context,
+        url: String,
+        mediaFileName: String,
+        subtitleLang: String,
+        subtitleAuto: Boolean,
+        subtitleUrl: String?,
+        subtitleExt: String?,
+        useInstagramCookies: Boolean,
+        treeUri: Uri?,
+        processId: String,
+        onProgress: (Float, String) -> Unit,
+    ): SubtitleOutcome {
+        val workDir = File(context.cacheDir, "zardit_sub_$processId").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        return try {
+            saveSubtitleSidecar(
+                context = context,
+                url = url,
+                workDir = workDir,
+                processId = processId,
+                mediaFileName = mediaFileName,
+                subtitleLang = subtitleLang.trim(),
+                subtitleAuto = subtitleAuto,
+                subtitleUrl = subtitleUrl,
+                subtitleExt = subtitleExt,
+                useInstagramCookies = useInstagramCookies,
+                treeUri = treeUri,
+                onProgress = onProgress,
+            )
+        } finally {
+            cancelledDirectIds.remove(processId)
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun executeYtDlpRequest(
+        context: Context,
+        url: String,
+        req: YoutubeDLRequest,
+        processId: String,
+        useInstagramCookies: Boolean,
+        progressCallback: (Float, Long, String) -> Unit,
+    ) {
+        req.addOption("-c")
+        val platform = detectPlatformName(url)
+        if (platform == "Facebook" && FacebookAuth.hasSession(context)) {
+            req.addOption("--user-agent", genuineBrowserUserAgent(context))
+            req.addOption("--sleep-requests", "1")
+            FacebookAuth.withTempCookieFile(context) { cookieFile ->
+                req.addOption("--cookies", cookieFile.absolutePath)
+                YoutubeDL.getInstance().execute(req, processId, progressCallback)
+            }
+        } else if (useInstagramCookies && InstagramAuth.hasSession(context)) {
+            req.addOption("--user-agent", genuineBrowserUserAgent(context))
+            req.addOption("--sleep-requests", "1")
+            InstagramAuth.withTempCookieFile(context) { cookieFile ->
+                req.addOption("--cookies", cookieFile.absolutePath)
+                YoutubeDL.getInstance().execute(req, processId, progressCallback)
+            }
+        } else {
+            YoutubeDL.getInstance().execute(req, processId, progressCallback)
+        }
+    }
+
+    private fun sleepWithCancel(processId: String, delayMs: Long) {
+        var remaining = delayMs
+        while (remaining > 0L) {
+            if (processId in cancelledDirectIds) {
+                throw CancellationException("Download cancelled or paused.")
+            }
+            val chunk = minOf(remaining, 250L)
+            Thread.sleep(chunk)
+            remaining -= chunk
+        }
+    }
+
+    private fun saveSubtitleSidecar(
+        context: Context,
+        url: String,
+        workDir: File,
+        processId: String,
+        mediaFileName: String,
+        subtitleLang: String,
+        subtitleAuto: Boolean,
+        subtitleUrl: String?,
+        subtitleExt: String?,
+        useInstagramCookies: Boolean,
+        treeUri: Uri?,
+        onProgress: (Float, String) -> Unit,
+    ): SubtitleOutcome {
+        if (subtitleLang.isBlank() || mediaFileName.isBlank()) return SubtitleOutcome()
+        onProgress(97f, "97% · Downloading subtitles ($subtitleLang)…")
+        val mediaStem = File(mediaFileName).nameWithoutExtension
+        val ext = subtitleExt?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it in ZarditParser.subtitleExtPriority } ?: "vtt"
+
+        var lastError: Throwable? = null
+        if (!subtitleUrl.isNullOrBlank() && ZarditParser.isSafePublicUrl(subtitleUrl)) {
+            val directSubFile = File(workDir, "$mediaStem.$subtitleLang.$ext")
+            val retryDelaysMs = longArrayOf(5_000L, 15_000L)
+            for (attempt in 0..retryDelaysMs.size) {
+                directSubFile.delete()
+                val attemptErr = runCatching {
+                    downloadDirectHttp(
+                        fileUrl = subtitleUrl,
+                        destFile = directSubFile,
+                        progressStart = 97f,
+                        progressSpan = 2f,
+                        processId = processId,
+                        allowResume = false,
+                        onProgress = { _, _ -> },
+                    )
+                }.exceptionOrNull()
+                if (attemptErr == null && directSubFile.isFile && directSubFile.length() > 0L) {
+                    val saved = saveOutputFile(context, directSubFile, DownloadMode.VIDEO, treeUri)
+                    return SubtitleOutcome(saved = saved)
+                }
+                directSubFile.delete()
+                if (attemptErr is CancellationException) throw attemptErr
+                lastError = attemptErr
+                val msg = attemptErr?.message.orEmpty()
+                val is429 = "429" in msg
+                if (!is429 || attempt == retryDelaysMs.size) {
+                    break
+                }
+                val delayMs = retryDelaysMs[attempt]
+                onProgress(97f, "97% · Subtitles rate-limited (HTTP 429), retrying in ${delayMs / 1000}s…")
+                sleepWithCancel(processId, delayMs)
+            }
+            if ("429" in (lastError?.message.orEmpty())) {
+                val friendly = ZarditParser.friendlySubtitleError(lastError?.message.orEmpty())
+                DiagnosticLog.log("SubErr", friendly)
+                return SubtitleOutcome(error = friendly)
+            }
+        }
+
+        val subDir = File(workDir, "sub_tmp").apply { mkdirs() }
+        val ytOutcome = runCatching {
+            val req = YoutubeDLRequest(url).apply {
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("--skip-download")
+                if (subtitleAuto) {
+                    addOption("--write-auto-subs")
+                } else {
+                    addOption("--write-subs")
+                }
+                addOption("--sub-langs", "^${Regex.escape(subtitleLang)}$")
+                addOption("--sub-format", "srt/vtt/best")
+                addOption("-o", "${subDir.absolutePath}/$mediaStem.%(ext)s")
+            }
+            executeYtDlpRequest(
+                context = context,
+                url = url,
+                req = req,
+                processId = processId,
+                useInstagramCookies = useInstagramCookies,
+                progressCallback = { _, _, _ -> },
+            )
+            val written = subDir.listFiles()?.firstOrNull { file ->
+                file.isFile && file.length() > 0L &&
+                    ZarditParser.matchesExistingSubtitleName(file.name, mediaFileName, subtitleLang)
+            } ?: subDir.listFiles()?.firstOrNull { file ->
+                file.isFile && file.length() > 0L &&
+                    file.extension.lowercase(Locale.US) in ZarditParser.subtitleExtPriority
+            } ?: return@runCatching SubtitleOutcome(error = "No $subtitleLang subtitles were returned for this video.")
+
+            val normalizedFile = if (ZarditParser.matchesExistingSubtitleName(written.name, mediaFileName, subtitleLang)) {
+                written
+            } else {
+                val target = File(subDir, "$mediaStem.$subtitleLang.${written.extension.lowercase(Locale.US)}")
+                if (written.renameTo(target)) target else written
+            }
+            SubtitleOutcome(saved = saveOutputFile(context, normalizedFile, DownloadMode.VIDEO, treeUri))
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            val friendly = ZarditParser.friendlySubtitleError(
+                err.message ?: lastError?.message.orEmpty(),
+            )
+            DiagnosticLog.log("SubErr", friendly)
+            SubtitleOutcome(error = friendly)
+        }
+        return ytOutcome
+    }
+
+    private fun downloadMediaCore(
+        context: Context,
+        url: String,
+        mode: DownloadMode,
+        videoHeight: Int?,
+        audioOption: AudioOption?,
+        treeUri: Uri?,
+        processId: String,
+        workDir: File,
+        qTag: String,
+        directVideoUrl: String?,
+        directAudioUrl: String?,
+        useInstagramCookies: Boolean,
+        customTitle: String?,
+        formatId: String?,
+        needsAudioMux: Boolean,
+        isResume: Boolean,
+        coverUrl: String?,
+        artistName: String?,
+        customMediaId: String?,
+        onProgress: (Float, String) -> Unit,
+    ): SaveResult {
         fun muxOrFallback(vidFile: File, audFile: File, outFile: File) {
             try {
                 NativeMuxer.muxMp4(vidFile, audFile, outFile)
@@ -2616,213 +3017,195 @@ object ZarditEngine {
             }
         }
 
-        try {
-            val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) }
-            val mediaId = customMediaId?.takeIf { it.isNotBlank() }
-                ?: Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
-                    .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()
-            val idTemplate = customMediaId?.takeIf { it.isNotBlank() } ?: "%(id)s"
+        val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) }
+        val mediaId = customMediaId?.takeIf { it.isNotBlank() }
+            ?: Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
+                .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()
+        val idTemplate = customMediaId?.takeIf { it.isNotBlank() } ?: "%(id)s"
 
-            if (mode == DownloadMode.AUDIO && !directAudioUrl.isNullOrBlank()) {
-                onProgress(15f, "15% · Awakening Charizard…")
-                val wantMp3 = audioOption?.requiresFfmpeg == true && FfmpegAddonManager.isInstalled(context)
-                val srcFile = File(workDir, "${safePrefix ?: "Audio"} [$qTag] [$mediaId].m4a")
-                downloadDirectHttp(
-                    directAudioUrl,
-                    srcFile,
-                    10f,
-                    if (wantMp3) 70f else 85f,
-                    processId = processId,
-                    allowResume = resumeDir != null,
-                    onProgress = onProgress,
-                )
-                if (wantMp3) {
-                    onProgress(85f, "85% · Converting to MP3 (FFmpeg)…")
-                    val coverFile = prepareCoverArtFile(workDir, coverUrl)
-                    val mp3Out = File(workDir, "${safePrefix ?: "Audio"} [$qTag] [$mediaId].mp3")
-                    if (FfmpegAddonManager.convertAudioToMp3(
-                            context = context,
-                            inputFile = srcFile,
-                            outputMp3 = mp3Out,
-                            bitrateKbps = audioOption.bitrateKbps ?: 192,
-                            coverFile = coverFile,
-                            title = customTitle ?: safePrefix,
-                            artist = artistName,
-                        )
-                    ) {
-                        return saveOutputFile(context, mp3Out, mode, treeUri)
-                    }
-                }
-                return saveOutputFile(context, srcFile, mode, treeUri)
-            }
-
-            if (!directVideoUrl.isNullOrBlank() && mode == DownloadMode.VIDEO && (!needsAudioMux || !directAudioUrl.isNullOrBlank())) {
-                onProgress(15f, "15% · Awakening Charizard…")
-                val outFile = File(workDir, "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4")
-                if (needsAudioMux && !directAudioUrl.isNullOrBlank()) {
-                    val vidTemp = File(workDir, "direct_video.mp4")
-                    val audTemp = File(workDir, "direct_audio.m4a")
-                    downloadDirectHttp(directVideoUrl, vidTemp, 5f, 70f, processId = processId, allowResume = resumeDir != null, onProgress = onProgress)
-                    downloadDirectHttp(directAudioUrl, audTemp, 75f, 18f, processId = processId, allowResume = resumeDir != null, onProgress = onProgress)
-                    onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
-                    muxOrFallback(vidTemp, audTemp, outFile)
-                } else {
-                    downloadDirectHttp(directVideoUrl, outFile, 5f, 92f, processId = processId, allowResume = resumeDir != null, onProgress = onProgress)
-                }
-                return saveOutputFile(context, outFile, mode, treeUri)
-            }
-
-            val titleTemplate = if (!safePrefix.isNullOrBlank()) safePrefix else "%(title).65B"
-            val progressCallback: (Float, Long, String) -> Unit = { progress, _, line ->
-                val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else 0f
-                val friendly = ZarditFlavor.formatProgressLine(line, pct)
-                onProgress(pct, friendly)
-            }
-
-            fun runRequest(req: YoutubeDLRequest) {
-                req.addOption("-c")
-                val platform = detectPlatformName(url)
-                if (platform == "Facebook" && FacebookAuth.hasSession(context)) {
-                    req.addOption("--user-agent", genuineBrowserUserAgent(context))
-                    req.addOption("--sleep-requests", "1")
-                    FacebookAuth.withTempCookieFile(context) { cookieFile ->
-                        req.addOption("--cookies", cookieFile.absolutePath)
-                        YoutubeDL.getInstance().execute(req, processId, progressCallback)
-                    }
-                } else if (useInstagramCookies && InstagramAuth.hasSession(context)) {
-                    req.addOption("--user-agent", genuineBrowserUserAgent(context))
-                    req.addOption("--sleep-requests", "1")
-                    InstagramAuth.withTempCookieFile(context) { cookieFile ->
-                        req.addOption("--cookies", cookieFile.absolutePath)
-                        YoutubeDL.getInstance().execute(req, processId, progressCallback)
-                    }
-                } else {
-                    YoutubeDL.getInstance().execute(req, processId, progressCallback)
+        if (mode == DownloadMode.AUDIO && !directAudioUrl.isNullOrBlank()) {
+            onProgress(15f, "15% · Awakening Charizard…")
+            val wantMp3 = audioOption?.requiresFfmpeg == true && FfmpegAddonManager.isInstalled(context)
+            val srcFile = File(workDir, "${safePrefix ?: "Audio"} [$qTag] [$mediaId].m4a")
+            downloadDirectHttp(
+                directAudioUrl,
+                srcFile,
+                10f,
+                if (wantMp3) 70f else 85f,
+                processId = processId,
+                allowResume = isResume,
+                onProgress = onProgress,
+            )
+            if (wantMp3) {
+                onProgress(85f, "85% · Converting to MP3 (FFmpeg)…")
+                val coverFile = prepareCoverArtFile(workDir, coverUrl)
+                val mp3Out = File(workDir, "${safePrefix ?: "Audio"} [$qTag] [$mediaId].mp3")
+                if (FfmpegAddonManager.convertAudioToMp3(
+                        context = context,
+                        inputFile = srcFile,
+                        outputMp3 = mp3Out,
+                        bitrateKbps = audioOption.bitrateKbps ?: 192,
+                        coverFile = coverFile,
+                        title = customTitle ?: safePrefix,
+                        artist = artistName,
+                    )
+                ) {
+                    return saveOutputFile(context, mp3Out, mode, treeUri)
                 }
             }
+            return saveOutputFile(context, srcFile, mode, treeUri)
+        }
 
-            if (mode == DownloadMode.AUDIO) {
-                val wantMp3 = audioOption?.requiresFfmpeg == true && FfmpegAddonManager.isInstalled(context)
-                val formatSpec = if (audioOption?.isOriginal == true || wantMp3) {
-                    "bestaudio[ext=m4a]/bestaudio"
-                } else {
-                    "bestaudio[abr<=140][ext=m4a]/bestaudio[ext=m4a]/bestaudio"
-                }
-                val req = YoutubeDLRequest(url).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-mtime")
-                    addOption("-f", formatSpec)
-                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
-                }
-                runRequest(req)
-                val outputFile = workDir.listFiles()
-                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                    ?.maxByOrNull { it.length() }
-                    ?: error("Download finished, but no output file was found.")
-                if (wantMp3) {
-                    onProgress(88f, "88% · Converting to MP3 (FFmpeg)…")
-                    val coverFile = prepareCoverArtFile(workDir, coverUrl)
-                    val mp3Out = File(workDir, "${outputFile.nameWithoutExtension}.mp3")
-                    if (FfmpegAddonManager.convertAudioToMp3(
-                            context = context,
-                            inputFile = outputFile,
-                            outputMp3 = mp3Out,
-                            bitrateKbps = audioOption.bitrateKbps ?: 192,
-                            coverFile = coverFile,
-                            title = customTitle ?: safePrefix,
-                            artist = artistName,
-                        )
-                    ) {
-                        return saveOutputFile(context, mp3Out, mode, treeUri)
-                    }
-                }
-                return saveOutputFile(context, outputFile, mode, treeUri)
+        if (!directVideoUrl.isNullOrBlank() && mode == DownloadMode.VIDEO && (!needsAudioMux || !directAudioUrl.isNullOrBlank())) {
+            onProgress(15f, "15% · Awakening Charizard…")
+            val outFile = File(workDir, "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4")
+            if (needsAudioMux && !directAudioUrl.isNullOrBlank()) {
+                val vidTemp = File(workDir, "direct_video.mp4")
+                val audTemp = File(workDir, "direct_audio.m4a")
+                downloadDirectHttp(directVideoUrl, vidTemp, 5f, 70f, processId = processId, allowResume = isResume, onProgress = onProgress)
+                downloadDirectHttp(directAudioUrl, audTemp, 75f, 18f, processId = processId, allowResume = isResume, onProgress = onProgress)
+                onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
+                muxOrFallback(vidTemp, audTemp, outFile)
+            } else {
+                downloadDirectHttp(directVideoUrl, outFile, 5f, 92f, processId = processId, allowResume = isResume, onProgress = onProgress)
             }
+            return saveOutputFile(context, outFile, mode, treeUri)
+        }
 
-            // Video mode (no FFmpeg):
-            val h = videoHeight ?: 1080
+        val titleTemplate = if (!safePrefix.isNullOrBlank()) safePrefix else "%(title).65B"
+        val progressCallback: (Float, Long, String) -> Unit = { progress, _, line ->
+            val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else 0f
+            val friendly = ZarditFlavor.formatProgressLine(line, pct)
+            onProgress(pct, friendly)
+        }
 
-            // 1. Exact formatId selected (already muxed -> download directly; video-only -> download + MediaMuxer)
-            if (!formatId.isNullOrBlank() && !needsAudioMux) {
-                val exactReq = YoutubeDLRequest(url).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-mtime")
-                    addOption("-f", formatId)
-                    addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
-                }
-                runRequest(exactReq)
-                val out = workDir.listFiles()
-                    ?.filter { it.isFile && it.length() > 1024L && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                    ?.maxByOrNull { it.length() }
-                if (out != null) return saveOutputFile(context, out, mode, treeUri)
+        fun runRequest(req: YoutubeDLRequest) {
+            executeYtDlpRequest(
+                context = context,
+                url = url,
+                req = req,
+                processId = processId,
+                useInstagramCookies = useInstagramCookies,
+                progressCallback = progressCallback,
+            )
+        }
+
+        if (mode == DownloadMode.AUDIO) {
+            val wantMp3 = audioOption?.requiresFfmpeg == true && FfmpegAddonManager.isInstalled(context)
+            val formatSpec = if (audioOption?.isOriginal == true || wantMp3) {
+                "bestaudio[ext=m4a]/bestaudio"
+            } else {
+                "bestaudio[abr<=140][ext=m4a]/bestaudio[ext=m4a]/bestaudio"
             }
-
-            if (needsAudioMux || (formatId.isNullOrBlank() && h > 720)) {
-                val vidTemp = File(workDir, "video_only.mp4")
-                val audTemp = File(workDir, "audio_only.m4a")
-                val muxedResult = runCatching {
-                    val vidReq = YoutubeDLRequest(url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        if (!formatId.isNullOrBlank()) {
-                            addOption("-f", formatId)
-                        } else {
-                            addOption("-f", "bestvideo[ext=mp4]/bestvideo")
-                            addOption("-S", "res:$h,proto,vcodec:h264")
-                        }
-                        addOption("-o", vidTemp.absolutePath)
-                    }
-                    runRequest(vidReq)
-
-                    val audReq = YoutubeDLRequest(url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        addOption("-f", "bestaudio[ext=m4a]/bestaudio")
-                        addOption("-o", audTemp.absolutePath)
-                    }
-                    runRequest(audReq)
-
-                    if (vidTemp.isFile && vidTemp.length() > 1024L && audTemp.isFile && audTemp.length() > 1024L) {
-                        onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
-                        val finalName = "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4"
-                        val muxedOut = File(workDir, finalName)
-                        muxOrFallback(vidTemp, audTemp, muxedOut)
-                        saveOutputFile(context, muxedOut, mode, treeUri)
-                    } else {
-                        null
-                    }
-                }.onFailure { err ->
-                    DiagnosticLog.log("MuxErr", err.message ?: err::class.java.simpleName)
-                }.getOrNull()
-                if (muxedResult != null) return muxedResult
-                vidTemp.delete()
-                audTemp.delete()
-            }
-
-            // Single pre-muxed stream fallback using res:<height> sort (works for Shorts, ultrawide, and normal 16:9)
-            val singleReq = YoutubeDLRequest(url).apply {
+            val req = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
                 addOption("--no-mtime")
-                addOption("-f", "best[ext=mp4]/best")
-                if (h > 0) {
-                    addOption("-S", "res:$h,proto,vcodec:h264")
-                }
+                addOption("-f", formatSpec)
                 addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
             }
-            runRequest(singleReq)
-
+            runRequest(req)
             val outputFile = workDir.listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                ?.maxByOrNull { it.length() }
+                ?: error("Download finished, but no output file was found.")
+            if (wantMp3) {
+                onProgress(88f, "88% · Converting to MP3 (FFmpeg)…")
+                val coverFile = prepareCoverArtFile(workDir, coverUrl)
+                val mp3Out = File(workDir, "${outputFile.nameWithoutExtension}.mp3")
+                if (FfmpegAddonManager.convertAudioToMp3(
+                        context = context,
+                        inputFile = outputFile,
+                        outputMp3 = mp3Out,
+                        bitrateKbps = audioOption.bitrateKbps ?: 192,
+                        coverFile = coverFile,
+                        title = customTitle ?: safePrefix,
+                        artist = artistName,
+                    )
+                ) {
+                    return saveOutputFile(context, mp3Out, mode, treeUri)
+                }
+            }
+            return saveOutputFile(context, outputFile, mode, treeUri)
+        }
+
+        // Video mode (no FFmpeg):
+        val h = videoHeight ?: 1080
+
+        // 1. Exact formatId selected (already muxed -> download directly; video-only -> download + MediaMuxer)
+        if (!formatId.isNullOrBlank() && !needsAudioMux) {
+            val exactReq = YoutubeDLRequest(url).apply {
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("-f", formatId)
+                addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
+            }
+            runRequest(exactReq)
+            val out = workDir.listFiles()
                 ?.filter { it.isFile && it.length() > 1024L && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                 ?.maxByOrNull { it.length() }
-                ?: error("Download finished, but the output file was empty or missing.")
-
-            return saveOutputFile(context, outputFile, mode, treeUri)
-        } finally {
-            cancelledDirectIds.remove(processId)
-            if (!shouldKeepWorkDirOnExit()) {
-                workDir.deleteRecursively()
-            }
+            if (out != null) return saveOutputFile(context, out, mode, treeUri)
         }
+
+        if (needsAudioMux || (formatId.isNullOrBlank() && h > 720)) {
+            val vidTemp = File(workDir, "video_only.mp4")
+            val audTemp = File(workDir, "audio_only.m4a")
+            val muxedResult = runCatching {
+                val vidReq = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    if (!formatId.isNullOrBlank()) {
+                        addOption("-f", formatId)
+                    } else {
+                        addOption("-f", "bestvideo[ext=mp4]/bestvideo")
+                        addOption("-S", "res:$h,proto,vcodec:h264")
+                    }
+                    addOption("-o", vidTemp.absolutePath)
+                }
+                runRequest(vidReq)
+
+                val audReq = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+                    addOption("-o", audTemp.absolutePath)
+                }
+                runRequest(audReq)
+
+                if (vidTemp.isFile && vidTemp.length() > 1024L && audTemp.isFile && audTemp.length() > 1024L) {
+                    onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
+                    val finalName = "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4"
+                    val muxedOut = File(workDir, finalName)
+                    muxOrFallback(vidTemp, audTemp, muxedOut)
+                    saveOutputFile(context, muxedOut, mode, treeUri)
+                } else {
+                    null
+                }
+            }.onFailure { err ->
+                DiagnosticLog.log("MuxErr", err.message ?: err::class.java.simpleName)
+            }.getOrNull()
+            if (muxedResult != null) return muxedResult
+            vidTemp.delete()
+            audTemp.delete()
+        }
+
+        // Single pre-muxed stream fallback using res:<height> sort (works for Shorts, ultrawide, and normal 16:9)
+        val singleReq = YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--no-mtime")
+            addOption("-f", "best[ext=mp4]/best")
+            if (h > 0) {
+                addOption("-S", "res:$h,proto,vcodec:h264")
+            }
+            addOption("-o", "${workDir.absolutePath}/$titleTemplate [$qTag] [$idTemplate].%(ext)s")
+        }
+        runRequest(singleReq)
+
+        val outputFile = workDir.listFiles()
+            ?.filter { it.isFile && it.length() > 1024L && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+            ?.maxByOrNull { it.length() }
+            ?: error("Download finished, but the output file was empty or missing.")
+
+        return saveOutputFile(context, outputFile, mode, treeUri)
     }
 
     fun deleteSavedFile(context: Context, contentUriStr: String?): Boolean {
@@ -2982,6 +3365,9 @@ object ZarditEngine {
             "png" -> "image/png"
             "webp" -> "image/webp"
             "jpg", "jpeg" -> "image/jpeg"
+            "srt" -> "application/x-subrip"
+            "vtt" -> "text/vtt"
+            "ass", "ssa", "ttml", "lrc", "sbv", "srv1", "srv2", "srv3" -> "application/octet-stream"
             else -> when (mode) {
                 DownloadMode.AUDIO -> "audio/*"
                 DownloadMode.IMAGE -> "image/*"

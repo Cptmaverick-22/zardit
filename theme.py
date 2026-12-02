@@ -494,6 +494,32 @@ def build_qt_stylesheet(theme_name):
         outline: none;
     }}
 
+    QPushButton#subtitleTrigger {{
+        background-color: {c["input_bg"]};
+        color: {c["text"]};
+        border: 1px solid {c["border_strong"]};
+        border-radius: 9px;
+        padding: 8px 12px;
+        font-weight: 600;
+        text-align: left;
+    }}
+
+    QPushButton#subtitleTrigger:hover {{
+        background-color: {c["surface_hover"]};
+        border-color: {c["text_muted"]};
+    }}
+
+    QPushButton#subtitleTrigger[selected="true"] {{
+        background-color: {c["accent_soft"]};
+        border: 1.5px solid {c["accent"]};
+    }}
+
+    QPushButton#subtitleTrigger:disabled {{
+        background-color: {c["disabled_bg"]};
+        color: {c["disabled_text"]};
+        border-color: {c["border"]};
+    }}
+
     QRadioButton#pillRadio {{
         background-color: {c["surface_alt"]};
         color: {c["text_secondary"]};
@@ -689,19 +715,26 @@ def build_qt_stylesheet(theme_name):
         outline: none;
     }}
 
-    QListWidget#formatList::item, QListWidget#historyList::item {{
+    QListWidget#subtitleList {{
+        background-color: transparent;
+        border: none;
+        padding: 0px;
+        outline: none;
+    }}
+
+    QListWidget#formatList::item, QListWidget#subtitleList::item, QListWidget#historyList::item {{
         background-color: transparent;
         border: 1px solid transparent;
         border-radius: 8px;
-        margin: 2px 0px;
+        margin: 1px 0px;
         padding: 0px;
     }}
 
-    QListWidget#formatList::item:hover, QListWidget#historyList::item:hover {{
+    QListWidget#formatList::item:hover, QListWidget#subtitleList::item:hover, QListWidget#historyList::item:hover {{
         background-color: {c["surface_hover"]};
     }}
 
-    QListWidget#formatList::item:selected {{
+    QListWidget#formatList::item:selected, QListWidget#subtitleList::item:selected {{
         background-color: {c["accent_soft"]};
         border: 1px solid {c["accent"]};
     }}

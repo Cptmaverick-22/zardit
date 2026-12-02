@@ -43,6 +43,14 @@ data class VideoOption(
     val directUrl: String? = null,
 )
 
+data class SubtitleTrack(
+    val lang: String,
+    val label: String,
+    val isAuto: Boolean = false,
+    val formatExt: String = "vtt",
+    val url: String? = null,
+)
+
 data class AudioOption(
     val id: String,
     val label: String,
@@ -94,6 +102,7 @@ data class MediaPreview(
     val directAudioUrl: String? = null,
     val usedInstagramAuth: Boolean = false,
     val sanitizedTitle: String = title,
+    val subtitleTracks: List<SubtitleTrack> = emptyList(),
 ) {
     val hasMixedMedia: Boolean
         get() = carouselItems.any { it.isImage } && carouselItems.any { !it.isImage }
@@ -110,6 +119,8 @@ data class SaveResult(
     val savedLocation: String,
     val contentUri: String?,
     val fileSizeBytes: Long? = null,
+    val subtitleFileName: String? = null,
+    val subtitleError: String? = null,
 )
 
 sealed interface DownloadState {
@@ -132,6 +143,8 @@ sealed interface DownloadState {
         val alreadyExisted: Boolean = false,
         val contentUri: String? = null,
         val fileName: String = "",
+        val subtitleFileName: String? = null,
+        val subtitleError: String? = null,
     ) : DownloadState
 
     data class Failed(

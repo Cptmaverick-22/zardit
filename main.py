@@ -68,6 +68,7 @@ from downloader import (
     download_playlist,
     download_video,
     extract_media_url,
+    extract_subtitle_tracks,
     fetch_playlist,
     fetch_video_info,
     format_duration,
@@ -78,6 +79,8 @@ from downloader import (
     parse_instagram_source,
     parse_range,
     playlist_video_format_options,
+    subtitle_availability_summary,
+    subtitle_track_type_label,
     summarize_video,
     video_format_options,
 )
@@ -936,7 +939,68 @@ def show_quality_table(info, default_quality=None):
         return []
 
     _render_format_table(options, "Video Quality", default_quality)
+    tracks = extract_subtitle_tracks(info)
+    print_line(f"[muted]Subtitles:[/] {escape(subtitle_availability_summary(tracks))}")
     return [opt.value for opt in options]
+
+
+def select_subtitle_track(info):
+    """Display available subtitle languages and let the user pick one, or (None, False)."""
+
+    tracks = extract_subtitle_tracks(info)
+    if not tracks:
+        return (None, False)
+    if not confirm("Download subtitles too?"):
+        return (None, False)
+
+    table = Table(
+        box=box.ROUNDED,
+        width=ui_width(),
+        border_style="card.border",
+        header_style="accent.bold",
+        padding=(0, 2),
+    )
+    table.add_column("#", justify="right", style="accent.bold", width=4)
+    table.add_column("Language", style="heading")
+    table.add_column("Code", style="muted", width=12)
+    table.add_column("Type", style="badge", width=16)
+
+    shown_tracks = tracks[:30]
+    for idx, track in enumerate(shown_tracks, start=1):
+        table.add_row(
+            str(idx),
+            escape(track.label),
+            escape(track.lang),
+            subtitle_track_type_label(track),
+        )
+    print_block(table, top=1)
+    if len(tracks) > len(shown_tracks):
+        print_line(
+            f"[muted]Showing {len(shown_tracks)} of {len(tracks)} tracks. "
+            "You can also enter any language code directly (e.g. en, es).[/]"
+        )
+
+    by_lang = {}
+    for track in tracks:
+        by_lang.setdefault(track.lang.lower(), track)
+        if track.is_auto:
+            by_lang[f"{track.lang.lower()}:auto"] = track
+    while True:
+        raw = prompt_line(
+            "Choose subtitle # or language code",
+            hint="Enter = skip, Q = cancel",
+        ).strip()
+        if not raw or raw.lower() == "q":
+            return (None, False)
+        if raw.isdigit():
+            idx = int(raw)
+            if 1 <= idx <= len(shown_tracks):
+                picked = shown_tracks[idx - 1]
+                return (picked.lang, picked.is_auto)
+        picked = by_lang.get(raw.lower())
+        if picked is not None:
+            return (picked.lang, picked.is_auto)
+        print_line("[error]Invalid subtitle choice. Try again.[/]")
 
 
 def show_audio_table(default_bitrate=None, info=None):
@@ -962,7 +1026,9 @@ def choice_text(kind, value, ceiling=False):
     return f"up to {value}p MP4" if ceiling else f"{value}p MP4"
 
 
-def run_download(function, url, setting, info, kind="video"):
+def run_download(
+    function, url, setting, info, kind="video", subtitle_lang=None, subtitle_auto=False
+):
     """Run one download and print the outcome.
 
     Returns True only when a new file was saved.
@@ -974,7 +1040,11 @@ def run_download(function, url, setting, info, kind="video"):
     console.print()
 
     try:
-        result = function(url, setting, info=info, reporter=RichReporter())
+        kwargs = {"info": info, "reporter": RichReporter()}
+        if kind == "video" and subtitle_lang:
+            kwargs["subtitle_lang"] = subtitle_lang
+            kwargs["subtitle_auto"] = subtitle_auto
+        result = function(url, setting, **kwargs)
     except DownloadError as error:
         show_error(error)
         print_line(f"[muted]Log details: {escape(str(LOG_FILE))}[/]")
@@ -993,9 +1063,27 @@ def run_download(function, url, setting, info, kind="video"):
                 duration=summary.duration,
                 platform=detect_platform(url),
             )
+        sub_err = getattr(result, "subtitle_error", None)
+        if sub_err:
+            print_block(
+                status_panel(
+                    f"Video downloaded, but subtitles failed:\n[warning]{escape(sub_err)}[/]",
+                    "Subtitles Failed",
+                    border_style="warning",
+                    icon="[warning]![/]",
+                ),
+                top=1,
+            )
+            notify("Download complete (subtitles failed)", info.get("title", "Download"))
+            return True
+        sub_msg = (
+            f"\n[muted]Subtitles:[/] {escape(result.subtitle_path.name)}"
+            if getattr(result, "subtitle_path", None) is not None
+            else ""
+        )
         print_block(
             status_panel(
-                "Download completed successfully!",
+                f"Download completed successfully!{sub_msg}",
                 "Done",
                 border_style="success",
                 icon="[success]✔[/]",
@@ -1006,17 +1094,44 @@ def run_download(function, url, setting, info, kind="video"):
         return True
 
     if result.status == "exists":
-        print_block(
-            status_panel(
-                f"This file has already been downloaded:\n[heading]{escape(result.filename)}[/]",
-                "Already Exists",
-                border_style="warning",
-                icon="[warning]•[/]",
-            ),
-            top=1,
-        )
+        sub_err = getattr(result, "subtitle_error", None)
+        if sub_err:
+            print_block(
+                status_panel(
+                    f"Video already exists:\n[heading]{escape(result.filename)}[/]\n"
+                    f"[warning]Subtitles failed: {escape(sub_err)}[/]",
+                    "Subtitles Failed",
+                    border_style="warning",
+                    icon="[warning]![/]",
+                ),
+                top=1,
+            )
+        else:
+            print_block(
+                status_panel(
+                    f"This file has already been downloaded:\n[heading]{escape(result.filename)}[/]",
+                    "Already Exists",
+                    border_style="warning",
+                    icon="[warning]•[/]",
+                ),
+                top=1,
+            )
     else:
-        print_line("[warning]Download cancelled.[/]")
+        if getattr(result, "file_path", None) is not None:
+            summary = summarize_video(info)
+            add_history_entry(
+                title=summary.title,
+                file_path=result.file_path,
+                kind=kind,
+                quality=choice_text(kind, setting),
+                channel=summary.channel,
+                video_id=info.get("id", ""),
+                duration=summary.duration,
+                platform=detect_platform(url),
+            )
+            print_line("[warning]Video saved, but subtitle download was cancelled.[/]")
+        else:
+            print_line("[warning]Download cancelled.[/]")
 
     return False
 
@@ -1101,13 +1216,28 @@ def _handle_single_info(kind, url, info):
         print_line("[warning]Cancelled.[/]")
         return
 
-    print_line(f"\n[muted]Selected:[/] [accent.bold]{choice_text(kind, setting)}[/]")
+    sub_lang, sub_auto = (None, False)
+    if kind == "video":
+        sub_lang, sub_auto = select_subtitle_track(info)
+
+    sub_desc = f" + subtitles ({sub_lang})" if sub_lang else ""
+    print_line(
+        f"\n[muted]Selected:[/] [accent.bold]{choice_text(kind, setting)}{escape(sub_desc)}[/]"
+    )
 
     if not confirm("Start download?"):
         print_line("[warning]Cancelled.[/]")
         return
 
-    if run_download(function, url, setting, info, kind=kind):
+    if run_download(
+        function,
+        url,
+        setting,
+        info,
+        kind=kind,
+        subtitle_lang=sub_lang,
+        subtitle_auto=sub_auto,
+    ):
         remember_setting(key, setting)
         offer_open_folder()
 

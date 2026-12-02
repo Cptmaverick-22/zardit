@@ -337,4 +337,94 @@ class ZarditParserTest {
         assertEquals(false to "https://scontent.cdninstagram.com/p2.jpg", slides[1].isVideo to slides[1].url)
         assertEquals(true to "https://instagram.fna.fbcdn.net/v3.mp4", slides[2].isVideo to slides[2].url)
     }
+
+    @Test
+    fun extractSubtitleTracks_excludesTranslatedFiltersUnsafeUrlsAndSorts() {
+        val manual = mapOf(
+            "es" to listOf(RawSubtitleFormat("vtt", "https://subs.example.com/es.vtt", "Spanish")),
+            "en" to listOf(
+                RawSubtitleFormat("ttml", "https://subs.example.com/en.ttml", "English"),
+                RawSubtitleFormat("srt", "https://subs.example.com/en.srt", "English"),
+            ),
+            "zh" to listOf(
+                RawSubtitleFormat("vtt", "https://manifest.googlevideo.com/api/manifest/hls_timedtext_playlist/zh", null, "m3u8_native"),
+            ),
+            "live_chat" to listOf(RawSubtitleFormat("json", "https://subs.example.com/chat.json", "Live chat")),
+        )
+        val auto = mapOf(
+            "en" to listOf(RawSubtitleFormat("vtt", "https://subs.example.com/en_auto.vtt", "English (auto)")),
+            "bn" to listOf(
+                RawSubtitleFormat(
+                    "srt",
+                    "https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&tlang=bn&fmt=srt",
+                    "Bangla",
+                )
+            ),
+            "es" to listOf(
+                RawSubtitleFormat("vtt", "https://manifest.googlevideo.com/api/manifest/hls_timedtext_playlist/es", null, "m3u8_native"),
+                RawSubtitleFormat("srt", "https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&tlang=es&fmt=srt", "Spanish"),
+            ),
+            "zh" to listOf(
+                RawSubtitleFormat("vtt", "https://manifest.googlevideo.com/api/manifest/hls_timedtext_playlist/zh", null, "m3u8_native"),
+            ),
+            "hi" to listOf(
+                RawSubtitleFormat("srt", "https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&tlang=hi&fmt=srt", "Hindi"),
+                RawSubtitleFormat("srt", "https://www.youtube.com/api/timedtext?v=abc&lang=hi&kind=asr&fmt=srt", "Hindi"),
+            ),
+            "fr" to listOf(RawSubtitleFormat("vtt", "http://127.0.0.1/fr.vtt", "French")),
+            "ja-orig" to listOf(RawSubtitleFormat("vtt", "https://subs.example.com/ja.vtt", null)),
+            "zz" to listOf(RawSubtitleFormat("json3", "https://subs.example.com/zz.json3", "Bad")),
+        )
+
+        val tracks = ZarditParser.extractSubtitleTracks(manual, auto)
+        assertEquals(listOf("en", "zh", "es", "ja-orig", "en", "fr", "hi"), tracks.map { it.lang })
+        assertFalse(tracks[0].isAuto)
+        assertEquals("srt", tracks[0].formatExt)
+        assertEquals("https://subs.example.com/en.srt", tracks[0].url)
+        // HLS-only manual track clears directUrl so yt-dlp fallback handles playlist manifest
+        assertNull(tracks[1].url)
+        assertTrue(tracks[3].isAuto)
+        assertEquals("Japanese (ja-orig)", tracks[3].label)
+        assertTrue(tracks[4].isAuto)
+        assertEquals("https://subs.example.com/en_auto.vtt", tracks[4].url)
+        assertNull(tracks[5].url)
+        // Mixed direct + tlang= auto track selects the direct non-tlang= URL
+        assertEquals("https://www.youtube.com/api/timedtext?v=abc&lang=hi&kind=asr&fmt=srt", tracks[6].url)
+        assertEquals("3 manual · 4 auto", ZarditParser.subtitleAvailabilitySummary(tracks))
+        assertEquals("No subtitles", ZarditParser.subtitleAvailabilitySummary(emptyList()))
+    }
+
+    @Test
+    fun subtitleSelectionAndFilteringHelpers_behaveConsistently() {
+        val tracks = listOf(
+            SubtitleTrack(lang = "en", label = "English", isAuto = false, formatExt = "srt"),
+            SubtitleTrack(lang = "en", label = "English", isAuto = true, formatExt = "vtt"),
+            SubtitleTrack(lang = "hi-orig", label = "Hindi (Original)", isAuto = true, formatExt = "srt"),
+        )
+        assertEquals(tracks[0], ZarditParser.findSubtitleTrack(tracks, "en", false))
+        assertEquals(tracks[1], ZarditParser.findSubtitleTrack(tracks, "en", true))
+        assertNull(ZarditParser.findSubtitleTrack(tracks, "hi-orig", false))
+        assertEquals("English (en)", ZarditParser.formatSubtitleTrackTitle(tracks[0]))
+        assertEquals("Hindi (Original) (hi-orig)", ZarditParser.formatSubtitleTrackTitle(tracks[2]))
+        assertEquals(listOf(tracks[2]), ZarditParser.filterSubtitleTracks(tracks, "hindi"))
+        assertEquals(listOf(tracks[1], tracks[2]), ZarditParser.filterSubtitleTracks(tracks, "auto"))
+        assertEquals(tracks, ZarditParser.filterSubtitleTracks(tracks, "   "))
+    }
+
+    @Test
+    fun matchesExistingSubtitleName_matchesVideoStemAndLang() {
+        val mediaName = "My Video [1080p] [abc123].mp4"
+        assertTrue(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.srt", mediaName, "en"))
+        assertTrue(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en-US.vtt", mediaName, "en-US"))
+        assertFalse(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].es.srt", mediaName, "en"))
+        assertFalse(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.mp4", mediaName, "en"))
+    }
+
+    @Test
+    fun friendlySubtitleError_mapsRateLimitAndAccessErrors() {
+        assertTrue("429" in ZarditParser.friendlySubtitleError("HTTP 429 downloading media."))
+        assertTrue("403" in ZarditParser.friendlySubtitleError("HTTP Error 403 Forbidden"))
+        assertTrue("Timed out" in ZarditParser.friendlySubtitleError("Socket timed out"))
+        assertEquals("Could not download subtitles.", ZarditParser.friendlySubtitleError("   "))
+    }
 }

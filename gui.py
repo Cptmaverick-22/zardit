@@ -111,6 +111,7 @@ from downloader import (
     download_playlist,
     download_video,
     extract_media_url,
+    extract_subtitle_tracks,
     fetch_playlist,
     fetch_video_info,
     format_duration,
@@ -122,6 +123,8 @@ from downloader import (
     parse_instagram_source,
     parse_range,
     playlist_video_format_options,
+    subtitle_availability_summary,
+    subtitle_track_type_label,
     summarize_video,
     video_format_options,
 )
@@ -722,6 +725,50 @@ class FormatRowWidget(QWidget):
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             layout.addWidget(self.size_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_selected(self, selected):
+        value = "true" if selected else "false"
+        self.radio_dot.setProperty("selected", value)
+        repolish(self.radio_dot)
+
+        if self.badge_label is not None:
+            self.badge_label.setProperty("selected", value)
+            repolish(self.badge_label)
+
+
+class SubtitleRowWidget(QWidget):
+    """Compact single-line row for a subtitle option in the expandable selector."""
+
+    def __init__(self, title, badge="", ext_hint="", parent=None):
+        super().__init__(parent)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 12, 6)
+        layout.setSpacing(8)
+
+        self.radio_dot = QLabel()
+        self.radio_dot.setObjectName("formatRadio")
+        self.radio_dot.setProperty("selected", "false")
+        layout.addWidget(self.radio_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.title_label = plain_label(
+            title, wrap=False, object_name="formatTitle"
+        )
+        layout.addWidget(self.title_label, 1)
+
+        self.badge_label = None
+        if badge:
+            self.badge_label = plain_label(
+                badge, wrap=False, object_name="formatBadge"
+            )
+            self.badge_label.setProperty("selected", "false")
+            layout.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        if ext_hint:
+            ext_label = plain_label(
+                ext_hint, wrap=False, object_name="formatDetail"
+            )
+            layout.addWidget(ext_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def set_selected(self, selected):
         value = "true" if selected else "false"
@@ -1530,6 +1577,10 @@ class MainWindow(QWidget):
         self.summary = None
         self.video_options = []
         self.image_options = []
+        self.subtitle_tracks = []
+        self._has_selectable_subtitles = False
+        self._selected_subtitle = (None, False)
+        self._subtitle_drawer_open = False
         self.playlist = None
         self.failed_items = []
         self.last_folder = None
@@ -2068,6 +2119,74 @@ class MainWindow(QWidget):
         self.format_list.setMinimumHeight(140)
         self.format_list.currentRowChanged.connect(self.on_format_row_changed)
         format_section_layout.addWidget(self.format_list, 1)
+
+        # Subtitle selector section (shown inside video quality picker)
+        self.subtitle_section = QWidget()
+        subtitle_layout = QVBoxLayout(self.subtitle_section)
+        subtitle_layout.setContentsMargins(0, 4, 0, 0)
+        subtitle_layout.setSpacing(8)
+
+        sub_divider = QFrame()
+        sub_divider.setObjectName("divider")
+        sub_divider.setFrameShape(QFrame.Shape.HLine)
+        subtitle_layout.addWidget(sub_divider)
+
+        sub_label_pair = QHBoxLayout()
+        sub_label_pair.setSpacing(8)
+        self.subtitle_label = QLabel("Subtitles")
+        self.subtitle_label.setObjectName("sectionTitle")
+        self.subtitle_count_label = plain_label(
+            "", wrap=False, object_name="countBadge"
+        )
+        self.subtitle_count_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        sub_label_pair.addWidget(self.subtitle_label)
+        sub_label_pair.addWidget(self.subtitle_count_label)
+        sub_label_pair.addStretch(1)
+        subtitle_layout.addLayout(sub_label_pair)
+
+        self.subtitle_toggle_btn = QPushButton("No subtitles available")
+        self.subtitle_toggle_btn.setObjectName("subtitleTrigger")
+        self.subtitle_toggle_btn.setProperty("selected", "false")
+        self.subtitle_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.subtitle_toggle_btn.setAccessibleName("Subtitle language")
+        self.subtitle_toggle_btn.clicked.connect(self._toggle_subtitle_drawer)
+        subtitle_layout.addWidget(self.subtitle_toggle_btn)
+
+        self.subtitle_drawer = QFrame()
+        self.subtitle_drawer.setObjectName("insetBar")
+        drawer_layout = QVBoxLayout(self.subtitle_drawer)
+        drawer_layout.setContentsMargins(8, 8, 8, 8)
+        drawer_layout.setSpacing(6)
+
+        self.subtitle_search_input = QLineEdit()
+        self.subtitle_search_input.setPlaceholderText("Filter languages or codes…")
+        self.subtitle_search_input.setClearButtonEnabled(True)
+        self.subtitle_search_input.setAccessibleName("Filter subtitles")
+        self.subtitle_search_input.textChanged.connect(self._filter_subtitle_list)
+        self.subtitle_search_input.hide()
+        drawer_layout.addWidget(self.subtitle_search_input)
+
+        self.subtitle_list = QListWidget()
+        self.subtitle_list.setObjectName("subtitleList")
+        self.subtitle_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.subtitle_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.subtitle_list.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.subtitle_list.itemClicked.connect(self._on_subtitle_item_clicked)
+        self.subtitle_list.itemActivated.connect(self._on_subtitle_item_clicked)
+        drawer_layout.addWidget(self.subtitle_list)
+
+        self.subtitle_drawer.hide()
+        subtitle_layout.addWidget(self.subtitle_drawer)
+        self.subtitle_section.hide()
+        format_section_layout.addWidget(self.subtitle_section)
 
         # Separate Image format options section (shown alongside Video options for mixed posts)
         self.image_format_section = QWidget()
@@ -2619,6 +2738,10 @@ class MainWindow(QWidget):
         self.audio_radio.setEnabled(editable and has_video_streams)
         self.image_radio.setEnabled(editable)
         self.format_list.setEnabled(editable)
+        can_pick_subs = editable and self._has_selectable_subtitles
+        self.subtitle_toggle_btn.setEnabled(can_pick_subs)
+        if not can_pick_subs and self._subtitle_drawer_open:
+            self._set_subtitle_drawer_open(False)
         self.image_format_list.setEnabled(editable)
         self.range_input.setEnabled(editable)
         self.search_input.setEnabled(editable)
@@ -3176,6 +3299,7 @@ class MainWindow(QWidget):
             self.image_radio.setText("Image")
             _, self.info, self.summary, self.video_options, thumbnail = result
             self.image_options = []
+            self.subtitle_tracks = extract_subtitle_tracks(self.info)
             self.playlist = None
             self.search_input.clear()
             self.playlist_list.clear()
@@ -3201,6 +3325,7 @@ class MainWindow(QWidget):
             self.image_radio.setText("Image")
             _, self.info, self.summary, self.image_options, thumbnail = result
             self.video_options = []
+            self.subtitle_tracks = []
             self.playlist = None
             self.search_input.clear()
             self.playlist_list.clear()
@@ -3220,6 +3345,7 @@ class MainWindow(QWidget):
             self.summary = None
             self.video_options = []
             self.image_options = []
+            self.subtitle_tracks = []
 
             count = len(self.playlist.entries)
             img_count, vid_count = playlist_kind_counts(self.playlist.entries)
@@ -3384,7 +3510,189 @@ class MainWindow(QWidget):
         else:
             self.image_format_list.clear()
 
+        show_subtitles = self.video_radio.isChecked() and self.mode == "video"
+        self.subtitle_section.setVisible(show_subtitles)
+        if show_subtitles:
+            self._populate_subtitle_selector()
+        else:
+            self.subtitle_list.clear()
+            self._selected_subtitle = (None, False)
+            self._has_selectable_subtitles = False
+            self._set_subtitle_drawer_open(False, resize=False)
+
         self.fit_window()
+
+    def _populate_subtitle_selector(self):
+        tracks = list(self.subtitle_tracks)
+        self._selected_subtitle = (None, False)
+        self._subtitle_drawer_open = False
+        self.subtitle_drawer.hide()
+        self.subtitle_count_label.setText(subtitle_availability_summary(tracks))
+        self._has_selectable_subtitles = bool(tracks)
+        self.subtitle_search_input.blockSignals(True)
+        self.subtitle_search_input.clear()
+        self.subtitle_search_input.setVisible(len(tracks) > 6)
+        self.subtitle_search_input.blockSignals(False)
+        self._rebuild_subtitle_list()
+        self._update_subtitle_trigger()
+        self.subtitle_toggle_btn.setEnabled(
+            self.state in ("ready", "done") and self._has_selectable_subtitles
+        )
+
+    def _format_subtitle_title(self, track):
+        if track.label.lower() == track.lang.lower():
+            return track.lang
+        return f"{track.label} ({track.lang})"
+
+    def _add_subtitle_row(self, title, data, badge="", ext_hint="", selectable=True):
+        item = QListWidgetItem(self.subtitle_list)
+        if not selectable:
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+        else:
+            item.setData(Qt.ItemDataRole.UserRole, data)
+        widget = SubtitleRowWidget(title, badge=badge, ext_hint=ext_hint)
+        item.setSizeHint(QSize(0, max(34, widget.sizeHint().height())))
+        self.subtitle_list.setItemWidget(item, widget)
+        return item
+
+    def _rebuild_subtitle_list(self):
+        self.subtitle_list.blockSignals(True)
+        self.subtitle_list.clear()
+
+        tracks = list(self.subtitle_tracks)
+        query = self.subtitle_search_input.text().strip().lower()
+        selected_row = -1
+
+        if tracks:
+            if not query or "none" in query or "video only" in query:
+                item = self._add_subtitle_row(
+                    "None (video only)", (None, False)
+                )
+                if self._selected_subtitle == (None, False):
+                    selected_row = self.subtitle_list.row(item)
+
+            matched_count = 0
+            for track in tracks:
+                badge = subtitle_track_type_label(track)
+                if query and (
+                    query not in track.label.lower()
+                    and query not in track.lang.lower()
+                    and query not in badge.lower()
+                ):
+                    continue
+                matched_count += 1
+                ext_hint = f".{track.exts[0]}" if track.exts else ""
+                item = self._add_subtitle_row(
+                    self._format_subtitle_title(track),
+                    (track.lang, track.is_auto),
+                    badge=badge,
+                    ext_hint=ext_hint,
+                )
+                if self._selected_subtitle == (track.lang, track.is_auto):
+                    selected_row = self.subtitle_list.row(item)
+
+            if matched_count == 0 and query:
+                self._add_subtitle_row(
+                    "No matching subtitles", None, selectable=False
+                )
+
+        if selected_row >= 0:
+            self.subtitle_list.setCurrentRow(selected_row)
+            self._sync_list_selection(self.subtitle_list, selected_row)
+        else:
+            self.subtitle_list.clearSelection()
+            self._sync_list_selection(self.subtitle_list, -1)
+
+        total_h = 0
+        for row in range(self.subtitle_list.count()):
+            hint_h = self.subtitle_list.item(row).sizeHint().height()
+            total_h += max(34, hint_h) + 4
+        self.subtitle_list.setFixedHeight(min(184, max(38, total_h)))
+        self.subtitle_list.blockSignals(False)
+
+    def _filter_subtitle_list(self, _text):
+        self._rebuild_subtitle_list()
+
+    def _update_subtitle_trigger(self):
+        if not self._has_selectable_subtitles:
+            self.subtitle_toggle_btn.setText("No subtitles available")
+            self.subtitle_toggle_btn.setProperty("selected", "false")
+            repolish(self.subtitle_toggle_btn)
+            return
+
+        lang, is_auto = self._selected_subtitle
+        selected_track = None
+        if lang:
+            selected_track = next(
+                (t for t in self.subtitle_tracks if t.lang == lang and t.is_auto == is_auto),
+                None,
+            )
+
+        chevron = "▴" if self._subtitle_drawer_open else "▾"
+        if selected_track is None:
+            self.subtitle_toggle_btn.setText(f"None (video only)   {chevron}")
+            self.subtitle_toggle_btn.setProperty("selected", "false")
+        else:
+            base = self._format_subtitle_title(selected_track)
+            badge = subtitle_track_type_label(selected_track)
+            self.subtitle_toggle_btn.setText(f"{base} · {badge}   {chevron}")
+            self.subtitle_toggle_btn.setProperty("selected", "true")
+        repolish(self.subtitle_toggle_btn)
+
+    def _set_subtitle_drawer_open(self, opened, resize=True):
+        want_open = bool(opened) and self._has_selectable_subtitles
+        self._subtitle_drawer_open = want_open
+        if want_open:
+            self._rebuild_subtitle_list()
+        self.subtitle_drawer.setVisible(want_open)
+        self._update_subtitle_trigger()
+        if want_open and self.subtitle_search_input.isVisible():
+            self.subtitle_search_input.setFocus()
+        if resize:
+            self.fit_window(shrink=not want_open)
+
+    def _toggle_subtitle_drawer(self):
+        self._set_subtitle_drawer_open(not self._subtitle_drawer_open)
+
+    def _on_subtitle_item_clicked(self, item):
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not (isinstance(data, tuple) and len(data) == 2):
+            return
+        self.select_subtitle(data[0], data[1])
+        self._set_subtitle_drawer_open(False)
+
+    def select_subtitle(self, lang, is_auto=False):
+        """Select a subtitle track by (lang, is_auto), or (None, False) for video only."""
+
+        if not lang:
+            self._selected_subtitle = (None, False)
+        else:
+            match = next(
+                (
+                    t for t in self.subtitle_tracks
+                    if t.lang == lang and t.is_auto == bool(is_auto)
+                ),
+                None,
+            )
+            if match is None:
+                self._selected_subtitle = (None, False)
+            else:
+                self._selected_subtitle = (match.lang, match.is_auto)
+
+        for row in range(self.subtitle_list.count()):
+            item = self.subtitle_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == self._selected_subtitle:
+                self.subtitle_list.setCurrentRow(row)
+                self._sync_list_selection(self.subtitle_list, row)
+                break
+        else:
+            self.subtitle_list.clearSelection()
+            self._sync_list_selection(self.subtitle_list, -1)
+
+        self._update_subtitle_trigger()
+
+    def selected_subtitle(self):
+        return self._selected_subtitle
 
     def _sync_list_selection(self, list_widget, current_row):
         for row in range(list_widget.count()):
@@ -3499,17 +3807,25 @@ class MainWindow(QWidget):
         else:
             if kind == "video":
                 function = download_video
+                sub_lang, sub_auto = self.selected_subtitle()
             elif kind == "audio":
                 function = download_audio
+                sub_lang, sub_auto = None, False
             else:
                 function = download_image
+                sub_lang, sub_auto = None, False
             url, info = self.url, self.info
 
             def job(thread):
-                return function(
-                    url, setting,
-                    info=info, reporter=QtReporter(thread), cancel=cancel,
-                )
+                kwargs = {
+                    "info": info,
+                    "reporter": QtReporter(thread),
+                    "cancel": cancel,
+                }
+                if kind == "video" and sub_lang:
+                    kwargs["subtitle_lang"] = sub_lang
+                    kwargs["subtitle_auto"] = sub_auto
+                return function(url, setting, **kwargs)
 
             done_handler = self.on_download_done
             self.download_image_setting = None
@@ -3633,21 +3949,46 @@ class MainWindow(QWidget):
 
     def on_download_done(self, result):
         self.last_folder = result.folder
+        sub_err = getattr(result, "subtitle_error", None)
+        sub_path = getattr(result, "subtitle_path", None)
 
         if result.status == "completed":
-            self.show_status("✔ Download complete", "success")
-            notify("Download complete", self.summary.title)
+            if sub_err:
+                self.show_status(
+                    f"✔ Video downloaded, but subtitles failed: {sub_err}",
+                    "warning",
+                )
+                self.diagnostics_button.show()
+                notify("Download complete (subtitles failed)", self.summary.title)
+            else:
+                sub_note = f" (+ {sub_path.name})" if sub_path is not None else ""
+                self.show_status(f"✔ Download complete{sub_note}", "success")
+                notify("Download complete", self.summary.title)
             self.remember_choice()
             self._record_single_history(result)
 
         elif result.status == "exists":
-            self.show_status(
-                f"Already downloaded: {result.filename}", "warning"
-            )
+            if sub_err:
+                self.show_status(
+                    f"Video already saved ({result.filename}), but subtitles failed: {sub_err}",
+                    "warning",
+                )
+                self.diagnostics_button.show()
+            else:
+                sub_note = f" (+ {sub_path.name})" if sub_path is not None else ""
+                self.show_status(
+                    f"Already downloaded: {result.filename}{sub_note}", "warning"
+                )
             self._record_single_history(result)
 
         else:
-            self.show_status("Download cancelled.", "warning")
+            if getattr(result, "file_path", None) is not None:
+                self.show_status(
+                    "Video saved, but subtitle download was cancelled.", "warning"
+                )
+                self._record_single_history(result)
+            else:
+                self.show_status("Download cancelled.", "warning")
 
         self.set_state("done")
 
