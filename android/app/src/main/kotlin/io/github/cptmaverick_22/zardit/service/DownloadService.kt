@@ -21,6 +21,8 @@ import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
+import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
+import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditParser
 import java.io.File
@@ -126,6 +128,23 @@ class DownloadService : Service() {
                 val subtitleAuto = intent.getBooleanExtra(EXTRA_SUBTITLE_AUTO, false)
                 val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
                 val subtitleExt = intent.getStringExtra(EXTRA_SUBTITLE_EXT)
+                val subtitleWorkflowName = intent.getStringExtra(EXTRA_SUBTITLE_WORKFLOW)
+                val subtitleWorkflow = subtitleWorkflowName?.let {
+                    runCatching { SubtitleWorkflowMode.valueOf(it) }.getOrNull()
+                } ?: if (!subtitleLang.isNullOrBlank()) {
+                    SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES
+                } else {
+                    SubtitleWorkflowMode.VIDEO_ONLY
+                }
+                val subtitleDeliveryName = intent.getStringExtra(EXTRA_SUBTITLE_DELIVERY)
+                val subtitleDelivery = subtitleDeliveryName?.let {
+                    runCatching { SubtitleDelivery.valueOf(it) }.getOrNull()
+                } ?: SubtitleDelivery.SEPARATE
+                val subtitleLangs = intent.getStringArrayListExtra(EXTRA_SUBTITLE_LANGS).orEmpty()
+                val subtitleAutos = intent.getBooleanArrayExtra(EXTRA_SUBTITLE_AUTOS) ?: BooleanArray(0)
+                val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS).orEmpty()
+                val subtitleExts = intent.getStringArrayListExtra(EXTRA_SUBTITLE_EXTS).orEmpty()
+                val subtitleTitles = intent.getStringArrayListExtra(EXTRA_SUBTITLE_TITLES).orEmpty()
 
                 if (!isResume) {
                     pausedWorkDir?.deleteRecursively()
@@ -163,6 +182,13 @@ class DownloadService : Service() {
                     subtitleAuto = subtitleAuto,
                     subtitleUrl = subtitleUrl,
                     subtitleExt = subtitleExt,
+                    subtitleWorkflow = subtitleWorkflow,
+                    subtitleDelivery = subtitleDelivery,
+                    subtitleLangs = subtitleLangs,
+                    subtitleAutos = subtitleAutos,
+                    subtitleUrls = subtitleUrls,
+                    subtitleExts = subtitleExts,
+                    subtitleTitles = subtitleTitles,
                     resumeWorkDir = if (isResume) pausedWorkDir else null,
                 )
             }
@@ -200,6 +226,13 @@ class DownloadService : Service() {
         subtitleAuto: Boolean = false,
         subtitleUrl: String? = null,
         subtitleExt: String? = null,
+        subtitleWorkflow: SubtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
+        subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
+        subtitleLangs: List<String> = emptyList(),
+        subtitleAutos: BooleanArray = BooleanArray(0),
+        subtitleUrls: List<String> = emptyList(),
+        subtitleExts: List<String> = emptyList(),
+        subtitleTitles: List<String> = emptyList(),
         resumeWorkDir: File? = null,
     ) {
         ensureNotificationChannel()
@@ -477,6 +510,105 @@ class DownloadService : Service() {
                     return@launch
                 }
 
+                val subRequests = buildList {
+                    if (subtitleLangs.isNotEmpty()) {
+                        subtitleLangs.forEachIndexed { idx, lang ->
+                            if (lang.isNotBlank()) {
+                                add(
+                                    ZarditEngine.SubtitleTrackRequest(
+                                        lang = lang.trim(),
+                                        isAuto = subtitleAutos.getOrElse(idx) { false },
+                                        url = subtitleUrls.getOrNull(idx)?.takeIf { it.isNotBlank() },
+                                        ext = subtitleExts.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "vtt",
+                                        displayTitle = subtitleTitles.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: lang.trim(),
+                                    ),
+                                )
+                            }
+                        }
+                    } else if (!subtitleLang.isNullOrBlank()) {
+                        add(
+                            ZarditEngine.SubtitleTrackRequest(
+                                lang = subtitleLang.trim(),
+                                isAuto = subtitleAuto,
+                                url = subtitleUrl,
+                                ext = subtitleExt ?: "vtt",
+                                displayTitle = subtitleLang.trim(),
+                            ),
+                        )
+                    }
+                }
+
+                // Subtitles Only mode: download .srt files without downloading or processing video
+                if (mode == DownloadMode.VIDEO && subtitleWorkflow == SubtitleWorkflowMode.SUBTITLES_ONLY) {
+                    val subPid = UUID.randomUUID().toString()
+                    activeProcessId = subPid
+                    val anchorName = ZarditEngine.subtitleAnchorFileName(customTitle ?: title, mediaId)
+                    val multiOutcome = ZarditEngine.downloadSubtitlesOnly(
+                        context = applicationContext,
+                        url = url,
+                        mediaFileName = anchorName,
+                        tracks = subRequests,
+                        useInstagramCookies = useInstagramCookies,
+                        treeUri = treeUri,
+                        processId = subPid,
+                        checkExisting = true,
+                    ) { pct, statusLine ->
+                        updateProgress(title, pct, statusLine)
+                    }
+                    if (!cancelled.get() && !paused.get()) {
+                        pausedWorkDir?.deleteRecursively()
+                        pausedWorkDir = null
+                        lastStartIntent = null
+                        val savedFiles = multiOutcome.savedFiles
+                        val existingFiles = multiOutcome.existingFiles
+                        val errors = multiOutcome.errors
+                        if (savedFiles.isEmpty() && existingFiles.isEmpty()) {
+                            throw IllegalStateException(
+                                errors.joinToString("\n").ifBlank { "Could not download the selected subtitles." },
+                            )
+                        }
+                        val firstSaved = savedFiles.firstOrNull()
+                        if (firstSaved != null) {
+                            val historyId = "${mediaId}_subs_${savedFiles.size}"
+                            val thumbPath = ZarditEngine.cacheHistoryThumbnail(applicationContext, historyId, thumbnailUrl)
+                            historyStore.add(
+                                HistoryItem(
+                                    id = historyId,
+                                    mediaId = mediaId,
+                                    title = title,
+                                    platform = platform.substringBefore(" · ") + " · SUBS",
+                                    qualityLabel = "${savedFiles.size} SRT",
+                                    fileName = firstSaved.fileName,
+                                    savedLocation = firstSaved.savedLocation,
+                                    contentUri = firstSaved.contentUri,
+                                    timestampMs = System.currentTimeMillis(),
+                                    thumbnailPath = thumbPath,
+                                    fileSizeBytes = savedFiles.sumOf { it.fileSizeBytes ?: 0L }.takeIf { it > 0L },
+                                ),
+                            )
+                        }
+                        val allNames = savedFiles.map { it.fileName } + existingFiles.map { it.substringAfterLast('/') }
+                        val locationSummary = when {
+                            savedFiles.size == 1 -> savedFiles.first().savedLocation
+                            savedFiles.isNotEmpty() -> "${savedFiles.size} subtitle files saved"
+                            existingFiles.isNotEmpty() -> existingFiles.first()
+                            else -> "Downloads/Zardit"
+                        }
+                        finishCompleted(
+                            title = title,
+                            savedLocation = locationSummary,
+                            alreadyExisted = savedFiles.isEmpty() && existingFiles.isNotEmpty() && errors.isEmpty(),
+                            contentUri = firstSaved?.contentUri,
+                            fileName = firstSaved?.fileName ?: existingFiles.firstOrNull()?.substringAfterLast('/').orEmpty(),
+                            subtitleFileName = allNames.firstOrNull(),
+                            subtitleError = errors.joinToString("; ").ifBlank { null },
+                            subtitleFileNames = allNames,
+                            subtitleErrors = errors,
+                        )
+                    }
+                    return@launch
+                }
+
                 // Single Video or Audio item
                 val qTag = ZarditEngine.qualityTag(mode, videoHeight, audioOption)
                 val ext = ZarditEngine.targetExtension(mode, audioOption)
@@ -487,60 +619,47 @@ class DownloadService : Service() {
                     extension = ext,
                     treeUri = treeUri,
                 )
-                if (existing != null) {
+                if (existing != null && !(mode == DownloadMode.VIDEO && subRequests.isNotEmpty() && subtitleDelivery != SubtitleDelivery.SEPARATE)) {
                     val existingName = existing.substringAfterLast('/')
-                    if (mode == DownloadMode.VIDEO && !subtitleLang.isNullOrBlank()) {
-                        val existingSub = ZarditEngine.findExistingSubtitle(
-                            context = applicationContext,
-                            mediaFileName = existingName,
-                            subtitleLang = subtitleLang,
-                            treeUri = treeUri,
-                        )
-                        if (existingSub == null) {
-                            val subPid = UUID.randomUUID().toString()
-                            activeProcessId = subPid
-                            val subOutcome = runCatching {
-                                ZarditEngine.downloadSubtitleOnly(
-                                    context = applicationContext,
-                                    url = url,
-                                    mediaFileName = existingName,
-                                    subtitleLang = subtitleLang,
-                                    subtitleAuto = subtitleAuto,
-                                    subtitleUrl = subtitleUrl,
-                                    subtitleExt = subtitleExt,
-                                    useInstagramCookies = useInstagramCookies,
-                                    treeUri = treeUri,
-                                    processId = subPid,
-                                ) { pct, statusLine ->
-                                    updateProgress(title, pct, statusLine)
-                                }
-                            }.getOrElse { err ->
-                                val msg = ZarditParser.friendlySubtitleError(err.message ?: "")
-                                DiagnosticLog.log("SubErr", msg)
-                                ZarditEngine.SubtitleOutcome(error = msg)
+                    if (mode == DownloadMode.VIDEO && subRequests.isNotEmpty()) {
+                        val subPid = UUID.randomUUID().toString()
+                        activeProcessId = subPid
+                        val multiOutcome = runCatching {
+                            ZarditEngine.downloadSubtitlesOnly(
+                                context = applicationContext,
+                                url = url,
+                                mediaFileName = existingName,
+                                tracks = subRequests,
+                                useInstagramCookies = useInstagramCookies,
+                                treeUri = treeUri,
+                                processId = subPid,
+                                checkExisting = true,
+                            ) { pct, statusLine ->
+                                updateProgress(title, pct, statusLine)
                             }
-                            if (!cancelled.get() && !paused.get()) {
-                                pausedWorkDir?.deleteRecursively()
-                                pausedWorkDir = null
-                                lastStartIntent = null
-                                finishCompleted(
-                                    title = title,
-                                    savedLocation = existing,
-                                    alreadyExisted = subOutcome.saved == null,
-                                    fileName = existingName,
-                                    subtitleFileName = subOutcome.saved?.fileName,
-                                    subtitleError = subOutcome.error,
-                                )
-                            }
-                            return@launch
+                        }.getOrElse { err ->
+                            val msg = ZarditParser.friendlySubtitleError(err.message ?: "")
+                            DiagnosticLog.log("SubErr", msg)
+                            ZarditEngine.MultiSubtitleOutcome(errors = listOf(msg))
                         }
-                        finishCompleted(
-                            title = title,
-                            savedLocation = existing,
-                            alreadyExisted = true,
-                            fileName = existingName,
-                            subtitleFileName = existingSub.substringAfterLast('/'),
-                        )
+                        if (!cancelled.get() && !paused.get()) {
+                            pausedWorkDir?.deleteRecursively()
+                            pausedWorkDir = null
+                            lastStartIntent = null
+                            val savedNames = multiOutcome.savedFiles.map { it.fileName }
+                            val existingNames = multiOutcome.existingFiles.map { it.substringAfterLast('/') }
+                            val allNames = savedNames + existingNames
+                            finishCompleted(
+                                title = title,
+                                savedLocation = existing,
+                                alreadyExisted = savedNames.isEmpty() && multiOutcome.errors.isEmpty(),
+                                fileName = existingName,
+                                subtitleFileName = allNames.firstOrNull(),
+                                subtitleError = multiOutcome.errors.joinToString("; ").ifBlank { null },
+                                subtitleFileNames = allNames,
+                                subtitleErrors = multiOutcome.errors,
+                            )
+                        }
                         return@launch
                     }
                     finishCompleted(
@@ -555,6 +674,11 @@ class DownloadService : Service() {
                 val pid = UUID.randomUUID().toString()
                 activeProcessId = pid
                 val activeWorkDir = resumeWorkDir ?: pausedWorkDir
+                val activeSubs = if (mode == DownloadMode.VIDEO && subtitleWorkflow == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES) {
+                    subRequests
+                } else {
+                    emptyList()
+                }
                 val saved = ZarditEngine.download(
                     context = applicationContext,
                     url = url,
@@ -573,10 +697,8 @@ class DownloadService : Service() {
                     shouldKeepWorkDirOnExit = { paused.get() },
                     coverUrl = thumbnailUrl,
                     artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
-                    subtitleLang = subtitleLang,
-                    subtitleAuto = subtitleAuto,
-                    subtitleUrl = subtitleUrl,
-                    subtitleExt = subtitleExt,
+                    subtitles = activeSubs,
+                    subtitleDelivery = subtitleDelivery,
                 ) { pct, statusLine ->
                     updateProgress(title, pct, statusLine)
                 }
@@ -610,6 +732,10 @@ class DownloadService : Service() {
                         fileName = saved.fileName,
                         subtitleFileName = saved.subtitleFileName,
                         subtitleError = saved.subtitleError,
+                        subtitleFileNames = saved.subtitleFileNames,
+                        subtitleErrors = saved.subtitleErrors,
+                        embeddedSubtitleLabels = saved.embeddedSubtitleLabels,
+                        embedError = saved.embedError,
                     )
                 }
             } catch (t: Throwable) {
@@ -669,6 +795,10 @@ class DownloadService : Service() {
         fileName: String = "",
         subtitleFileName: String? = null,
         subtitleError: String? = null,
+        subtitleFileNames: List<String> = emptyList(),
+        subtitleErrors: List<String> = emptyList(),
+        embeddedSubtitleLabels: List<String> = emptyList(),
+        embedError: String? = null,
     ) {
         _state.value = DownloadState.Completed(
             title = title,
@@ -678,13 +808,18 @@ class DownloadService : Service() {
             fileName = fileName,
             subtitleFileName = subtitleFileName,
             subtitleError = subtitleError,
+            subtitleFileNames = subtitleFileNames,
+            subtitleErrors = subtitleErrors,
+            embeddedSubtitleLabels = embeddedSubtitleLabels,
+            embedError = embedError,
         )
+        val hasFailures = subtitleErrors.isNotEmpty() || !subtitleError.isNullOrBlank() || !embedError.isNullOrBlank()
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.notify(
             NOTIFICATION_ID + 1,
             buildNotification(
-                title = if (subtitleError != null) "Saved (subtitles failed): $title" else "Saved: $title",
-                text = if (subtitleError != null) "$savedLocation · $subtitleError" else savedLocation,
+                title = if (hasFailures) "Saved (subtitles failed): $title" else "Saved: $title",
+                text = if (hasFailures) "$savedLocation · ${subtitleErrors.firstOrNull() ?: embedError ?: subtitleError}" else savedLocation,
                 progress = 100,
                 indeterminate = false,
                 ongoing = false,
@@ -786,6 +921,13 @@ class DownloadService : Service() {
         private const val EXTRA_SUBTITLE_AUTO = "extra_subtitle_auto"
         private const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
         private const val EXTRA_SUBTITLE_EXT = "extra_subtitle_ext"
+        private const val EXTRA_SUBTITLE_WORKFLOW = "extra_subtitle_workflow"
+        private const val EXTRA_SUBTITLE_DELIVERY = "extra_subtitle_delivery"
+        private const val EXTRA_SUBTITLE_LANGS = "extra_subtitle_langs"
+        private const val EXTRA_SUBTITLE_AUTOS = "extra_subtitle_autos"
+        private const val EXTRA_SUBTITLE_URLS = "extra_subtitle_urls"
+        private const val EXTRA_SUBTITLE_EXTS = "extra_subtitle_exts"
+        private const val EXTRA_SUBTITLE_TITLES = "extra_subtitle_titles"
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state.asStateFlow()
@@ -833,6 +975,9 @@ class DownloadService : Service() {
             subtitleAuto: Boolean = false,
             subtitleUrl: String? = null,
             subtitleExt: String? = null,
+            subtitleWorkflow: SubtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
+            subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
+            subtitleTracks: List<ZarditEngine.SubtitleTrackRequest> = emptyList(),
         ) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START
@@ -865,6 +1010,13 @@ class DownloadService : Service() {
                 putExtra(EXTRA_SUBTITLE_AUTO, subtitleAuto)
                 putExtra(EXTRA_SUBTITLE_URL, subtitleUrl)
                 putExtra(EXTRA_SUBTITLE_EXT, subtitleExt)
+                putExtra(EXTRA_SUBTITLE_WORKFLOW, subtitleWorkflow.name)
+                putExtra(EXTRA_SUBTITLE_DELIVERY, subtitleDelivery.name)
+                putStringArrayListExtra(EXTRA_SUBTITLE_LANGS, ArrayList(subtitleTracks.map { it.lang }))
+                putExtra(EXTRA_SUBTITLE_AUTOS, subtitleTracks.map { it.isAuto }.toBooleanArray())
+                putStringArrayListExtra(EXTRA_SUBTITLE_URLS, ArrayList(subtitleTracks.map { it.url.orEmpty() }))
+                putStringArrayListExtra(EXTRA_SUBTITLE_EXTS, ArrayList(subtitleTracks.map { it.ext }))
+                putStringArrayListExtra(EXTRA_SUBTITLE_TITLES, ArrayList(subtitleTracks.map { it.displayTitle }))
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

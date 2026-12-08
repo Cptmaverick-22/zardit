@@ -1135,20 +1135,156 @@ object ZarditParser {
         }
     }
 
+    private val iso639_1To2 = mapOf(
+        "ar" to "ara",
+        "bn" to "ben",
+        "cs" to "ces",
+        "da" to "dan",
+        "de" to "deu",
+        "el" to "ell",
+        "en" to "eng",
+        "es" to "spa",
+        "fa" to "fas",
+        "fi" to "fin",
+        "fr" to "fra",
+        "he" to "heb",
+        "hi" to "hin",
+        "hu" to "hun",
+        "id" to "ind",
+        "it" to "ita",
+        "ja" to "jpn",
+        "ko" to "kor",
+        "mr" to "mar",
+        "ms" to "msa",
+        "nl" to "nld",
+        "no" to "nor",
+        "pl" to "pol",
+        "pt" to "por",
+        "ro" to "ron",
+        "ru" to "rus",
+        "sv" to "swe",
+        "ta" to "tam",
+        "te" to "tel",
+        "th" to "tha",
+        "tr" to "tur",
+        "uk" to "ukr",
+        "ur" to "urd",
+        "vi" to "vie",
+        "zh" to "zho",
+    )
+
+    private val vttTimingRegex = Regex(
+        """^\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$""",
+    )
+    private val vttInlineTagRegex = Regex(
+        """</?(?:c(?:\.[^>]*)?|v(?:\s+[^>]*)?|lang(?:\s+[^>]*)?|\d{1,2}:\d{2}(?::\d{2})?\.\d{3})>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun iso639_2Code(lang: String?): String {
+        val clean = lang?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty()) return "und"
+        val base = clean.split('-', '.', '_').firstOrNull().orEmpty()
+        iso639_1To2[base]?.let { return it }
+        if (base.length == 3 && base.all { it in 'a'..'z' }) return base
+        return "und"
+    }
+
+    private fun normalizeSrtTs(ts: String): String {
+        val parts = ts.trim().replace('.', ',').split(':')
+        return when (parts.size) {
+            2 -> "00:${parts[0].padStart(2, '0')}:${parts[1]}"
+            3 -> "${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}:${parts[2]}"
+            else -> ts.trim().replace('.', ',')
+        }
+    }
+
+    fun convertVttToSrt(vttText: String): String {
+        if (vttText.isBlank()) return ""
+        val cleaned = vttText.removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        val blocks = cleaned.split(Regex("""\n{2,}"""))
+        val cues = mutableListOf<String>()
+        blocks.forEachIndexed { idx, block ->
+            val lines = block.split('\n').filter { it.isNotBlank() }
+            if (lines.isEmpty()) return@forEachIndexed
+            val upper = lines[0].trim().uppercase(Locale.US)
+            if (idx == 0 && upper.startsWith("WEBVTT")) return@forEachIndexed
+            if (upper.startsWith("NOTE") || upper.startsWith("STYLE") || upper.startsWith("REGION")) {
+                return@forEachIndexed
+            }
+            var timingIdx = -1
+            for (pos in 0 until minOf(2, lines.size)) {
+                if (vttTimingRegex.matches(lines[pos])) {
+                    timingIdx = pos
+                    break
+                }
+            }
+            if (timingIdx < 0) return@forEachIndexed
+            val match = vttTimingRegex.matchEntire(lines[timingIdx]) ?: return@forEachIndexed
+            val start = normalizeSrtTs(match.groupValues[1])
+            val end = normalizeSrtTs(match.groupValues[2])
+            val bodyLines = lines.drop(timingIdx + 1)
+                .map { vttInlineTagRegex.replace(it, "").trim() }
+                .filter { it.isNotEmpty() }
+            if (bodyLines.isEmpty()) return@forEachIndexed
+            cues += "${cues.size + 1}\n$start --> $end\n${bodyLines.joinToString("\n")}"
+        }
+        return if (cues.isEmpty()) "" else cues.joinToString("\n\n") + "\n"
+    }
+
+    fun formatSubtitleTrackDisplay(track: SubtitleTrack): String =
+        "${formatSubtitleTrackTitle(track)} · ${if (track.isAuto) "Auto" else "Manual"}"
+
+    fun subtitleSelectionSummary(
+        tracks: List<SubtitleTrack>,
+        selected: Collection<SubtitleSelection>,
+        emptyText: String = "None (video only)",
+    ): String {
+        if (tracks.isEmpty()) return "No subtitles available"
+        val chosen = selected.mapNotNull { sel ->
+            findSubtitleTrack(tracks, sel.lang, sel.isAuto)
+        }.distinctBy { it.lang.lowercase(Locale.US) to it.isAuto }
+        if (chosen.isEmpty()) return emptyText
+        if (chosen.size == 1) return formatSubtitleTrackDisplay(chosen.first())
+        val preview = chosen.take(2).joinToString(", ") {
+            "${it.lang} ${if (it.isAuto) "Auto" else "Manual"}"
+        }
+        val extra = if (chosen.size > 2) ", +${chosen.size - 2}" else ""
+        return "${chosen.size} subtitles ($preview$extra)"
+    }
+
+    fun subtitleSidecarFileName(
+        mediaStem: String,
+        subtitleLang: String,
+        ext: String = "srt",
+        autoSuffix: Boolean = false,
+    ): String {
+        val cleanExt = ext.trim().lowercase(Locale.US).ifBlank { "srt" }
+        val cleanLang = subtitleLang.trim()
+        val suffix = if (autoSuffix) "$cleanLang.auto" else cleanLang
+        return "$mediaStem.$suffix.$cleanExt"
+    }
+
     fun matchesExistingSubtitleName(
         fileName: String,
         mediaFileName: String,
         subtitleLang: String,
+        autoSuffix: Boolean = false,
     ): Boolean {
         val cleanLang = subtitleLang.trim()
         if (cleanLang.isEmpty() || mediaFileName.isBlank()) return false
         val dot = mediaFileName.lastIndexOf('.')
         val stem = if (dot > 0) mediaFileName.substring(0, dot) else mediaFileName
-        val prefix = "$stem.$cleanLang.".lowercase(Locale.US)
         val low = fileName.lowercase(Locale.US)
-        if (!low.startsWith(prefix)) return false
         val ext = low.substringAfterLast('.', "")
-        return ext in subtitleExtSet
+        if (ext !in subtitleExtSet) return false
+        val mid = if (autoSuffix) "${cleanLang.lowercase(Locale.US)}.auto" else cleanLang.lowercase(Locale.US)
+        val expected = "${stem.lowercase(Locale.US)}.$mid.$ext"
+        return low == expected
     }
 
     fun friendlySubtitleError(raw: String): String {

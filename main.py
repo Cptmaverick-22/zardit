@@ -13,7 +13,12 @@ updater.activate()   # Must run before anything imports yt-dlp.
 from updater import UpdateError
 from zardit_core import app_updater
 from zardit_core.app_updater import AppUpdateError
-from zardit_core.formats import is_image_gallery_entries
+from zardit_core.formats import (
+    SUBTITLE_MODE_SUBTITLES_ONLY,
+    SUBTITLE_MODE_VIDEO_ONLY,
+    SUBTITLE_MODE_VIDEO_WITH_SUBS,
+    is_image_gallery_entries,
+)
 
 from rich import box
 from rich.console import Console
@@ -56,6 +61,9 @@ from config import (
 from desktop import notify, open_file, open_folder
 
 from downloader import (
+    SUBTITLE_DELIVERY_BOTH,
+    SUBTITLE_DELIVERY_EMBED,
+    SUBTITLE_DELIVERY_SEPARATE,
     DownloadError,
     PlaylistInfo,
     PlaylistLinkError,
@@ -66,6 +74,7 @@ from downloader import (
     download_audio,
     download_image,
     download_playlist,
+    download_subtitles,
     download_video,
     extract_media_url,
     extract_subtitle_tracks,
@@ -76,10 +85,12 @@ from downloader import (
     has_playlist_and_video,
     image_format_options,
     is_image_only_info,
+    normalize_subtitle_selections,
     parse_instagram_source,
     parse_range,
     playlist_video_format_options,
     subtitle_availability_summary,
+    subtitle_track_display,
     subtitle_track_type_label,
     summarize_video,
     video_format_options,
@@ -797,6 +808,7 @@ def show_menu():
         ("1", "Download Video", "Single video as MP4"),
         ("2", "Download Audio", "MP3 or original audio"),
         ("3", "Download Playlist", "Batch select & range"),
+        ("S", "Download Subtitles", "Subtitles only (.srt) without video"),
         ("I", "Download Image", "Photo, gallery, or thumbnail"),
         ("4", "Download Location", "Change output folder"),
         ("5", "Updates", "Zardit app & yt-dlp engine"),
@@ -944,14 +956,12 @@ def show_quality_table(info, default_quality=None):
     return [opt.value for opt in options]
 
 
-def select_subtitle_track(info):
-    """Display available subtitle languages and let the user pick one, or (None, False)."""
+def select_subtitle_tracks(info):
+    """Display available subtitle tracks and let the user select one or more."""
 
     tracks = extract_subtitle_tracks(info)
     if not tracks:
-        return (None, False)
-    if not confirm("Download subtitles too?"):
-        return (None, False)
+        return []
 
     table = Table(
         box=box.ROUNDED,
@@ -977,30 +987,134 @@ def select_subtitle_track(info):
     if len(tracks) > len(shown_tracks):
         print_line(
             f"[muted]Showing {len(shown_tracks)} of {len(tracks)} tracks. "
-            "You can also enter any language code directly (e.g. en, es).[/]"
+            "You can also enter any language code directly (e.g. en, en:auto, es).[/]"
         )
 
     by_lang = {}
     for track in tracks:
         by_lang.setdefault(track.lang.lower(), track)
-        if track.is_auto:
-            by_lang[f"{track.lang.lower()}:auto"] = track
+        tag = "auto" if track.is_auto else "manual"
+        by_lang[f"{track.lang.lower()}:{tag}"] = track
+
     while True:
         raw = prompt_line(
-            "Choose subtitle # or language code",
-            hint="Enter = skip, Q = cancel",
+            "Choose subtitle #(s) or codes",
+            hint="e.g. 1, 3 or en, en:auto, all · Enter/Q = cancel",
         ).strip()
         if not raw or raw.lower() == "q":
-            return (None, False)
-        if raw.isdigit():
-            idx = int(raw)
-            if 1 <= idx <= len(shown_tracks):
-                picked = shown_tracks[idx - 1]
-                return (picked.lang, picked.is_auto)
-        picked = by_lang.get(raw.lower())
-        if picked is not None:
-            return (picked.lang, picked.is_auto)
+            return []
+        if raw.lower() == "all":
+            return [(t.lang, t.is_auto) for t in tracks]
+
+        chosen = []
+        valid = True
+        for token in (part.strip() for part in raw.split(",")):
+            if not token:
+                continue
+            if "-" in token and all(p.strip().isdigit() for p in token.split("-", 1)):
+                start_s, end_s = (p.strip() for p in token.split("-", 1))
+                start_i, end_i = int(start_s), int(end_s)
+                if 1 <= start_i <= end_i <= len(tracks):
+                    for pos in range(start_i, end_i + 1):
+                        picked = tracks[pos - 1]
+                        chosen.append((picked.lang, picked.is_auto))
+                    continue
+                valid = False
+                break
+            if token.isdigit():
+                idx = int(token)
+                if 1 <= idx <= len(tracks):
+                    picked = tracks[idx - 1]
+                    chosen.append((picked.lang, picked.is_auto))
+                    continue
+                valid = False
+                break
+            picked = by_lang.get(token.lower())
+            if picked is not None:
+                chosen.append((picked.lang, picked.is_auto))
+                continue
+            valid = False
+            break
+
+        normalized = normalize_subtitle_selections(chosen)
+        if valid and normalized:
+            return normalized
         print_line("[error]Invalid subtitle choice. Try again.[/]")
+
+
+def select_subtitle_track(info):
+    """Display available subtitle languages and let the user pick one, or (None, False)."""
+
+    tracks = extract_subtitle_tracks(info)
+    if not tracks:
+        return (None, False)
+    if not confirm("Download subtitles too?"):
+        return (None, False)
+    picked = select_subtitle_tracks(info)
+    return picked[0] if picked else (None, False)
+
+
+def select_video_subtitle_mode(info):
+    """Choose Video Only, Video + Subtitles, or Subtitles Only when subtitles exist."""
+
+    tracks = extract_subtitle_tracks(info)
+    if not tracks:
+        return SUBTITLE_MODE_VIDEO_ONLY
+
+    print_line(f"\n[muted]Subtitles:[/] {escape(subtitle_availability_summary(tracks))}")
+    mode_table = Table(
+        box=box.ROUNDED,
+        width=ui_width(),
+        border_style="card.border",
+        header_style="accent.bold",
+        padding=(0, 2),
+    )
+    mode_table.add_column("#", justify="right", style="accent.bold", width=4)
+    mode_table.add_column("Download Mode", style="heading")
+    mode_table.add_column("Details", style="muted")
+    mode_table.add_row("1", "Video Only", "Download MP4 without subtitles")
+    mode_table.add_row("2", "Video + Subtitles", "Download MP4 with selected subtitle(s)")
+    mode_table.add_row("3", "Subtitles Only", "Download .srt files without video")
+    print_block(mode_table, top=1)
+
+    return select_option(
+        [
+            SUBTITLE_MODE_VIDEO_ONLY,
+            SUBTITLE_MODE_VIDEO_WITH_SUBS,
+            SUBTITLE_MODE_SUBTITLES_ONLY,
+        ],
+        "download mode",
+        default=SUBTITLE_MODE_VIDEO_ONLY,
+    )
+
+
+def select_subtitle_delivery():
+    """Choose Separate .srt, Embed in MP4, or Both."""
+
+    del_table = Table(
+        box=box.ROUNDED,
+        width=ui_width(),
+        border_style="card.border",
+        header_style="accent.bold",
+        padding=(0, 2),
+    )
+    del_table.add_column("#", justify="right", style="accent.bold", width=4)
+    del_table.add_column("Subtitle Output", style="heading")
+    del_table.add_column("Details", style="muted")
+    del_table.add_row("1", "Separate .srt", "Save .srt file(s) next to the MP4")
+    del_table.add_row("2", "Embed in MP4", "Mux selectable soft-subtitle tracks (FFmpeg)")
+    del_table.add_row("3", "Both", "Save .srt file(s) and embed tracks in MP4")
+    print_block(del_table, top=1)
+
+    return select_option(
+        [
+            SUBTITLE_DELIVERY_SEPARATE,
+            SUBTITLE_DELIVERY_EMBED,
+            SUBTITLE_DELIVERY_BOTH,
+        ],
+        "subtitle output",
+        default=SUBTITLE_DELIVERY_SEPARATE,
+    )
 
 
 def show_audio_table(default_bitrate=None, info=None):
@@ -1017,6 +1131,10 @@ def show_image_table(default_format=None, info=None):
 def choice_text(kind, value, ceiling=False):
     """How a quality choice reads on screen."""
 
+    if kind == "subtitles":
+        count = int(value or 0)
+        return f"{count} SRT subtitle{'s' if count != 1 else ''}"
+
     if kind == "audio":
         return audio_label(value)
 
@@ -1027,7 +1145,15 @@ def choice_text(kind, value, ceiling=False):
 
 
 def run_download(
-    function, url, setting, info, kind="video", subtitle_lang=None, subtitle_auto=False
+    function,
+    url,
+    setting,
+    info,
+    kind="video",
+    subtitle_lang=None,
+    subtitle_auto=False,
+    subtitles=None,
+    subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
 ):
     """Run one download and print the outcome.
 
@@ -1039,35 +1165,77 @@ def run_download(
     )
     console.print()
 
+    selections = normalize_subtitle_selections(subtitles, subtitle_lang, subtitle_auto)
     try:
         kwargs = {"info": info, "reporter": RichReporter()}
-        if kind == "video" and subtitle_lang:
-            kwargs["subtitle_lang"] = subtitle_lang
-            kwargs["subtitle_auto"] = subtitle_auto
-        result = function(url, setting, **kwargs)
+        if kind == "subtitles":
+            result = function(url, selections, **kwargs)
+        else:
+            if kind == "video" and selections:
+                kwargs["subtitles"] = selections
+                kwargs["subtitle_delivery"] = subtitle_delivery
+            result = function(url, setting, **kwargs)
     except DownloadError as error:
         show_error(error)
         print_line(f"[muted]Log details: {escape(str(LOG_FILE))}[/]")
         return False
 
+    sub_paths = list(
+        getattr(result, "subtitle_paths", None)
+        or (
+            [result.subtitle_path]
+            if getattr(result, "subtitle_path", None) is not None
+            else []
+        )
+    )
+    sub_errors = list(getattr(result, "subtitle_errors", None) or [])
+    embedded = list(getattr(result, "embedded_subtitles", None) or [])
+    embed_err = getattr(result, "embed_error", None)
+    sub_err = getattr(result, "subtitle_error", None)
+
+    failure_lines = [f"{lbl}: {msg}" for lbl, msg in sub_errors]
+    if embed_err:
+        failure_lines.append(embed_err)
+    if not failure_lines and sub_err:
+        failure_lines.append(sub_err)
+
+    def _sub_summary_lines():
+        lines = []
+        if sub_paths:
+            lines.append(
+                "[muted]Subtitles:[/] " + escape(", ".join(p.name for p in sub_paths))
+            )
+        if embedded:
+            lines.append(
+                f"[muted]Embedded in MP4:[/] {len(embedded)} track(s) "
+                + f"({escape(', '.join(embedded))})"
+            )
+        return ("\n" + "\n".join(lines)) if lines else ""
+
     if result.status == "completed":
         if result.file_path is not None:
             summary = summarize_video(info)
+            q_label = choice_text(kind, len(sub_paths) if kind == "subtitles" else setting)
             add_history_entry(
                 title=summary.title,
                 file_path=result.file_path,
                 kind=kind,
-                quality=choice_text(kind, setting),
+                quality=q_label,
                 channel=summary.channel,
                 video_id=info.get("id", ""),
                 duration=summary.duration,
                 platform=detect_platform(url),
             )
-        sub_err = getattr(result, "subtitle_error", None)
-        if sub_err:
+        if failure_lines:
+            fail_block = "\n".join(f"• [warning]{escape(line)}[/]" for line in failure_lines)
+            header = (
+                f"Saved {len(sub_paths)} subtitle file(s), but some tracks failed:"
+                if kind == "subtitles"
+                else "Video downloaded, but some subtitles failed:"
+            )
             print_block(
                 status_panel(
-                    f"Video downloaded, but subtitles failed:\n[warning]{escape(sub_err)}[/]",
+                    f"{header}{_sub_summary_lines()}\n{fail_block}",
                     "Subtitles Failed",
                     border_style="warning",
                     icon="[warning]![/]",
@@ -1076,14 +1244,10 @@ def run_download(
             )
             notify("Download complete (subtitles failed)", info.get("title", "Download"))
             return True
-        sub_msg = (
-            f"\n[muted]Subtitles:[/] {escape(result.subtitle_path.name)}"
-            if getattr(result, "subtitle_path", None) is not None
-            else ""
-        )
+
         print_block(
             status_panel(
-                f"Download completed successfully!{sub_msg}",
+                f"Download completed successfully!{_sub_summary_lines()}",
                 "Done",
                 border_style="success",
                 icon="[success]✔[/]",
@@ -1094,12 +1258,11 @@ def run_download(
         return True
 
     if result.status == "exists":
-        sub_err = getattr(result, "subtitle_error", None)
-        if sub_err:
+        if failure_lines:
+            fail_block = "\n".join(f"• [warning]{escape(line)}[/]" for line in failure_lines)
             print_block(
                 status_panel(
-                    f"Video already exists:\n[heading]{escape(result.filename)}[/]\n"
-                    f"[warning]Subtitles failed: {escape(sub_err)}[/]",
+                    f"Already exists:\n[heading]{escape(result.filename or '')}[/]{_sub_summary_lines()}\n{fail_block}",
                     "Subtitles Failed",
                     border_style="warning",
                     icon="[warning]![/]",
@@ -1109,7 +1272,7 @@ def run_download(
         else:
             print_block(
                 status_panel(
-                    f"This file has already been downloaded:\n[heading]{escape(result.filename)}[/]",
+                    f"This file has already been downloaded:\n[heading]{escape(result.filename or '')}[/]{_sub_summary_lines()}",
                     "Already Exists",
                     border_style="warning",
                     icon="[warning]•[/]",
@@ -1119,17 +1282,23 @@ def run_download(
     else:
         if getattr(result, "file_path", None) is not None:
             summary = summarize_video(info)
+            q_label = choice_text(kind, len(sub_paths) if kind == "subtitles" else setting)
             add_history_entry(
                 title=summary.title,
                 file_path=result.file_path,
                 kind=kind,
-                quality=choice_text(kind, setting),
+                quality=q_label,
                 channel=summary.channel,
                 video_id=info.get("id", ""),
                 duration=summary.duration,
                 platform=detect_platform(url),
             )
-            print_line("[warning]Video saved, but subtitle download was cancelled.[/]")
+            msg = (
+                f"[warning]Download cancelled ({len(sub_paths)} subtitle file(s) saved).[/]"
+                if kind == "subtitles"
+                else "[warning]Video saved, but subtitle download was cancelled.[/]"
+            )
+            print_line(msg)
         else:
             print_line("[warning]Download cancelled.[/]")
 
@@ -1137,12 +1306,13 @@ def run_download(
 
 
 def inspect_single(kind):
-    """Download one video ("video"), track ("audio"), or image ("image")."""
+    """Download one video ("video"), track ("audio"), image ("image"), or subtitles ("subtitles")."""
 
     titles = {
         "video": "Download Video",
         "audio": "Download Audio",
         "image": "Download Image",
+        "subtitles": "Download Subtitles",
     }
     print_section(titles.get(kind, "Download"))
 
@@ -1154,7 +1324,7 @@ def inspect_single(kind):
         print_line("\n[warning]This link is a video inside a playlist.[/]")
 
         if confirm("Download the whole playlist instead of just this video?"):
-            inspect_playlist(url=url, preset_kind=kind)
+            inspect_playlist(url=url, preset_kind="video" if kind == "subtitles" else kind)
             return
 
     try:
@@ -1165,7 +1335,7 @@ def inspect_single(kind):
         print_line("\n[warning]This is a playlist or gallery link.[/]")
 
         if confirm("Switch to batch download?"):
-            inspect_playlist(url=url, preset_kind=kind)
+            inspect_playlist(url=url, preset_kind="video" if kind == "subtitles" else kind)
 
         return
 
@@ -1177,16 +1347,49 @@ def inspect_single(kind):
 
 
 def _handle_single_info(kind, url, info):
-    """Present fetched or offline-parsed single video/audio/image options."""
+    """Present fetched or offline-parsed single video/audio/image/subtitles options."""
 
     show_video_card(info)
     settings = load_settings()
 
-    if kind != "image" and is_image_only_info(info):
+    if kind not in ("image", "subtitles") and is_image_only_info(info):
         print_line("[info]Detected an image post — switching to Image mode.[/]")
         kind = "image"
 
+    if kind == "subtitles":
+        tracks = extract_subtitle_tracks(info)
+        if not tracks:
+            print_line("[warning]No subtitles are available for this video.[/]")
+            return
+        selections = select_subtitle_tracks(info)
+        if not selections:
+            print_line("[warning]Cancelled.[/]")
+            return
+        desc = ", ".join(subtitle_track_display(l, a) for l, a in selections)
+        print_line(f"\n[muted]Selected:[/] [accent.bold]Subtitles Only ({escape(desc)})[/]")
+        if not confirm("Start download?"):
+            print_line("[warning]Cancelled.[/]")
+            return
+        if run_download(
+            download_subtitles,
+            url,
+            len(selections),
+            info,
+            kind="subtitles",
+            subtitles=selections,
+        ):
+            offer_open_folder()
+        return
+
     if kind == "video":
+        sub_mode = select_video_subtitle_mode(info)
+        if sub_mode is None:
+            print_line("[warning]Cancelled.[/]")
+            return
+        if sub_mode == SUBTITLE_MODE_SUBTITLES_ONLY:
+            _handle_single_info("subtitles", url, info)
+            return
+
         default_val = settings.get("video_quality")
         choices = show_quality_table(info, default_quality=default_val)
 
@@ -1197,6 +1400,7 @@ def _handle_single_info(kind, url, info):
         function = download_video
 
     elif kind == "audio":
+        sub_mode = SUBTITLE_MODE_VIDEO_ONLY
         default_val = settings.get("audio_bitrate")
         show_audio_table(default_bitrate=default_val, info=info)
 
@@ -1205,6 +1409,7 @@ def _handle_single_info(kind, url, info):
         function = download_audio
 
     else:
+        sub_mode = SUBTITLE_MODE_VIDEO_ONLY
         default_val = settings.get("image_format")
         choices = show_image_table(default_format=default_val, info=info)
         label, key = "image format", "image_format"
@@ -1216,11 +1421,22 @@ def _handle_single_info(kind, url, info):
         print_line("[warning]Cancelled.[/]")
         return
 
-    sub_lang, sub_auto = (None, False)
-    if kind == "video":
-        sub_lang, sub_auto = select_subtitle_track(info)
+    selections = []
+    delivery = SUBTITLE_DELIVERY_SEPARATE
+    if kind == "video" and sub_mode == SUBTITLE_MODE_VIDEO_WITH_SUBS:
+        selections = select_subtitle_tracks(info)
+        if not selections:
+            print_line("[warning]Cancelled.[/]")
+            return
+        delivery = select_subtitle_delivery()
+        if delivery is None:
+            print_line("[warning]Cancelled.[/]")
+            return
 
-    sub_desc = f" + subtitles ({sub_lang})" if sub_lang else ""
+    sub_desc = ""
+    if selections:
+        labels = ", ".join(subtitle_track_display(l, a) for l, a in selections)
+        sub_desc = f" + subtitles ({labels}; {delivery})"
     print_line(
         f"\n[muted]Selected:[/] [accent.bold]{choice_text(kind, setting)}{escape(sub_desc)}[/]"
     )
@@ -1235,8 +1451,8 @@ def _handle_single_info(kind, url, info):
         setting,
         info,
         kind=kind,
-        subtitle_lang=sub_lang,
-        subtitle_auto=sub_auto,
+        subtitles=selections,
+        subtitle_delivery=delivery,
     ):
         remember_setting(key, setting)
         offer_open_folder()
@@ -1556,6 +1772,8 @@ def render_history_table(entries):
             type_cell = "[info]AUDIO[/]"
         elif kind == "image":
             type_cell = "[success]IMAGE[/]"
+        elif kind == "subtitles":
+            type_cell = "[accent]SUBS[/]"
         else:
             type_cell = "[brand]VIDEO[/]"
         title_cell = escape(truncate_middle(entry.get("title") or "Untitled", 44 if not compact else 24))
@@ -1729,7 +1947,7 @@ def main():
     while True:
         show_menu()
 
-        choice = prompt_line("Choose an option", hint="1-6, I = image, H = history, G = IG, T = theme").lower()
+        choice = prompt_line("Choose an option", hint="1-6, S = subs, I = image, H = history, G = IG, T = theme").lower()
 
         if choice == "1":
             inspect_single("video")
@@ -1739,6 +1957,9 @@ def main():
 
         elif choice == "3":
             inspect_playlist()
+
+        elif choice == "s":
+            inspect_single("subtitles")
 
         elif choice == "i":
             inspect_single("image")

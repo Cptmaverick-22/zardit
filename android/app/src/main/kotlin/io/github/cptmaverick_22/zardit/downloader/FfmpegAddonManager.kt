@@ -28,6 +28,17 @@ sealed interface FfmpegAddonAvailability {
     data class NotPublished(val message: String) : FfmpegAddonAvailability
 }
 
+data class FfmpegEmbedResult(
+    val ok: Boolean,
+    val error: String? = null,
+)
+
+data class FfmpegSubtitleInput(
+    val file: File,
+    val isoLang: String,
+    val title: String,
+)
+
 /**
  * Manages the optional Zardit FFmpeg companion plugin APK (`io.github.cptmaverick_22.zardit.ffmpeg`).
  *
@@ -40,11 +51,14 @@ object FfmpegAddonManager {
     const val ADDON_PACKAGE_ID = "io.github.cptmaverick_22.zardit.ffmpeg"
     const val ADDON_AUTHORITY = "io.github.cptmaverick_22.zardit.ffmpeg.provider"
 
+    private const val METHOD_PING = "ping"
     private const val METHOD_CONVERT_MP3 = "convert_mp3"
     private const val METHOD_MUX_MP4 = "mux_mp4"
+    private const val METHOD_EMBED_SUBTITLES = "embed_subtitles"
 
     private const val KEY_OK = "ok"
     private const val KEY_ERROR = "error"
+    private const val KEY_CAPABILITIES = "capabilities"
     private const val KEY_INPUT_URI = "input_uri"
     private const val KEY_COVER_URI = "cover_uri"
     private const val KEY_OUTPUT_URI = "output_uri"
@@ -53,6 +67,10 @@ object FfmpegAddonManager {
     private const val KEY_BITRATE_KBPS = "bitrate_kbps"
     private const val KEY_TITLE = "title"
     private const val KEY_ARTIST = "artist"
+    private const val KEY_SUBTITLE_URIS = "subtitle_uris"
+    private const val KEY_SUBTITLE_EXTS = "subtitle_exts"
+    private const val KEY_SUBTITLE_LANGS = "subtitle_langs"
+    private const val KEY_SUBTITLE_TITLES = "subtitle_titles"
 
     private const val RELEASES_LATEST_URL = "https://api.github.com/repos/Cptmaverick-22/zardit/releases/latest"
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -64,6 +82,21 @@ object FfmpegAddonManager {
         val pm = context.packageManager
         val info = runCatching { pm.getApplicationInfo(ADDON_PACKAGE_ID, 0) }.getOrNull() ?: return false
         return info.enabled
+    }
+
+    fun supportsSubtitleEmbedding(context: Context): Boolean {
+        if (!isInstalled(context) || !hasTrustedAddonSignature(context)) return false
+        return runCatching {
+            val res = context.contentResolver.call(
+                Uri.parse("content://$ADDON_AUTHORITY"),
+                METHOD_PING,
+                null,
+                null,
+            ) ?: return@runCatching false
+            if (!res.getBoolean(KEY_OK, false)) return@runCatching false
+            val caps = res.getString(KEY_CAPABILITIES).orEmpty()
+            "embed_subtitles" in caps.split(',')
+        }.getOrDefault(false)
     }
 
     private fun hasTrustedAddonSignature(context: Context): Boolean = runCatching {
@@ -337,6 +370,110 @@ object FfmpegAddonManager {
         } finally {
             grantedUris.forEach { uri ->
                 runCatching { context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            }
+            ipcDir.deleteRecursively()
+        }
+    }
+
+    fun embedSubtitlesInMp4(
+        context: Context,
+        videoFile: File,
+        subtitles: List<FfmpegSubtitleInput>,
+        outputMp4: File,
+    ): FfmpegEmbedResult {
+        if (!isInstalled(context)) {
+            return FfmpegEmbedResult(
+                false,
+                "FFmpeg Addon is required to embed subtitles in MP4. Install it in Settings.",
+            )
+        }
+        if (!hasTrustedAddonSignature(context)) {
+            return FfmpegEmbedResult(false, "FFmpeg Addon signature check failed.")
+        }
+        if (!videoFile.isFile || subtitles.isEmpty()) {
+            return FfmpegEmbedResult(false, "Missing video or subtitle inputs.")
+        }
+        val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
+        val grantedUris = mutableListOf<Uri>()
+        return try {
+            val sharedVideo = File(ipcDir, "video.mp4").also { videoFile.copyTo(it, overwrite = true) }
+            val sharedOut = File(ipcDir, "out.mp4").apply { createNewFile() }
+            val authority = "${context.packageName}.fileprovider"
+
+            val videoUri = FileProvider.getUriForFile(context, authority, sharedVideo).also {
+                context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                grantedUris += it
+            }
+            val outUri = FileProvider.getUriForFile(context, authority, sharedOut).also {
+                context.grantUriPermission(
+                    ADDON_PACKAGE_ID,
+                    it,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                grantedUris += it
+            }
+
+            val subUris = ArrayList<Uri>()
+            val subExts = ArrayList<String>()
+            val subLangs = ArrayList<String>()
+            val subTitles = ArrayList<String>()
+
+            subtitles.forEachIndexed { idx, sub ->
+                if (!sub.file.isFile || sub.file.length() == 0L) return@forEachIndexed
+                val ext = sub.file.extension.lowercase(Locale.US).ifBlank { "srt" }
+                val sharedSub = File(ipcDir, "sub_$idx.$ext").also { sub.file.copyTo(it, overwrite = true) }
+                val subUri = FileProvider.getUriForFile(context, authority, sharedSub).also {
+                    context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    grantedUris += it
+                }
+                subUris += subUri
+                subExts += ext
+                subLangs += sub.isoLang.ifBlank { "und" }
+                subTitles += sub.title
+            }
+            if (subUris.isEmpty()) {
+                return FfmpegEmbedResult(false, "No valid subtitle files to embed.")
+            }
+
+            val extras = Bundle().apply {
+                putParcelable(KEY_VIDEO_URI, videoUri)
+                putParcelable(KEY_OUTPUT_URI, outUri)
+                putParcelableArrayList(KEY_SUBTITLE_URIS, subUris)
+                putStringArrayList(KEY_SUBTITLE_EXTS, subExts)
+                putStringArrayList(KEY_SUBTITLE_LANGS, subLangs)
+                putStringArrayList(KEY_SUBTITLE_TITLES, subTitles)
+            }
+            val res = context.contentResolver.call(
+                Uri.parse("content://$ADDON_AUTHORITY"),
+                METHOD_EMBED_SUBTITLES,
+                null,
+                extras,
+            )
+            if (res?.getBoolean(KEY_OK, false) == true && sharedOut.isFile && sharedOut.length() >= 4096L) {
+                sharedOut.copyTo(outputMp4, overwrite = true)
+                FfmpegEmbedResult(true)
+            } else {
+                val rawErr = res?.getString(KEY_ERROR) ?: "No response from FFmpeg addon"
+                val friendlyErr = if ("Unsupported method" in rawErr) {
+                    "Installed FFmpeg Addon does not support subtitle embedding yet. Update it in Settings."
+                } else {
+                    rawErr
+                }
+                DiagnosticLog.log("FfmpegSubEmbedErr", friendlyErr)
+                FfmpegEmbedResult(false, friendlyErr)
+            }
+        } catch (t: Throwable) {
+            val msg = t.message ?: t::class.java.simpleName
+            DiagnosticLog.log("FfmpegSubEmbedErr", msg)
+            FfmpegEmbedResult(false, msg)
+        } finally {
+            grantedUris.forEach { uri ->
+                runCatching {
+                    context.revokeUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
             }
             ipcDir.deleteRecursively()
         }

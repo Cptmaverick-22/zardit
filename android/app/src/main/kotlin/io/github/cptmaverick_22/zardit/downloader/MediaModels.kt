@@ -51,6 +51,23 @@ data class SubtitleTrack(
     val url: String? = null,
 )
 
+data class SubtitleSelection(
+    val lang: String,
+    val isAuto: Boolean = false,
+)
+
+enum class SubtitleWorkflowMode(val label: String) {
+    VIDEO_ONLY("Video Only"),
+    VIDEO_WITH_SUBTITLES("Video + Subtitles"),
+    SUBTITLES_ONLY("Subtitles Only"),
+}
+
+enum class SubtitleDelivery(val label: String) {
+    SEPARATE("Separate .srt"),
+    EMBED("Embed in MP4"),
+    BOTH("Both"),
+}
+
 data class AudioOption(
     val id: String,
     val label: String,
@@ -121,6 +138,10 @@ data class SaveResult(
     val fileSizeBytes: Long? = null,
     val subtitleFileName: String? = null,
     val subtitleError: String? = null,
+    val subtitleFileNames: List<String> = emptyList(),
+    val subtitleErrors: List<String> = emptyList(),
+    val embeddedSubtitleLabels: List<String> = emptyList(),
+    val embedError: String? = null,
 )
 
 sealed interface DownloadState {
@@ -145,6 +166,10 @@ sealed interface DownloadState {
         val fileName: String = "",
         val subtitleFileName: String? = null,
         val subtitleError: String? = null,
+        val subtitleFileNames: List<String> = emptyList(),
+        val subtitleErrors: List<String> = emptyList(),
+        val embeddedSubtitleLabels: List<String> = emptyList(),
+        val embedError: String? = null,
     ) : DownloadState
 
     data class Failed(

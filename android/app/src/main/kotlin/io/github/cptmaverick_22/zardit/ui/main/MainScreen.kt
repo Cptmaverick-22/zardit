@@ -134,6 +134,9 @@ import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
+import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
+import io.github.cptmaverick_22.zardit.downloader.SubtitleSelection
+import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditParser
 
@@ -443,7 +446,11 @@ fun MainScreen(
                         onVideoHeightSelected = viewModel::onVideoHeightSelected,
                         onAudioOptionSelected = viewModel::onAudioOptionSelected,
                         onImageFormatSelected = viewModel::onImageFormatSelected,
-                        onSubtitleSelected = viewModel::onSubtitleSelected,
+                        onSubtitleWorkflowModeSelected = viewModel::onSubtitleWorkflowModeSelected,
+                        onToggleSubtitleTrack = viewModel::onToggleSubtitleTrack,
+                        onSelectAllSubtitles = viewModel::onSelectAllSubtitles,
+                        onClearSubtitles = viewModel::onClearSubtitles,
+                        onSubtitleDeliverySelected = viewModel::onSubtitleDeliverySelected,
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onResetFolder = { viewModel.resetFolder() },
                         onTriggerDownload = { triggerDownload() },
@@ -902,7 +909,11 @@ private fun HomeTab(
     onVideoHeightSelected: (Int) -> Unit,
     onAudioOptionSelected: (io.github.cptmaverick_22.zardit.downloader.AudioOption) -> Unit,
     onImageFormatSelected: (ImageFormat) -> Unit,
-    onSubtitleSelected: (String?, Boolean) -> Unit,
+    onSubtitleWorkflowModeSelected: (SubtitleWorkflowMode) -> Unit,
+    onToggleSubtitleTrack: (String, Boolean) -> Unit,
+    onSelectAllSubtitles: () -> Unit,
+    onClearSubtitles: () -> Unit,
+    onSubtitleDeliverySelected: (SubtitleDelivery) -> Unit,
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onTriggerDownload: () -> Unit,
@@ -1604,26 +1615,51 @@ private fun HomeTab(
                         }
 
                         DownloadMode.VIDEO -> {
-                            preview.videoOptions.forEach { opt ->
-                                FormatOptionRow(
-                                    selected = ui.selectedVideoHeight == opt.height,
-                                    title = opt.label,
-                                    badge = opt.badge,
-                                    subtitle = opt.codecHint,
-                                    trailing = ZarditEngine.formatFileSize(opt.approxSizeBytes),
-                                    onClick = { onVideoHeightSelected(opt.height) },
-                                )
+                            val isSingleVideo = !preview.isPlaylist && preview.carouselItems.isEmpty()
+                            if (isSingleVideo && preview.subtitleTracks.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SubtitleWorkflowMode.entries.forEach { wfMode ->
+                                        FilterChip(
+                                            selected = ui.subtitleWorkflowMode == wfMode,
+                                            onClick = { onSubtitleWorkflowModeSelected(wfMode) },
+                                            label = { Text(wfMode.label) },
+                                        )
+                                    }
+                                }
                             }
-                            if (!preview.isPlaylist && preview.carouselItems.isEmpty()) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                )
+                            if (!isSingleVideo || ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
+                                preview.videoOptions.forEach { opt ->
+                                    FormatOptionRow(
+                                        selected = ui.selectedVideoHeight == opt.height,
+                                        title = opt.label,
+                                        badge = opt.badge,
+                                        subtitle = opt.codecHint,
+                                        trailing = ZarditEngine.formatFileSize(opt.approxSizeBytes),
+                                        onClick = { onVideoHeightSelected(opt.height) },
+                                    )
+                                }
+                            }
+                            if (isSingleVideo) {
+                                if (ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    )
+                                }
                                 SubtitlePickerSection(
                                     tracks = preview.subtitleTracks,
-                                    selectedLang = ui.selectedSubtitleLang,
-                                    selectedIsAuto = ui.selectedSubtitleIsAuto,
-                                    onSubtitleSelected = onSubtitleSelected,
+                                    workflowMode = ui.subtitleWorkflowMode,
+                                    selectedSubtitles = ui.selectedSubtitles,
+                                    delivery = ui.subtitleDelivery,
+                                    ffmpegInstalled = ui.ffmpegInstalled,
+                                    ffmpegSupportsEmbed = ui.ffmpegSupportsEmbed,
+                                    onToggleTrack = onToggleSubtitleTrack,
+                                    onSelectAll = onSelectAllSubtitles,
+                                    onClear = onClearSubtitles,
+                                    onDeliverySelected = onSubtitleDeliverySelected,
                                 )
                             }
                         }
@@ -1745,14 +1781,27 @@ private fun HomeTab(
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium,
                             )
-                            state.subtitleFileName?.takeIf { it.isNotBlank() }?.let { subName ->
+                            val subNames = state.subtitleFileNames.ifEmpty {
+                                listOfNotNull(state.subtitleFileName?.takeIf { it.isNotBlank() })
+                            }
+                            if (subNames.isNotEmpty()) {
                                 Text(
-                                    text = "Subtitles: $subName",
+                                    text = "Subtitles: ${subNames.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            state.subtitleError?.takeIf { it.isNotBlank() }?.let { subErr ->
+                            if (state.embeddedSubtitleLabels.isNotEmpty()) {
+                                Text(
+                                    text = "Embedded in MP4: ${state.embeddedSubtitleLabels.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            val subErrors = state.subtitleErrors.ifEmpty {
+                                listOfNotNull(state.subtitleError?.takeIf { it.isNotBlank() })
+                            }
+                            subErrors.forEach { subErr ->
                                 Text(
                                     text = "Subtitles failed: $subErr",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1815,9 +1864,14 @@ private fun HomeTab(
                         val audioNoVideos = ui.preview.carouselItems.isNotEmpty() &&
                             ui.downloadMode == DownloadMode.AUDIO &&
                             ui.preview.carouselItems.none { it.index in ui.selectedImageIndices && !it.isImage }
+                        val subsMissingSelection = ui.downloadMode == DownloadMode.VIDEO &&
+                            !ui.preview.isPlaylist &&
+                            ui.preview.carouselItems.isEmpty() &&
+                            ui.subtitleWorkflowMode != SubtitleWorkflowMode.VIDEO_ONLY &&
+                            ui.selectedSubtitles.isEmpty()
                         Button(
                             onClick = onTriggerDownload,
-                            enabled = !alreadyDownloaded && !playlistEmpty && !carouselEmpty && !audioNoVideos,
+                            enabled = !alreadyDownloaded && !playlistEmpty && !carouselEmpty && !audioNoVideos && !subsMissingSelection,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -2446,22 +2500,29 @@ private fun FormatOptionRow(
 @Composable
 private fun SubtitlePickerSection(
     tracks: List<io.github.cptmaverick_22.zardit.downloader.SubtitleTrack>,
-    selectedLang: String?,
-    selectedIsAuto: Boolean,
-    onSubtitleSelected: (String?, Boolean) -> Unit,
+    workflowMode: SubtitleWorkflowMode,
+    selectedSubtitles: Set<SubtitleSelection>,
+    delivery: SubtitleDelivery,
+    ffmpegInstalled: Boolean,
+    ffmpegSupportsEmbed: Boolean,
+    onToggleTrack: (String, Boolean) -> Unit,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onDeliverySelected: (SubtitleDelivery) -> Unit,
 ) {
     var showPickerDialog by remember { mutableStateOf(false) }
     val availabilityText = remember(tracks) {
         ZarditParser.subtitleAvailabilitySummary(tracks)
     }
-    val selectedTrack = remember(tracks, selectedLang, selectedIsAuto) {
-        ZarditParser.findSubtitleTrack(tracks, selectedLang, selectedIsAuto)
+    val emptyText = if (workflowMode == SubtitleWorkflowMode.VIDEO_ONLY) {
+        "None (video only)"
+    } else {
+        "Select subtitles…"
     }
-    val selectedTitle = when {
-        tracks.isEmpty() -> "No subtitles available"
-        selectedTrack == null -> "None (video only)"
-        else -> ZarditParser.formatSubtitleTrackTitle(selectedTrack)
+    val selectedTitle = remember(tracks, selectedSubtitles, workflowMode) {
+        ZarditParser.subtitleSelectionSummary(tracks, selectedSubtitles, emptyText = emptyText)
     }
+    val hasSelection = selectedSubtitles.isNotEmpty() && tracks.isNotEmpty()
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -2496,10 +2557,10 @@ private fun SubtitlePickerSection(
     Surface(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
-            width = if (selectedTrack != null) 1.5.dp else 1.dp,
-            color = if (selectedTrack != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            width = if (hasSelection) 1.5.dp else 1.dp,
+            color = if (hasSelection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
         ),
-        color = if (selectedTrack != null) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        color = if (hasSelection) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
             .then(
@@ -2518,7 +2579,7 @@ private fun SubtitlePickerSection(
             Text(
                 text = selectedTitle,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selectedTrack != null) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (hasSelection) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (tracks.isNotEmpty()) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
@@ -2528,13 +2589,13 @@ private fun SubtitlePickerSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (selectedTrack != null) {
+            if (hasSelection) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(6.dp),
                 ) {
                     Text(
-                        text = if (selectedTrack.isAuto) "Auto" else "Manual",
+                        text = "${selectedSubtitles.size} selected",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -2544,11 +2605,39 @@ private fun SubtitlePickerSection(
             if (tracks.isNotEmpty()) {
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Choose subtitle language",
+                    contentDescription = "Choose subtitles",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
             }
+        }
+    }
+
+    if (workflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES && tracks.isNotEmpty()) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SubtitleDelivery.entries.forEach { delOption ->
+                val needsAddon = delOption != SubtitleDelivery.SEPARATE && !ffmpegSupportsEmbed
+                FilterChip(
+                    selected = delivery == delOption,
+                    enabled = !needsAddon,
+                    onClick = { onDeliverySelected(delOption) },
+                    label = { Text(delOption.label) },
+                )
+            }
+        }
+        if (!ffmpegSupportsEmbed) {
+            Text(
+                text = if (ffmpegInstalled) {
+                    "Update FFmpeg Addon in Settings to enable MP4 subtitle embedding. Separate .srt works without it."
+                } else {
+                    "Separate .srt works without FFmpeg. Install optional FFmpeg Addon in Settings to embed tracks in MP4."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
@@ -2561,9 +2650,9 @@ private fun SubtitlePickerSection(
             onDismissRequest = { showPickerDialog = false },
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Subtitle language")
+                    Text("Select subtitles")
                     Text(
-                        text = availabilityText,
+                        text = "$availabilityText · ${selectedSubtitles.size} selected",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2571,6 +2660,13 @@ private fun SubtitlePickerSection(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onSelectAll) { Text("All") }
+                        TextButton(onClick = onClear) { Text("Clear") }
+                    }
                     if (tracks.size > 6) {
                         OutlinedTextField(
                             value = searchQuery,
@@ -2609,18 +2705,6 @@ private fun SubtitlePickerSection(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         val trimmedQuery = searchQuery.trim().lowercase(java.util.Locale.US)
-                        if (trimmedQuery.isEmpty() || "none".contains(trimmedQuery) || "video only".contains(trimmedQuery)) {
-                            SubtitleOptionRow(
-                                selected = selectedTrack == null,
-                                title = "None (video only)",
-                                badge = "",
-                                trailing = "",
-                                onClick = {
-                                    onSubtitleSelected(null, false)
-                                    showPickerDialog = false
-                                },
-                            )
-                        }
                         if (filtered.isEmpty() && trimmedQuery.isNotEmpty()) {
                             Text(
                                 text = "No matching subtitles",
@@ -2630,18 +2714,15 @@ private fun SubtitlePickerSection(
                             )
                         }
                         filtered.forEach { track ->
-                            val isSelected = selectedTrack != null &&
-                                selectedTrack.lang == track.lang &&
-                                selectedTrack.isAuto == track.isAuto
+                            val isSelected = selectedSubtitles.any {
+                                it.lang.equals(track.lang, ignoreCase = true) && it.isAuto == track.isAuto
+                            }
                             SubtitleOptionRow(
                                 selected = isSelected,
                                 title = ZarditParser.formatSubtitleTrackTitle(track),
                                 badge = if (track.isAuto) "Auto" else "Manual",
                                 trailing = ".${track.formatExt}",
-                                onClick = {
-                                    onSubtitleSelected(track.lang, track.isAuto)
-                                    showPickerDialog = false
-                                },
+                                onClick = { onToggleTrack(track.lang, track.isAuto) },
                             )
                         }
                     }
@@ -2649,7 +2730,7 @@ private fun SubtitlePickerSection(
             },
             confirmButton = {
                 TextButton(onClick = { showPickerDialog = false }) {
-                    Text("Close")
+                    Text("Done")
                 }
             },
         )
@@ -2680,9 +2761,9 @@ private fun SubtitleOptionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            RadioButton(
-                selected = selected,
-                onClick = onClick,
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onClick() },
                 modifier = Modifier.size(32.dp),
             )
             Text(

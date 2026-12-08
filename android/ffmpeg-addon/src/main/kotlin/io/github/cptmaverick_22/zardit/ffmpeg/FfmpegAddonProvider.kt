@@ -37,9 +37,11 @@ class FfmpegAddonProvider : ContentProvider() {
             METHOD_PING -> Bundle().apply {
                 putBoolean(KEY_OK, true)
                 putString(KEY_VERSION, BuildConfig.VERSION_NAME)
+                putString(KEY_CAPABILITIES, "mp3,mux,embed_subtitles")
             }
             METHOD_CONVERT_MP3 -> handleConvertMp3(ctx, bin, extras)
             METHOD_MUX_MP4 -> handleMuxMp4(ctx, bin, extras)
+            METHOD_EMBED_SUBTITLES -> handleEmbedSubtitles(ctx, bin, extras)
             else -> failure("Unsupported method: $method")
         }
     }
@@ -168,6 +170,64 @@ class FfmpegAddonProvider : ContentProvider() {
         }
     }
 
+    private fun handleEmbedSubtitles(ctx: Context, bin: File, extras: Bundle?): Bundle {
+        if (extras == null) return failure("Missing subtitle embed arguments")
+        val videoUri = readUri(extras, KEY_VIDEO_URI) ?: return failure("Missing video_uri")
+        val outputUri = readUri(extras, KEY_OUTPUT_URI) ?: return failure("Missing output_uri")
+        val subUris = readUriList(extras, KEY_SUBTITLE_URIS)
+        if (subUris.isEmpty()) return failure("Missing subtitle_uris")
+        val subExts = extras.getStringArrayList(KEY_SUBTITLE_EXTS).orEmpty()
+        val subLangs = extras.getStringArrayList(KEY_SUBTITLE_LANGS).orEmpty()
+        val subTitles = extras.getStringArrayList(KEY_SUBTITLE_TITLES).orEmpty()
+
+        val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
+        return try {
+            val videoFile = File(workDir, "video.mp4")
+            copyFromUri(ctx, videoUri, videoFile)
+            val subFiles = mutableListOf<File>()
+            subUris.forEachIndexed { idx, uri ->
+                val rawExt = subExts.getOrNull(idx)?.trim()?.lowercase()?.ifBlank { "srt" } ?: "srt"
+                val safeExt = rawExt.replace(Regex("[^a-z0-9]"), "").ifBlank { "srt" }
+                val subFile = File(workDir, "sub_$idx.$safeExt")
+                copyFromUri(ctx, uri, subFile)
+                subFiles += subFile
+            }
+            val outputFile = File(workDir, "embedded.mp4")
+
+            val cmd = buildList {
+                add(bin.absolutePath)
+                addAll(listOf("-y", "-i", videoFile.absolutePath))
+                subFiles.forEach { addAll(listOf("-i", it.absolutePath)) }
+                addAll(listOf("-map", "0:v", "-map", "0:a?"))
+                subFiles.indices.forEach { idx ->
+                    addAll(listOf("-map", "${idx + 1}:s:0"))
+                }
+                addAll(listOf("-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text", "-movflags", "+faststart"))
+                subFiles.indices.forEach { idx ->
+                    val isoLang = sanitizeMetadata(subLangs.getOrNull(idx)) ?: "und"
+                    val title = sanitizeMetadata(subTitles.getOrNull(idx))
+                    addAll(listOf("-metadata:s:s:$idx", "language=$isoLang"))
+                    if (!title.isNullOrBlank()) {
+                        addAll(listOf("-metadata:s:s:$idx", "title=$title"))
+                    }
+                }
+                add(outputFile.absolutePath)
+            }
+
+            val (exit, lastLog) = execFfmpeg(cmd)
+            val ok = exit == 0 && outputFile.isFile && outputFile.length() >= 4096L
+            if (!ok) {
+                return failure("FFmpeg subtitle embed failed (exit=$exit): ${lastLog.takeLast(300)}")
+            }
+            copyToUri(ctx, outputFile, outputUri)
+            Bundle().apply { putBoolean(KEY_OK, true) }
+        } catch (t: Throwable) {
+            failure(t.message ?: t::class.java.simpleName)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun ffmpegBinary(ctx: Context): File =
         File(ctx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
 
@@ -198,6 +258,14 @@ class FfmpegAddonProvider : ContentProvider() {
             bundle.getParcelable(key)
         }
 
+    @Suppress("DEPRECATION")
+    private fun readUriList(bundle: Bundle, key: String): List<Uri> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            bundle.getParcelableArrayList(key, Uri::class.java).orEmpty()
+        } else {
+            bundle.getParcelableArrayList<Uri>(key).orEmpty()
+        }
+
     private fun sanitizeMetadata(raw: String?): String? =
         raw?.replace(Regex("[\\u0000-\\u001F]"), " ")?.trim()?.take(180)?.ifBlank { null }
 
@@ -224,10 +292,12 @@ class FfmpegAddonProvider : ContentProvider() {
         const val METHOD_PING = "ping"
         const val METHOD_CONVERT_MP3 = "convert_mp3"
         const val METHOD_MUX_MP4 = "mux_mp4"
+        const val METHOD_EMBED_SUBTITLES = "embed_subtitles"
 
         const val KEY_OK = "ok"
         const val KEY_ERROR = "error"
         const val KEY_VERSION = "version"
+        const val KEY_CAPABILITIES = "capabilities"
         const val KEY_INPUT_URI = "input_uri"
         const val KEY_COVER_URI = "cover_uri"
         const val KEY_OUTPUT_URI = "output_uri"
@@ -236,6 +306,10 @@ class FfmpegAddonProvider : ContentProvider() {
         const val KEY_BITRATE_KBPS = "bitrate_kbps"
         const val KEY_TITLE = "title"
         const val KEY_ARTIST = "artist"
+        const val KEY_SUBTITLE_URIS = "subtitle_uris"
+        const val KEY_SUBTITLE_EXTS = "subtitle_exts"
+        const val KEY_SUBTITLE_LANGS = "subtitle_langs"
+        const val KEY_SUBTITLE_TITLES = "subtitle_titles"
 
         private val ALLOWED_BITRATES = setOf(128, 192, 256, 320)
     }

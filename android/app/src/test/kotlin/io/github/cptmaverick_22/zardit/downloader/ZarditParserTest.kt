@@ -416,8 +416,33 @@ class ZarditParserTest {
         val mediaName = "My Video [1080p] [abc123].mp4"
         assertTrue(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.srt", mediaName, "en"))
         assertTrue(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en-US.vtt", mediaName, "en-US"))
+        assertFalse(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.auto.srt", mediaName, "en"))
+        assertTrue(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.auto.srt", mediaName, "en", autoSuffix = true))
         assertFalse(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].es.srt", mediaName, "en"))
         assertFalse(ZarditParser.matchesExistingSubtitleName("My Video [1080p] [abc123].en.mp4", mediaName, "en"))
+    }
+
+    @Test
+    fun convertVttToSrt_iso639AndSelectionSummary_behaveConsistently() {
+        val vtt = "\uFEFFWEBVTT\nKind: captions\n\n00:01.500 --> 00:03.250 align:start\nHi <c>there</c>\n"
+        assertEquals("1\n00:00:01,500 --> 00:00:03,250\nHi there\n", ZarditParser.convertVttToSrt(vtt))
+        assertEquals("eng", ZarditParser.iso639_2Code("en-US"))
+        assertEquals("hin", ZarditParser.iso639_2Code("hi-orig"))
+        assertEquals("zho", ZarditParser.iso639_2Code("zh-Hans"))
+        assertEquals("und", ZarditParser.iso639_2Code(""))
+        assertEquals(
+            "My Video [id].en.auto.srt",
+            ZarditParser.subtitleSidecarFileName("My Video [id]", "en", "srt", autoSuffix = true),
+        )
+        val tracks = listOf(
+            SubtitleTrack(lang = "en", label = "English", isAuto = false, formatExt = "srt"),
+            SubtitleTrack(lang = "en", label = "English", isAuto = true, formatExt = "vtt"),
+        )
+        val summary = ZarditParser.subtitleSelectionSummary(
+            tracks,
+            setOf(SubtitleSelection("en", false), SubtitleSelection("en", true)),
+        )
+        assertEquals("2 subtitles (en Manual, en Auto)", summary)
     }
 
     @Test

@@ -11,10 +11,12 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -55,16 +57,25 @@ from zardit_core.formats import (
     _IMAGE_MIME_TO_EXT,
     IMAGE_MAX_BYTES,
     NOTE_PATTERN,
+    SUBTITLE_DELIVERIES,
+    SUBTITLE_DELIVERY_BOTH,
+    SUBTITLE_DELIVERY_EMBED,
+    SUBTITLE_DELIVERY_SEPARATE,
     SUBTITLE_TEXT_EXTS,
     SubtitleTrack,
     _image_ext_from_url,
     _make_image_info,
     _subtitle_url_is_hls,
     _subtitle_url_is_translated,
+    convert_vtt_to_srt,
     extract_subtitle_tracks,
+    iso639_2_code,
+    normalize_subtitle_selections,
     parse_og_meta,
     resolution_label,
     subtitle_availability_summary,
+    subtitle_selection_summary,
+    subtitle_track_display,
     subtitle_track_type_label,
 )
 from zardit_core.facebook import fetch_facebook_media
@@ -165,6 +176,10 @@ __all__ = [
     "SPACE_FACTOR",
     "SPACE_SLACK",
     "SUPPORTED_PLATFORMS",
+    "SUBTITLE_DELIVERIES",
+    "SUBTITLE_DELIVERY_BOTH",
+    "SUBTITLE_DELIVERY_EMBED",
+    "SUBTITLE_DELIVERY_SEPARATE",
     "SUBTITLE_TEXT_EXTS",
     "SubtitleTrack",
     "TEMP_FILE_PATTERN",
@@ -199,10 +214,12 @@ __all__ = [
     "best_image_url",
     "build_outtmpl",
     "cleanup_incomplete_files",
+    "convert_vtt_to_srt",
     "detect_platform",
     "download_audio",
     "download_image",
     "download_playlist",
+    "download_subtitles",
     "download_video",
     "extract_media_url",
     "extract_subtitle_tracks",
@@ -219,7 +236,9 @@ __all__ = [
     "is_image_only_info",
     "is_mix_list",
     "is_video_entry",
+    "iso639_2_code",
     "max_title_bytes",
+    "normalize_subtitle_selections",
     "parse_instagram_source",
     "parse_range",
     "resolution_label",
@@ -227,6 +246,8 @@ __all__ = [
     "sanitize_name",
     "select_formats",
     "subtitle_availability_summary",
+    "subtitle_selection_summary",
+    "subtitle_track_display",
     "subtitle_track_type_label",
     "summarize_video",
     "validate_url",
@@ -286,6 +307,10 @@ class DownloadResult:
     file_path: Path | None = None
     subtitle_path: Path | None = None
     subtitle_error: str | None = None
+    subtitle_paths: list[Path] = field(default_factory=list)
+    subtitle_errors: list[tuple[str, str]] = field(default_factory=list)
+    embedded_subtitles: list[str] = field(default_factory=list)
+    embed_error: str | None = None
 
 
 @dataclass
@@ -1751,7 +1776,22 @@ def find_existing_download(
     return None
 
 
-def find_existing_subtitle(media_path, lang):
+def _subtitle_matches_name(filename, stem, lang, auto_suffix=False):
+    """True when filename matches <stem>.<lang>[.auto].<sub_ext>."""
+
+    low = str(filename or "").lower()
+    ext = Path(low).suffix.lstrip(".")
+    if ext not in SUBTITLE_TEXT_EXTS:
+        return False
+    clean_lang = str(lang or "").strip().lower()
+    if not clean_lang:
+        return False
+    mid = f"{clean_lang}.auto" if auto_suffix else clean_lang
+    expected = f"{str(stem).lower()}.{mid}.{ext}"
+    return low == expected
+
+
+def find_existing_subtitle(media_path, lang, auto_suffix=False):
     """Find a non-empty subtitle sidecar saved next to media_path for lang, else None."""
 
     if not media_path or not lang:
@@ -1760,23 +1800,19 @@ def find_existing_subtitle(media_path, lang):
     parent = path.parent
     if not parent.is_dir():
         return None
-    prefix = f"{path.stem}.{str(lang).strip()}.".lower()
     for candidate in parent.iterdir():
         if not candidate.is_file():
             continue
-        low = candidate.name.lower()
-        if low.startswith(prefix):
-            ext = candidate.suffix.lstrip(".").lower()
-            if ext in SUBTITLE_TEXT_EXTS:
-                try:
-                    if candidate.stat().st_size > 0:
-                        return candidate
-                except OSError:
-                    continue
+        if _subtitle_matches_name(candidate.name, path.stem, lang, auto_suffix=auto_suffix):
+            try:
+                if candidate.stat().st_size > 0:
+                    return candidate
+            except OSError:
+                continue
     return None
 
 
-def _cleanup_empty_subtitles(media_path, lang):
+def _cleanup_empty_subtitles(media_path, lang, auto_suffix=False):
     """Remove empty 0-byte subtitle files left behind after a failed attempt."""
 
     if not media_path or not lang:
@@ -1785,18 +1821,38 @@ def _cleanup_empty_subtitles(media_path, lang):
     parent = path.parent
     if not parent.is_dir():
         return
-    prefix = f"{path.stem}.{str(lang).strip()}.".lower()
     for candidate in parent.iterdir():
         if not candidate.is_file():
             continue
-        if candidate.name.lower().startswith(prefix):
-            ext = candidate.suffix.lstrip(".").lower()
-            if ext in SUBTITLE_TEXT_EXTS:
-                try:
-                    if candidate.stat().st_size == 0:
-                        candidate.unlink()
-                except OSError:
-                    pass
+        if _subtitle_matches_name(candidate.name, path.stem, lang, auto_suffix=auto_suffix):
+            try:
+                if candidate.stat().st_size == 0:
+                    candidate.unlink()
+            except OSError:
+                pass
+
+
+def _ensure_srt_sidecar(sub_path, convert_vtt=True):
+    """Convert .vtt sidecars to .srt in pure Python when FFmpeg is unavailable."""
+
+    if not sub_path or not sub_path.is_file():
+        return sub_path
+    if not convert_vtt or shutil.which("ffmpeg"):
+        return sub_path
+    if sub_path.suffix.lower() != ".vtt":
+        return sub_path
+    try:
+        vtt_text = sub_path.read_text(encoding="utf-8", errors="replace")
+        srt_text = convert_vtt_to_srt(vtt_text)
+        if not srt_text.strip():
+            return sub_path
+        srt_path = sub_path.with_suffix(".srt")
+        srt_path.write_text(srt_text, encoding="utf-8")
+        if srt_path != sub_path:
+            sub_path.unlink(missing_ok=True)
+        return srt_path
+    except OSError:
+        return sub_path
 
 
 def _resolve_subtitle_is_auto(subtitle_lang, subtitle_auto, info):
@@ -2064,11 +2120,14 @@ def _run_with_retries(
             if (cancel or threading.Event()).wait(delay):
                 raise DownloadCancelled()
 
-def _check_request(url, kind, setting):
+def _check_request(url, kind, setting, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE):
     """Raise DownloadError if the request can't be carried out."""
 
     if not validate_url(url):
         raise DownloadError("Invalid media URL.")
+
+    if subtitle_delivery not in SUBTITLE_DELIVERIES:
+        raise DownloadError("Unsupported subtitle delivery mode.")
 
     if kind == "video":
         if (
@@ -2086,10 +2145,17 @@ def _check_request(url, kind, setting):
         if setting not in IMAGE_FORMATS:
             raise DownloadError("Unsupported image format.")
 
+    elif kind == "subtitles":
+        pass
+
     else:
         raise DownloadError("Unsupported download type.")
 
-    if kind in ("video", "audio") and not shutil.which("ffmpeg"):
+    need_ffmpeg = kind in ("video", "audio") or subtitle_delivery in (
+        SUBTITLE_DELIVERY_EMBED,
+        SUBTITLE_DELIVERY_BOTH,
+    )
+    if need_ffmpeg and not shutil.which("ffmpeg"):
         raise DownloadError("FFmpeg is required but was not found.")
 
 
@@ -2170,7 +2236,8 @@ def _existing_result(folder, video_id, plan, alt_ids=None):
 
 
 def _download_subtitle_sidecar(
-    url, folder, media_path, video_id, sub_lang, subtitle_auto, info, reporter, cancel
+    url, folder, media_path, video_id, sub_lang, subtitle_auto, info, reporter, cancel,
+    auto_suffix=False, convert_vtt=True,
 ):
     """Download one subtitle sidecar next to media_path without affecting the video.
 
@@ -2191,34 +2258,61 @@ def _download_subtitle_sidecar(
 
     sub_opts = _subtitle_ydl_options(sub_lang, subtitle_auto, info)
     sub_info = _prepare_subtitle_info(info, sub_lang, subtitle_auto)
-    stem_tmpl = Path(media_path).stem.replace("%", "%%")
-    sub_run_opts = {
-        "paths": {"home": str(folder)},
-        "outtmpl": f"{stem_tmpl}.%(ext)s",
-        "skip_download": True,
-        "windowsfilenames": True,
-        "noplaylist": True,
-        "noprogress": True,
-        "nooverwrites": True,
-        "retries": 3,
-        "extractor_retries": 2,
-        "socket_timeout": 30,
-        **sub_opts,
-        **_ig_cookie_options(url),
-    }
+    stem = Path(media_path).stem
+    stem_tmpl = stem.replace("%", "%%")
 
-    reporter.message(f"Downloading subtitles ({sub_lang})...")
-    try:
+    def _run_in_dir(target_dir):
+        sub_run_opts = {
+            "paths": {"home": str(target_dir)},
+            "outtmpl": f"{stem_tmpl}.%(ext)s",
+            "skip_download": True,
+            "windowsfilenames": True,
+            "noplaylist": True,
+            "noprogress": True,
+            "nooverwrites": True,
+            "retries": 3,
+            "extractor_retries": 2,
+            "socket_timeout": 30,
+            **sub_opts,
+            **_ig_cookie_options(url),
+        }
+        reporter.message(f"Downloading subtitles ({sub_lang})...")
         _run_with_retries(
             sub_run_opts, url, reporter, cancel, sub_info, reuse_info_on_429=True
         )
+
+    try:
+        if auto_suffix:
+            with tempfile.TemporaryDirectory(dir=str(folder), prefix=".zardit_sub_") as tmp_name:
+                tmp_dir = Path(tmp_name)
+                try:
+                    _run_in_dir(tmp_dir)
+                except (DownloadCancelled, KeyboardInterrupt):
+                    cleanup_incomplete_files(tmp_dir, video_id)
+                    cleanup_incomplete_files(folder, video_id)
+                    _cleanup_empty_subtitles(media_path, sub_lang, auto_suffix=True)
+                    raise
+                found = find_existing_subtitle(tmp_dir / Path(media_path).name, sub_lang, auto_suffix=False)
+                if found is None:
+                    found = find_existing_subtitle(media_path, sub_lang, auto_suffix=False)
+                if found is not None:
+                    found = _ensure_srt_sidecar(found, convert_vtt=convert_vtt)
+                    dest = Path(media_path).parent / f"{stem}.{sub_lang}.auto{found.suffix}"
+                    os.replace(str(found), str(dest))
+                    return dest, None
+        else:
+            _run_in_dir(folder)
+            sub_path = find_existing_subtitle(media_path, sub_lang, auto_suffix=False)
+            if sub_path is not None:
+                sub_path = _ensure_srt_sidecar(sub_path, convert_vtt=convert_vtt)
+                return sub_path, None
     except (DownloadCancelled, KeyboardInterrupt):
         cleanup_incomplete_files(folder, video_id)
-        _cleanup_empty_subtitles(media_path, sub_lang)
+        _cleanup_empty_subtitles(media_path, sub_lang, auto_suffix=auto_suffix)
         raise
     except Exception as err:
         cleanup_incomplete_files(folder, video_id)
-        _cleanup_empty_subtitles(media_path, sub_lang)
+        _cleanup_empty_subtitles(media_path, sub_lang, auto_suffix=auto_suffix)
         msg = friendly_error(err)
         log.warning(
             "Subtitle download failed for %s (%s): %s",
@@ -2229,32 +2323,243 @@ def _download_subtitle_sidecar(
         )
         return None, msg
 
-    sub_path = find_existing_subtitle(media_path, sub_lang)
-    if sub_path is not None:
-        return sub_path, None
-
-    _cleanup_empty_subtitles(media_path, sub_lang)
+    _cleanup_empty_subtitles(media_path, sub_lang, auto_suffix=auto_suffix)
     msg = f"No {sub_lang} subtitles were returned for this video."
     reporter.message(msg, "warning")
     return None, msg
 
 
+def _download_subtitle_tracks(
+    url,
+    folder,
+    anchor_path,
+    video_id,
+    selections,
+    info,
+    reporter,
+    cancel,
+    allow_existing=True,
+    convert_vtt=True,
+):
+    """Download multiple subtitle tracks while preserving successes on partial failure.
+
+    Returns (track_pairs, errors, existing_count, downloaded_count, cancelled)
+    where track_pairs is a list of (track_or_tuple, Path).
+    """
+
+    normalized = normalize_subtitle_selections(selections)
+    manual_langs = {lang.lower() for lang, is_auto in normalized if not is_auto}
+
+    track_pairs = []
+    errors = []
+    existing_count = 0
+    downloaded_count = 0
+
+    for lang, is_auto in normalized:
+        if _is_cancelled(cancel):
+            return track_pairs, errors, existing_count, downloaded_count, True
+
+        auto_suffix = bool(is_auto and lang.lower() in manual_langs)
+        matched_track = _find_subtitle_track(info, lang, is_auto) if isinstance(info, dict) else None
+        track_ref = matched_track if matched_track is not None else (lang, is_auto)
+        display_label = subtitle_track_display(track_ref, is_auto)
+
+        if allow_existing:
+            existing_sub = find_existing_subtitle(anchor_path, lang, auto_suffix=auto_suffix)
+            if existing_sub is not None:
+                track_pairs.append((track_ref, existing_sub))
+                existing_count += 1
+                continue
+
+        try:
+            sub_path, sub_err = _download_subtitle_sidecar(
+                url,
+                folder,
+                anchor_path,
+                video_id,
+                lang,
+                is_auto,
+                info,
+                reporter,
+                cancel,
+                auto_suffix=auto_suffix,
+                convert_vtt=convert_vtt,
+            )
+        except (DownloadCancelled, KeyboardInterrupt):
+            return track_pairs, errors, existing_count, downloaded_count, True
+
+        if sub_path is not None:
+            track_pairs.append((track_ref, sub_path))
+            downloaded_count += 1
+        else:
+            errors.append((display_label, sub_err or f"No {lang} subtitles were returned."))
+
+    return track_pairs, errors, existing_count, downloaded_count, False
+
+
+def _embed_subtitles_in_mp4(video_path, track_pairs, reporter, cancel):
+    """Embed downloaded subtitle tracks as selectable mov_text streams inside video_path.
+
+    Returns (embedded_labels, error_message).
+    """
+
+    if not video_path or not Path(video_path).is_file() or not track_pairs:
+        return [], None
+    if _is_cancelled(cancel):
+        return [], "Cancelled before embedding subtitles."
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return [], "FFmpeg is required to embed subtitles into MP4."
+
+    valid_tracks = [(t, Path(p)) for t, p in track_pairs if p and Path(p).is_file() and Path(p).stat().st_size > 0]
+    if not valid_tracks:
+        return [], None
+
+    reporter.stage("Embedding subtitles into MP4...")
+    tmp_out = Path(video_path).with_name(f"{Path(video_path).stem}.zardit_embed.tmp.mp4")
+    tmp_out.unlink(missing_ok=True)
+
+    cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path)]
+    for _, sub_file in valid_tracks:
+        cmd.extend(["-i", str(sub_file)])
+    cmd.extend(["-map", "0:v", "-map", "0:a?"])
+    for idx in range(len(valid_tracks)):
+        cmd.extend(["-map", f"{idx + 1}:s:0"])
+    cmd.extend(["-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text", "-movflags", "+faststart"])
+
+    embedded_labels = []
+    for idx, (track_ref, _) in enumerate(valid_tracks):
+        lang_code = track_ref.lang if isinstance(track_ref, SubtitleTrack) else track_ref[0]
+        is_auto = track_ref.is_auto if isinstance(track_ref, SubtitleTrack) else bool(track_ref[1])
+        iso_lang = iso639_2_code(lang_code)
+        title = subtitle_track_display(track_ref, is_auto)
+        embedded_labels.append(title)
+        cmd.extend([
+            f"-metadata:s:s:{idx}", f"language={iso_lang}",
+            f"-metadata:s:s:{idx}", f"title={title}",
+        ])
+
+    cmd.append(str(tmp_out))
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            msg = detail[-1][:180] if detail else f"FFmpeg exited with code {proc.returncode}."
+            tmp_out.unlink(missing_ok=True)
+            reporter.message(f"Subtitle embedding failed: {msg}", "warning")
+            return [], f"Failed to embed subtitles in MP4: {msg}"
+        os.replace(str(tmp_out), str(video_path))
+        return embedded_labels, None
+    except Exception as err:
+        tmp_out.unlink(missing_ok=True)
+        msg = friendly_error(err)
+        reporter.message(f"Subtitle embedding failed: {msg}", "warning")
+        return [], f"Failed to embed subtitles in MP4: {msg}"
+
+
+def _format_subtitle_errors(errors):
+    if not errors:
+        return None
+    if len(errors) == 1:
+        return errors[0][1]
+    return "; ".join(f"{label}: {msg}" for label, msg in errors)
+
+
+def _process_subtitles_for_video(
+    url,
+    folder,
+    video_path,
+    video_id,
+    selections,
+    delivery,
+    info,
+    reporter,
+    cancel,
+):
+    """Download and optionally embed selected subtitles for a video file.
+
+    Returns (saved_paths, errors, embedded_labels, embed_error, existing_count, downloaded_count, cancelled).
+    """
+
+    if not selections or not video_path:
+        return [], [], [], None, 0, 0, False
+
+    want_separate = delivery in (SUBTITLE_DELIVERY_SEPARATE, SUBTITLE_DELIVERY_BOTH)
+    want_embed = delivery in (SUBTITLE_DELIVERY_EMBED, SUBTITLE_DELIVERY_BOTH)
+
+    if want_embed and not want_separate:
+        with tempfile.TemporaryDirectory(dir=str(folder), prefix=".zardit_embed_subs_") as tmp_name:
+            tmp_dir = Path(tmp_name)
+            anchor = tmp_dir / f"{Path(video_path).stem}.srt"
+            track_pairs, errors, existing_count, downloaded_count, cancelled = _download_subtitle_tracks(
+                url,
+                tmp_dir,
+                anchor,
+                video_id,
+                selections,
+                info,
+                reporter,
+                cancel,
+                allow_existing=False,
+                convert_vtt=True,
+            )
+            if cancelled:
+                return [], errors, [], None, existing_count, downloaded_count, True
+            embedded_labels, embed_error = _embed_subtitles_in_mp4(
+                video_path, track_pairs, reporter, cancel
+            )
+            return [], errors, embedded_labels, embed_error, existing_count, downloaded_count, False
+
+    track_pairs, errors, existing_count, downloaded_count, cancelled = _download_subtitle_tracks(
+        url,
+        folder,
+        video_path,
+        video_id,
+        selections,
+        info,
+        reporter,
+        cancel,
+        allow_existing=True,
+        convert_vtt=True,
+    )
+    saved_paths = [p for _, p in track_pairs]
+    if cancelled:
+        return saved_paths, errors, [], None, existing_count, downloaded_count, True
+
+    embedded_labels = []
+    embed_error = None
+    if want_embed and track_pairs:
+        embedded_labels, embed_error = _embed_subtitles_in_mp4(
+            video_path, track_pairs, reporter, cancel
+        )
+
+    return saved_paths, errors, embedded_labels, embed_error, existing_count, downloaded_count, False
+
+
 def _download(
     url, kind, setting, output_dir, info, ceiling, reporter, cancel,
     video_id=None, subtitle_lang=None, subtitle_auto=None,
+    subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
 ):
     """Download one video ("video") or audio track ("audio").
 
     A known video_id lets a finished item be skipped without any network
-    request. When kind == "video" and subtitle_lang is set, the chosen
-    subtitle sidecar is downloaded next to the video in an isolated step so a
-    subtitle failure never invalidates a completed video download.
+    request. When kind == "video" and subtitles are selected, subtitles are
+    processed in an isolated step so individual subtitle failures never
+    invalidate a completed video download or other successful subtitle tracks.
     """
 
     reporter = reporter or Reporter()
-    sub_lang = str(subtitle_lang or "").strip() if kind == "video" else ""
+    selections = (
+        normalize_subtitle_selections(subtitles, subtitle_lang, subtitle_auto)
+        if kind == "video"
+        else []
+    )
+    delivery = subtitle_delivery or SUBTITLE_DELIVERY_SEPARATE
 
-    _check_request(url, kind, setting)
+    _check_request(url, kind, setting, subtitle_delivery=delivery if selections else SUBTITLE_DELIVERY_SEPARATE)
 
     plan = _plan(kind, setting, ceiling)
     folder = None
@@ -2270,43 +2575,58 @@ def _download(
         alt_ids = (info or {}).get("_alt_ids")
 
         def _handle_existing(existing_res):
-            if not sub_lang or not existing_res.file_path:
+            if not selections or not existing_res.file_path:
                 return existing_res
-            existing_sub = find_existing_subtitle(existing_res.file_path, sub_lang)
-            if existing_sub is not None:
-                return DownloadResult(
-                    "exists",
-                    folder,
-                    existing_res.filename,
-                    existing_res.file_path,
-                    subtitle_path=existing_sub,
-                )
-            sub_path, sub_err = _download_subtitle_sidecar(
+
+            (
+                saved_paths,
+                sub_errors,
+                embedded_labels,
+                embed_error,
+                existing_count,
+                downloaded_count,
+                sub_cancelled,
+            ) = _process_subtitles_for_video(
                 url,
                 folder,
                 existing_res.file_path,
                 video_id,
-                sub_lang,
-                subtitle_auto,
+                selections,
+                delivery,
                 info,
                 reporter,
                 cancel,
             )
-            if sub_path is not None:
+            combined_err = _format_subtitle_errors(sub_errors)
+            if embed_error:
+                combined_err = f"{combined_err}; {embed_error}" if combined_err else embed_error
+
+            if sub_cancelled:
                 return DownloadResult(
-                    "completed",
+                    "cancelled",
                     folder,
-                    existing_res.file_path.name,
+                    existing_res.filename,
                     existing_res.file_path,
-                    subtitle_path=sub_path,
+                    subtitle_path=saved_paths[0] if saved_paths else None,
+                    subtitle_error=combined_err,
+                    subtitle_paths=saved_paths,
+                    subtitle_errors=sub_errors,
+                    embedded_subtitles=embedded_labels,
+                    embed_error=embed_error,
                 )
+
+            did_work = downloaded_count > 0 or bool(embedded_labels)
             return DownloadResult(
-                "exists",
+                "completed" if did_work else "exists",
                 folder,
-                existing_res.filename,
+                existing_res.file_path.name,
                 existing_res.file_path,
-                subtitle_path=None,
-                subtitle_error=sub_err,
+                subtitle_path=saved_paths[0] if saved_paths else None,
+                subtitle_error=combined_err,
+                subtitle_paths=saved_paths,
+                subtitle_errors=sub_errors,
+                embedded_subtitles=embedded_labels,
+                embed_error=embed_error,
             )
 
         found = _existing_result(folder, video_id, plan, alt_ids=alt_ids)
@@ -2391,20 +2711,48 @@ def _download(
             folder, video_id, plan["extension"], tag.strip("[]")
         ) or find_existing_download(folder, video_id, plan["extension"])
 
-        sub_path = None
-        sub_err = None
-        if sub_lang and saved_file is not None:
-            sub_path, sub_err = _download_subtitle_sidecar(
+        saved_paths = []
+        sub_errors = []
+        embedded_labels = []
+        embed_error = None
+        if selections and saved_file is not None:
+            (
+                saved_paths,
+                sub_errors,
+                embedded_labels,
+                embed_error,
+                _,
+                _,
+                sub_cancelled,
+            ) = _process_subtitles_for_video(
                 url,
                 folder,
                 saved_file,
                 video_id,
-                sub_lang,
-                subtitle_auto,
+                selections,
+                delivery,
                 info,
                 reporter,
                 cancel,
             )
+            if sub_cancelled:
+                combined_err = _format_subtitle_errors(sub_errors)
+                return DownloadResult(
+                    "cancelled",
+                    folder,
+                    saved_file.name,
+                    saved_file,
+                    subtitle_path=saved_paths[0] if saved_paths else None,
+                    subtitle_error=combined_err,
+                    subtitle_paths=saved_paths,
+                    subtitle_errors=sub_errors,
+                    embedded_subtitles=embedded_labels,
+                    embed_error=embed_error,
+                )
+
+        combined_err = _format_subtitle_errors(sub_errors)
+        if embed_error:
+            combined_err = f"{combined_err}; {embed_error}" if combined_err else embed_error
 
         log.info(
             "Completed: %s in %.1fs", url, time.monotonic() - started
@@ -2415,8 +2763,12 @@ def _download(
             folder,
             saved_file.name if saved_file else None,
             saved_file,
-            subtitle_path=sub_path,
-            subtitle_error=sub_err,
+            subtitle_path=saved_paths[0] if saved_paths else None,
+            subtitle_error=combined_err,
+            subtitle_paths=saved_paths,
+            subtitle_errors=sub_errors,
+            embedded_subtitles=embedded_labels,
+            embed_error=embed_error,
         )
 
     except (DownloadCancelled, KeyboardInterrupt):
@@ -2448,18 +2800,116 @@ def _download(
 def download_video(
     url, quality, output_dir=None, info=None, ceiling=False,
     reporter=None, cancel=None, subtitle_lang=None, subtitle_auto=None,
+    subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
 ):
     """Download and merge video and audio into an MP4 file.
 
     With ceiling=True, quality is a maximum height rather than an exact one.
-    When subtitle_lang is provided, downloads that subtitle track next to the
-    video file. Returns a DownloadResult, or raises DownloadError.
+    When subtitles (or subtitle_lang) are provided, downloads and/or embeds
+    those tracks according to subtitle_delivery ('separate', 'embed', or 'both').
+    Returns a DownloadResult, or raises DownloadError.
     """
 
     return _download(
         url, "video", quality, output_dir, info, ceiling, reporter, cancel,
         subtitle_lang=subtitle_lang, subtitle_auto=subtitle_auto,
+        subtitles=subtitles, subtitle_delivery=subtitle_delivery,
     )
+
+
+def download_subtitles(
+    url, subtitles, output_dir=None, info=None, reporter=None, cancel=None, media_stem=None,
+):
+    """Download one or more subtitle tracks as .srt files without downloading video.
+
+    Does not require FFmpeg and performs no video download or muxing.
+    Preserves successful tracks when individual tracks fail.
+    """
+
+    reporter = reporter or Reporter()
+    selections = normalize_subtitle_selections(subtitles)
+    if not selections:
+        raise DownloadError("Select at least one subtitle track.")
+
+    _check_request(url, "subtitles", None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE)
+
+    folder = None
+    try:
+        folder = get_output_directory(output_dir)
+        if _is_cancelled(cancel):
+            return DownloadResult("cancelled", folder)
+
+        if info is None:
+            info = fetch_video_info(url, use_cache=True)
+
+        video_id = (info or {}).get("id")
+        if not video_id:
+            raise DownloadError("Could not identify this video.")
+
+        if media_stem:
+            stem = str(media_stem).strip()
+        else:
+            safe_title = sanitize_name(
+                (info or {}).get("title"),
+                max_bytes=max_title_bytes(folder),
+                fallback=video_id,
+            )
+            stem = f"{safe_title} [{video_id}]"
+
+        anchor_path = folder / f"{stem}.srt"
+
+        log.info("Downloading subtitles only (%d tracks) from %s into %s", len(selections), url, folder)
+        track_pairs, errors, existing_count, downloaded_count, cancelled = _download_subtitle_tracks(
+            url,
+            folder,
+            anchor_path,
+            video_id,
+            selections,
+            info,
+            reporter,
+            cancel,
+            allow_existing=True,
+            convert_vtt=True,
+        )
+        saved_paths = [p for _, p in track_pairs]
+        combined_err = _format_subtitle_errors(errors)
+
+        if cancelled:
+            return DownloadResult(
+                "cancelled",
+                folder,
+                saved_paths[0].name if saved_paths else None,
+                saved_paths[0] if saved_paths else None,
+                subtitle_path=saved_paths[0] if saved_paths else None,
+                subtitle_error=combined_err,
+                subtitle_paths=saved_paths,
+                subtitle_errors=errors,
+            )
+
+        if not saved_paths:
+            raise DownloadError(combined_err or "Could not download the selected subtitles.")
+
+        status = "exists" if downloaded_count == 0 and existing_count > 0 and not errors else "completed"
+        return DownloadResult(
+            status,
+            folder,
+            saved_paths[0].name,
+            saved_paths[0],
+            subtitle_path=saved_paths[0],
+            subtitle_error=combined_err,
+            subtitle_paths=saved_paths,
+            subtitle_errors=errors,
+        )
+
+    except (DownloadCancelled, KeyboardInterrupt):
+        return DownloadResult("cancelled", folder)
+
+    except DownloadError:
+        raise
+
+    except Exception as error:
+        log.error("Subtitle-only download failed for %s", url, exc_info=True)
+        raise DownloadError(friendly_error(error)) from error
 
 
 def download_audio(

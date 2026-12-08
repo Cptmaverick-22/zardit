@@ -17,6 +17,67 @@ NOTE_PATTERN = re.compile(r"^(\d{3,4})p")
 SUBTITLE_EXT_PRIORITY = ("srt", "vtt", "ass", "ssa", "ttml", "sbv", "lrc", "srv3", "srv2", "srv1")
 SUBTITLE_TEXT_EXTS = frozenset(SUBTITLE_EXT_PRIORITY)
 
+SUBTITLE_MODE_VIDEO_ONLY = "video_only"
+SUBTITLE_MODE_VIDEO_WITH_SUBS = "video_with_subs"
+SUBTITLE_MODE_SUBTITLES_ONLY = "subtitles_only"
+SUBTITLE_WORKFLOW_MODES = (
+    SUBTITLE_MODE_VIDEO_ONLY,
+    SUBTITLE_MODE_VIDEO_WITH_SUBS,
+    SUBTITLE_MODE_SUBTITLES_ONLY,
+)
+
+SUBTITLE_DELIVERY_SEPARATE = "separate"
+SUBTITLE_DELIVERY_EMBED = "embed"
+SUBTITLE_DELIVERY_BOTH = "both"
+SUBTITLE_DELIVERIES = (
+    SUBTITLE_DELIVERY_SEPARATE,
+    SUBTITLE_DELIVERY_EMBED,
+    SUBTITLE_DELIVERY_BOTH,
+)
+
+_ISO_639_1_TO_2 = {
+    "ar": "ara",
+    "bn": "ben",
+    "cs": "ces",
+    "da": "dan",
+    "de": "deu",
+    "el": "ell",
+    "en": "eng",
+    "es": "spa",
+    "fa": "fas",
+    "fi": "fin",
+    "fr": "fra",
+    "he": "heb",
+    "hi": "hin",
+    "hu": "hun",
+    "id": "ind",
+    "it": "ita",
+    "ja": "jpn",
+    "ko": "kor",
+    "mr": "mar",
+    "ms": "msa",
+    "nl": "nld",
+    "no": "nor",
+    "pl": "pol",
+    "pt": "por",
+    "ro": "ron",
+    "ru": "rus",
+    "sv": "swe",
+    "ta": "tam",
+    "te": "tel",
+    "th": "tha",
+    "tr": "tur",
+    "uk": "ukr",
+    "ur": "urd",
+    "vi": "vie",
+    "zh": "zho",
+}
+
+_VTT_TS_RE = re.compile(
+    r"^\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$"
+)
+_VTT_INLINE_TAG_RE = re.compile(r"</?(?:c(?:\.[^>]*)?|v(?:\s+[^>]*)?|lang(?:\s+[^>]*)?|\d{1,2}:\d{2}(?::\d{2})?\.\d{3})>", re.IGNORECASE)
+
 _COMMON_SUBTITLE_LANGS = {
     "ar": "Arabic",
     "bn": "Bengali",
@@ -227,6 +288,146 @@ def subtitle_availability_summary(tracks):
     if manual:
         return f"{manual} {'language' if manual == 1 else 'languages'}"
     return f"{auto} auto-generated"
+
+
+def iso639_2_code(lang):
+    """Map a BCP-47 / yt-dlp subtitle code (e.g. 'en-US', 'hi-orig') to ISO 639-2."""
+
+    code = str(lang or "").strip().lower()
+    if not code:
+        return "und"
+    base = re.split(r"[-._]", code, maxsplit=1)[0]
+    if base in _ISO_639_1_TO_2:
+        return _ISO_639_1_TO_2[base]
+    if len(base) == 3 and base.isalpha() and base.isascii():
+        return base
+    return "und"
+
+
+def _normalize_srt_ts(ts):
+    parts = ts.strip().replace(".", ",").split(":")
+    if len(parts) == 2:
+        return f"00:{parts[0].zfill(2)}:{parts[1]}"
+    if len(parts) == 3:
+        return f"{parts[0].zfill(2)}:{parts[1].zfill(2)}:{parts[2]}"
+    return ts.strip().replace(".", ",")
+
+
+def convert_vtt_to_srt(vtt_text):
+    """Convert WebVTT text into SubRip (.srt) text without requiring FFmpeg."""
+
+    if not vtt_text:
+        return ""
+    cleaned = str(vtt_text).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n{2,}", cleaned.strip())
+    cues = []
+    for idx, block in enumerate(blocks):
+        lines = [line for line in block.split("\n") if line.strip() != ""]
+        if not lines:
+            continue
+        first = lines[0].strip()
+        upper = first.upper()
+        if idx == 0 and upper.startswith("WEBVTT"):
+            continue
+        if upper.startswith(("NOTE", "STYLE", "REGION")):
+            continue
+
+        timing_idx = -1
+        for pos, line in enumerate(lines[:2]):
+            if _VTT_TS_RE.match(line):
+                timing_idx = pos
+                break
+        if timing_idx < 0:
+            continue
+
+        match = _VTT_TS_RE.match(lines[timing_idx])
+        start = _normalize_srt_ts(match.group(1))
+        end = _normalize_srt_ts(match.group(2))
+        body_lines = []
+        for raw_line in lines[timing_idx + 1 :]:
+            text_line = _VTT_INLINE_TAG_RE.sub("", raw_line).strip()
+            if text_line:
+                body_lines.append(text_line)
+        if not body_lines:
+            continue
+        cues.append(f"{len(cues) + 1}\n{start} --> {end}\n" + "\n".join(body_lines))
+
+    return ("\n\n".join(cues) + "\n") if cues else ""
+
+
+def normalize_subtitle_selections(subtitles=None, subtitle_lang=None, subtitle_auto=None):
+    """Normalize single or multi subtitle selections into unique (lang, is_auto) tuples."""
+
+    items = []
+    if subtitles:
+        for entry in subtitles:
+            if isinstance(entry, SubtitleTrack):
+                lang, is_auto = entry.lang, entry.is_auto
+            elif isinstance(entry, dict):
+                lang = entry.get("lang")
+                is_auto = bool(entry.get("is_auto", False))
+            elif isinstance(entry, (tuple, list)) and len(entry) >= 1:
+                lang = entry[0]
+                is_auto = bool(entry[1]) if len(entry) > 1 else False
+            elif isinstance(entry, str):
+                lang = entry
+                is_auto = False
+            else:
+                continue
+            code = str(lang or "").strip()
+            if code:
+                items.append((code, bool(is_auto)))
+    elif subtitle_lang:
+        code = str(subtitle_lang or "").strip()
+        if code:
+            items.append((code, bool(subtitle_auto)))
+
+    deduped = []
+    seen = set()
+    for code, is_auto in items:
+        key = (code.lower(), is_auto)
+        if key not in seen:
+            seen.add(key)
+            deduped.append((code, is_auto))
+    return deduped
+
+
+def subtitle_track_display(track_or_lang, is_auto=False):
+    """Human-readable subtitle label like 'English (en) · Manual'."""
+
+    if isinstance(track_or_lang, SubtitleTrack):
+        lang = track_or_lang.lang
+        label = track_or_lang.label
+        auto = track_or_lang.is_auto
+    else:
+        lang = str(track_or_lang or "").strip()
+        label = _subtitle_lang_label(lang)
+        auto = bool(is_auto)
+    base = lang if label.lower() == lang.lower() else f"{label} ({lang})"
+    return f"{base} · {'Auto' if auto else 'Manual'}"
+
+
+def subtitle_selection_summary(tracks, selected_keys, empty_text="None (video only)"):
+    """Summarize zero, one, or multiple selected subtitle tracks for UI triggers."""
+
+    if not tracks:
+        return "No subtitles available"
+    selected_tracks = []
+    track_by_key = {(t.lang.lower(), t.is_auto): t for t in tracks}
+    for lang, is_auto in normalize_subtitle_selections(selected_keys):
+        matched = track_by_key.get((lang.lower(), bool(is_auto)))
+        if matched is not None:
+            selected_tracks.append(matched)
+    if not selected_tracks:
+        return empty_text
+    if len(selected_tracks) == 1:
+        return subtitle_track_display(selected_tracks[0])
+    preview = ", ".join(
+        f"{t.lang} {'Auto' if t.is_auto else 'Manual'}" for t in selected_tracks[:2]
+    )
+    if len(selected_tracks) > 2:
+        preview += f", +{len(selected_tracks) - 2}"
+    return f"{len(selected_tracks)} subtitles ({preview})"
 
 _IMAGE_FORMAT_META = {
     ORIGINAL_IMAGE: ("No Conversion", "Native image format and resolution"),

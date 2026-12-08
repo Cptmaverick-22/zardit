@@ -8,6 +8,7 @@ set -euo pipefail
 #   - Audio decoding: aac, aac_latm, mp3, opus, vorbis, flac, pcm
 #   - Audio encoding: libmp3lame (128-320 kbps MP3 + ID3v2), native aac (fallback)
 #   - Cover art:      jpeg/png/webp/bmp decode -> mjpeg encode (ID3 attached pic)
+#   - Subtitles:      srt/webvtt/ass decode -> mov_text/srt/webvtt encode (soft MP4 tracks)
 #   - Mux/Remux:      mp4/mov, matroska/webm, ogg, mpegts/hls, mp3 (-c copy + faststart)
 #   - Protocols:      local file & pipe only (no network/TLS/fonts/video-encoders)
 
@@ -144,10 +145,10 @@ pushd "$SRC_DIR/FFmpeg-${FFMPEG_VERSION}" >/dev/null
   --enable-libmp3lame \
   --enable-zlib \
   --enable-protocol=file,pipe \
-  --enable-demuxer=mov,matroska,ogg,aac,mp3,mpegts,flac,wav,image2,image_jpeg_pipe,image_png_pipe,image_webp_pipe \
-  --enable-muxer=mp3,mp4,mov \
-  --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,mjpeg,png,webp,bmp \
-  --enable-encoder=libmp3lame,aac,mjpeg \
+  --enable-demuxer=mov,matroska,ogg,aac,mp3,mpegts,flac,wav,image2,image_jpeg_pipe,image_png_pipe,image_webp_pipe,srt,webvtt,ass \
+  --enable-muxer=mp3,mp4,mov,srt,webvtt \
+  --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,mjpeg,png,webp,bmp,srt,subrip,webvtt,ass,text \
+  --enable-encoder=libmp3lame,aac,mjpeg,mov_text,srt,webvtt \
   --enable-parser=aac,aac_latm,mpegaudio,opus,vorbis,h264,hevc,vp9,av1,mjpeg,png,webp \
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,dump_extra,vp9_superframe,av1_frame_split \
   --enable-filter=aresample,aformat,anull,abuffersink,abuffer,format,scale,null,buffersink,buffer \

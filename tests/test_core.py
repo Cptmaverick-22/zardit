@@ -8,6 +8,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from zardit_core.formats import (
+    convert_vtt_to_srt,
+    iso639_2_code,
+    normalize_subtitle_selections,
+)
 from zardit_core.urls import has_private_dns_resolution, is_unsupported_reddit_url
 from downloader import (
     DownloadCancelled,
@@ -307,6 +312,39 @@ class ProgressTrackerTests(unittest.TestCase):
         with self.assertRaises(DownloadCancelled):
             tracker({"status": "downloading", "filename": "a",
                      "downloaded_bytes": 1})
+
+
+class SubtitleHelpersTests(unittest.TestCase):
+    def test_convert_vtt_to_srt_handles_headers_short_timestamps_and_inline_tags(self):
+        vtt = (
+            "\ufeffWEBVTT\n"
+            "Kind: captions\n"
+            "Language: en\n\n"
+            "NOTE skip this comment\n\n"
+            "00:01.250 --> 00:03.500 align:start position:0%\n"
+            "Hello <00:00:02.000><c>world</c>\n\n"
+            "01:02:03.400 --> 01:02:05.900\n"
+            "Second line\n"
+        )
+        srt = convert_vtt_to_srt(vtt)
+        self.assertEqual(
+            srt,
+            "1\n00:00:01,250 --> 00:00:03,500\nHello world\n\n"
+            "2\n01:02:03,400 --> 01:02:05,900\nSecond line\n",
+        )
+        self.assertEqual(convert_vtt_to_srt("WEBVTT\n\n"), "")
+
+    def test_iso639_2_code_and_normalize_selections(self):
+        self.assertEqual(iso639_2_code("en-US"), "eng")
+        self.assertEqual(iso639_2_code("hi-orig"), "hin")
+        self.assertEqual(iso639_2_code("zh-Hans"), "zho")
+        self.assertEqual(iso639_2_code("ase"), "ase")
+        self.assertEqual(iso639_2_code(""), "und")
+
+        normalized = normalize_subtitle_selections(
+            [("en", False), ("EN", False), ("en", True), ("fr", True)]
+        )
+        self.assertEqual(normalized, [("en", False), ("en", True), ("fr", True)])
 
 
 if __name__ == "__main__":

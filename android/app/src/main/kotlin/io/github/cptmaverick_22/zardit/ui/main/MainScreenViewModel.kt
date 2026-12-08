@@ -24,6 +24,9 @@ import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonAvailability
 import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonManager
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
+import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
+import io.github.cptmaverick_22.zardit.downloader.SubtitleSelection
+import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditFlavor
@@ -57,8 +60,9 @@ data class MainUiState(
     val selectedVideoHeight: Int? = null,
     val selectedAudioId: String = "orig_m4a",
     val selectedImageFormat: ImageFormat = ImageFormat.ORIGINAL,
-    val selectedSubtitleLang: String? = null,
-    val selectedSubtitleIsAuto: Boolean = false,
+    val subtitleWorkflowMode: SubtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
+    val selectedSubtitles: Set<SubtitleSelection> = emptySet(),
+    val subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
     val selectedImageIndices: Set<Int> = emptySet(),
     val selectedPlaylistIndices: Set<Int> = emptySet(),
     val playlistRangeText: String = "",
@@ -75,6 +79,7 @@ data class MainUiState(
     val pendingInstallApkPath: String? = null,
     val needInstallPermissionPrompt: Boolean = false,
     val ffmpegInstalled: Boolean = false,
+    val ffmpegSupportsEmbed: Boolean = false,
     val ffmpegSizeBytes: Long? = null,
     val isInstallingFfmpeg: Boolean = false,
     val ffmpegDownloadPct: Int = 0,
@@ -115,6 +120,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val installed = FfmpegAddonManager.isInstalled(application)
+            val supportsEmbed = if (installed) FfmpegAddonManager.supportsSubtitleEmbedding(application) else false
             val size = FfmpegAddonManager.installedSizeBytes(application)
             val igConnected = InstagramAuth.hasSession(application)
             val fbConnected = FacebookAuth.hasSession(application)
@@ -122,6 +128,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     ffmpegInstalled = installed,
+                    ffmpegSupportsEmbed = supportsEmbed,
                     ffmpegSizeBytes = size,
                     isInstagramConnected = igConnected,
                     isFacebookConnected = fbConnected,
@@ -254,14 +261,89 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         checkDuplicateSelection()
     }
 
-    fun onSubtitleSelected(lang: String?, isAuto: Boolean) {
+    fun onSubtitleWorkflowModeSelected(mode: SubtitleWorkflowMode) {
         DownloadService.resetState()
-        _uiState.update {
-            it.copy(
-                selectedSubtitleLang = lang?.takeIf { s -> s.isNotBlank() },
-                selectedSubtitleIsAuto = if (lang.isNullOrBlank()) false else isAuto,
+        _uiState.update { state ->
+            val hasSubs = state.preview?.subtitleTracks?.isNotEmpty() == true
+            val effective = if (mode != SubtitleWorkflowMode.VIDEO_ONLY && !hasSubs) {
+                SubtitleWorkflowMode.VIDEO_ONLY
+            } else {
+                mode
+            }
+            val cleared = if (effective == SubtitleWorkflowMode.VIDEO_ONLY) emptySet() else state.selectedSubtitles
+            state.copy(
+                subtitleWorkflowMode = effective,
+                selectedSubtitles = cleared,
             )
         }
+        checkDuplicateSelection()
+    }
+
+    fun onToggleSubtitleTrack(lang: String, isAuto: Boolean) {
+        val cleanLang = lang.trim()
+        if (cleanLang.isEmpty()) return
+        DownloadService.resetState()
+        _uiState.update { state ->
+            val key = SubtitleSelection(cleanLang, isAuto)
+            val updated = state.selectedSubtitles.toMutableSet()
+            val existing = updated.firstOrNull { it.lang.equals(cleanLang, ignoreCase = true) && it.isAuto == isAuto }
+            if (existing != null) {
+                updated.remove(existing)
+            } else {
+                updated.add(key)
+            }
+            val nextWorkflow = when {
+                updated.isNotEmpty() && state.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_ONLY ->
+                    SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES
+                updated.isEmpty() && state.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES ->
+                    SubtitleWorkflowMode.VIDEO_ONLY
+                else -> state.subtitleWorkflowMode
+            }
+            state.copy(
+                selectedSubtitles = updated,
+                subtitleWorkflowMode = nextWorkflow,
+            )
+        }
+        checkDuplicateSelection()
+    }
+
+    fun onSelectAllSubtitles() {
+        val tracks = _uiState.value.preview?.subtitleTracks.orEmpty()
+        if (tracks.isEmpty()) return
+        DownloadService.resetState()
+        _uiState.update { state ->
+            val nextWorkflow = if (state.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_ONLY) {
+                SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES
+            } else {
+                state.subtitleWorkflowMode
+            }
+            state.copy(
+                selectedSubtitles = tracks.map { SubtitleSelection(it.lang, it.isAuto) }.toSet(),
+                subtitleWorkflowMode = nextWorkflow,
+            )
+        }
+        checkDuplicateSelection()
+    }
+
+    fun onClearSubtitles() {
+        DownloadService.resetState()
+        _uiState.update { state ->
+            val nextWorkflow = if (state.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES) {
+                SubtitleWorkflowMode.VIDEO_ONLY
+            } else {
+                state.subtitleWorkflowMode
+            }
+            state.copy(
+                selectedSubtitles = emptySet(),
+                subtitleWorkflowMode = nextWorkflow,
+            )
+        }
+        checkDuplicateSelection()
+    }
+
+    fun onSubtitleDeliverySelected(delivery: SubtitleDelivery) {
+        DownloadService.resetState()
+        _uiState.update { it.copy(subtitleDelivery = delivery) }
         checkDuplicateSelection()
     }
 
@@ -412,8 +494,9 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             downloadMode = defaultMode,
                             selectedVideoHeight = defaultHeight,
                             selectedAudioId = "orig_m4a",
-                            selectedSubtitleLang = null,
-                            selectedSubtitleIsAuto = false,
+                            subtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
+                            selectedSubtitles = emptySet(),
+                            subtitleDelivery = SubtitleDelivery.SEPARATE,
                             selectedImageIndices = initialItemSelection,
                             selectedPlaylistIndices = allPlaylistIndices,
                             playlistRangeText = "",
@@ -523,6 +606,31 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
         duplicateCheckJob?.cancel()
         duplicateCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            if (current.downloadMode == DownloadMode.VIDEO &&
+                current.subtitleWorkflowMode == SubtitleWorkflowMode.SUBTITLES_ONLY
+            ) {
+                val chosen = current.selectedSubtitles
+                if (chosen.isEmpty()) {
+                    _uiState.update { it.copy(existingDownloadPath = null) }
+                    return@launch
+                }
+                val anchorName = ZarditEngine.subtitleAnchorFileName(preview.sanitizedTitle, preview.mediaId)
+                val manualLangs = chosen.filter { !it.isAuto }.map { it.lang.lowercase() }.toSet()
+                val subPaths = chosen.map { sel ->
+                    val autoSuffix = sel.isAuto && sel.lang.lowercase() in manualLangs
+                    ZarditEngine.findExistingSubtitle(
+                        context = app,
+                        mediaFileName = anchorName,
+                        subtitleLang = sel.lang,
+                        treeUri = treeUri,
+                        autoSuffix = autoSuffix,
+                    )
+                }
+                val allExist = subPaths.all { it != null }
+                _uiState.update { it.copy(existingDownloadPath = if (allExist) subPaths.first() else null) }
+                return@launch
+            }
+
             val existing = ZarditEngine.findExistingDownload(
                 context = app,
                 mediaId = preview.mediaId,
@@ -530,19 +638,32 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 extension = ext,
                 treeUri = treeUri,
             )
-            val subLang = current.selectedSubtitleLang?.takeIf {
-                current.downloadMode == DownloadMode.VIDEO && it.isNotBlank()
-            }
-            val effectiveExisting = if (existing != null && subLang != null) {
-                val existingSub = ZarditEngine.findExistingSubtitle(
-                    context = app,
-                    mediaFileName = existing.substringAfterLast('/'),
-                    subtitleLang = subLang,
-                    treeUri = treeUri,
-                )
-                if (existingSub != null) existing else null
+            val chosenSubs = if (current.downloadMode == DownloadMode.VIDEO &&
+                current.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES
+            ) {
+                current.selectedSubtitles
             } else {
-                existing
+                emptySet()
+            }
+            val effectiveExisting = when {
+                existing == null -> null
+                chosenSubs.isEmpty() -> existing
+                current.subtitleDelivery != SubtitleDelivery.SEPARATE -> null
+                else -> {
+                    val mediaFileName = existing.substringAfterLast('/')
+                    val manualLangs = chosenSubs.filter { !it.isAuto }.map { it.lang.lowercase() }.toSet()
+                    val allSubsExist = chosenSubs.all { sel ->
+                        val autoSuffix = sel.isAuto && sel.lang.lowercase() in manualLangs
+                        ZarditEngine.findExistingSubtitle(
+                            context = app,
+                            mediaFileName = mediaFileName,
+                            subtitleLang = sel.lang,
+                            treeUri = treeUri,
+                            autoSuffix = autoSuffix,
+                        ) != null
+                    }
+                    if (allSubsExist) existing else null
+                }
             }
             _uiState.update { it.copy(existingDownloadPath = effectiveExisting) }
         }
@@ -711,14 +832,43 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         val selectedVidOpt = preview.videoOptions.firstOrNull { it.height == current.selectedVideoHeight }
-        val selectedSubTrack = if (current.downloadMode == DownloadMode.VIDEO && !current.selectedSubtitleLang.isNullOrBlank()) {
-            ZarditParser.findSubtitleTrack(
-                preview.subtitleTracks,
-                current.selectedSubtitleLang,
-                current.selectedSubtitleIsAuto,
-            )
+        val isSingleVideo = current.downloadMode == DownloadMode.VIDEO && !preview.isPlaylist && preview.carouselItems.isEmpty()
+        val effectiveWorkflow = if (isSingleVideo) current.subtitleWorkflowMode else SubtitleWorkflowMode.VIDEO_ONLY
+        val selectedSubRequests = if (isSingleVideo && effectiveWorkflow != SubtitleWorkflowMode.VIDEO_ONLY) {
+            preview.subtitleTracks.filter { track ->
+                current.selectedSubtitles.any {
+                    it.lang.equals(track.lang, ignoreCase = true) && it.isAuto == track.isAuto
+                }
+            }.map { track ->
+                ZarditEngine.SubtitleTrackRequest(
+                    lang = track.lang,
+                    isAuto = track.isAuto,
+                    url = track.url,
+                    ext = track.formatExt,
+                    displayTitle = ZarditParser.formatSubtitleTrackDisplay(track),
+                )
+            }
         } else {
-            null
+            emptyList()
+        }
+        if (effectiveWorkflow != SubtitleWorkflowMode.VIDEO_ONLY && selectedSubRequests.isEmpty()) {
+            _uiState.update { it.copy(updateBanner = "Select at least one subtitle track.") }
+            return
+        }
+        if (effectiveWorkflow == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES &&
+            current.subtitleDelivery != SubtitleDelivery.SEPARATE &&
+            !current.ffmpegSupportsEmbed
+        ) {
+            _uiState.update {
+                it.copy(
+                    updateBanner = if (current.ffmpegInstalled) {
+                        "Update the FFmpeg Addon in Settings to embed subtitles in MP4."
+                    } else {
+                        "Install the optional FFmpeg Addon in Settings to embed subtitles in MP4."
+                    },
+                )
+            }
+            return
         }
         DownloadService.start(
             context = app,
@@ -738,10 +888,9 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             customTitle = preview.sanitizedTitle,
             formatId = selectedVidOpt?.formatId,
             needsAudioMux = selectedVidOpt?.needsAudioMux ?: false,
-            subtitleLang = selectedSubTrack?.lang,
-            subtitleAuto = selectedSubTrack?.isAuto ?: false,
-            subtitleUrl = selectedSubTrack?.url,
-            subtitleExt = selectedSubTrack?.formatExt,
+            subtitleWorkflow = effectiveWorkflow,
+            subtitleDelivery = current.subtitleDelivery,
+            subtitleTracks = selectedSubRequests,
         )
     }
 
@@ -1021,6 +1170,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshFfmpegAddonState(statusOverride: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val installed = FfmpegAddonManager.isInstalled(app)
+            val supportsEmbed = if (installed) FfmpegAddonManager.supportsSubtitleEmbedding(app) else false
             val size = FfmpegAddonManager.installedSizeBytes(app)
             _uiState.update { state ->
                 val updatedPreview = state.preview?.let { p ->
@@ -1032,18 +1182,20 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 val nextStatus = when {
                     statusOverride != null -> statusOverride
                     !state.isInstallingFfmpeg && state.ffmpegInstalled != installed -> if (installed) {
-                        "FFmpeg addon active: MP3 encoding, cover art & fallback muxing unlocked."
+                        "FFmpeg addon active: MP3 encoding, cover art, MP4 subtitle embedding & fallback muxing unlocked."
                     } else {
-                        "FFmpeg addon removed. Base MP4/M4A features unaffected."
+                        "FFmpeg addon removed. Base MP4/M4A & separate .srt subtitles unaffected."
                     }
                     else -> state.ffmpegStatus
                 }
                 state.copy(
                     isInstallingFfmpeg = false,
                     ffmpegInstalled = installed,
+                    ffmpegSupportsEmbed = supportsEmbed,
                     ffmpegSizeBytes = size,
                     ffmpegStatus = nextStatus,
                     selectedAudioId = if (!installed && state.selectedAudioId.startsWith("mp3_")) "orig_m4a" else state.selectedAudioId,
+                    subtitleDelivery = if (!supportsEmbed) SubtitleDelivery.SEPARATE else state.subtitleDelivery,
                     preview = updatedPreview,
                 )
             }

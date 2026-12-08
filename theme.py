@@ -300,6 +300,17 @@ def build_qt_stylesheet(theme_name):
         letter-spacing: 0.6px;
     }}
 
+    QLabel#subtitlesBadge {{
+        background-color: {c["info_bg"]};
+        color: {c["info_text"]};
+        border: 1px solid {c["info_border"]};
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+    }}
+
     QLabel#missingTag {{
         color: {c["warning_text"]};
         font-size: 11.5px;
@@ -757,6 +768,25 @@ def build_qt_stylesheet(theme_name):
     QLabel#formatRadio[selected="true"] {{
         border: 4px solid {c["accent"]};
         background-color: {c["accent_text"]};
+    }}
+
+    QLabel#subtitleCheck {{
+        min-width: 15px;
+        max-width: 15px;
+        min-height: 15px;
+        max-height: 15px;
+        border-radius: 4px;
+        border: 1.5px solid {c["border_strong"]};
+        background-color: {c["input_bg"]};
+        color: {c["accent_text"]};
+        font-size: 10px;
+        font-weight: 800;
+    }}
+
+    QLabel#subtitleCheck[selected="true"] {{
+        border: 1.5px solid {c["accent"]};
+        background-color: {c["accent"]};
+        color: {c["accent_text"]};
     }}
 
     QLabel#formatTitle {{

@@ -292,7 +292,7 @@ internal fun SettingsTab(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "FFmpeg Audio Addon",
+                        text = "FFmpeg Addon",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
@@ -310,7 +310,7 @@ internal fun SettingsTab(
                     )
                 }
                 Text(
-                    text = "Base APK stays lightweight using Media3. Add our custom stripped FFmpeg plugin APK (SHA-256 verified) for 128–320 kbps MP3, embedded cover art, and fallback muxing — uninstall cleanly anytime.",
+                    text = "Base APK stays lightweight using Media3 (and separate .srt subtitles work without FFmpeg). Add our custom stripped FFmpeg plugin APK (SHA-256 verified) for 128–320 kbps MP3, embedded cover art, MP4 soft-subtitle embedding, and fallback muxing — uninstall cleanly anytime.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

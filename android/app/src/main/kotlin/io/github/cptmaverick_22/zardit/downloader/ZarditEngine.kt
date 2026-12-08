@@ -2550,6 +2550,7 @@ object ZarditEngine {
         mediaFileName: String,
         subtitleLang: String,
         treeUri: Uri?,
+        autoSuffix: Boolean = false,
     ): String? {
         if (mediaFileName.isBlank() || subtitleLang.isBlank()) return null
         if (treeUri != null) {
@@ -2557,15 +2558,16 @@ object ZarditEngine {
             val match = dir?.listFiles()?.firstOrNull { file ->
                 val name = file.name ?: return@firstOrNull false
                 file.isFile && file.length() > 0L &&
-                    ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang)
+                    ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang, autoSuffix)
             }
             return match?.let { "${dir.name ?: "Custom folder"}/${it.name}" }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val stem = File(mediaFileName).nameWithoutExtension
+            val suffix = if (autoSuffix) "${subtitleLang.trim()}.auto" else subtitleLang.trim()
             val projection = arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE)
             val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-            val args = arrayOf("%Zardit%", "$stem.${subtitleLang.trim()}.%")
+            val args = arrayOf("%Zardit%", "$stem.$suffix.%")
             runCatching {
                 context.contentResolver.query(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -2577,7 +2579,7 @@ object ZarditEngine {
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(0) ?: continue
                         val size = cursor.getLong(1)
-                        if (size > 0L && ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang)) {
+                        if (size > 0L && ZarditParser.matchesExistingSubtitleName(name, mediaFileName, subtitleLang, autoSuffix)) {
                             return "Downloads/Zardit/$name"
                         }
                     }
@@ -2592,7 +2594,7 @@ object ZarditEngine {
         )
         val match = dir.listFiles()?.firstOrNull { file ->
             file.isFile && file.length() > 0L &&
-                ZarditParser.matchesExistingSubtitleName(file.name, mediaFileName, subtitleLang)
+                ZarditParser.matchesExistingSubtitleName(file.name, mediaFileName, subtitleLang, autoSuffix)
         }
         return match?.let { "Downloads/Zardit/${it.name}" }
     }
@@ -2703,6 +2705,33 @@ object ZarditEngine {
         }
     }
 
+    data class SubtitleTrackRequest(
+        val lang: String,
+        val isAuto: Boolean = false,
+        val url: String? = null,
+        val ext: String = "vtt",
+        val displayTitle: String = lang,
+    )
+
+    data class SubtitleOutcome(
+        val saved: SaveResult? = null,
+        val localFile: File? = null,
+        val error: String? = null,
+    )
+
+    data class MultiSubtitleOutcome(
+        val savedFiles: List<SaveResult> = emptyList(),
+        val localTracks: List<Pair<SubtitleTrackRequest, File>> = emptyList(),
+        val errors: List<String> = emptyList(),
+        val existingFiles: List<String> = emptyList(),
+    )
+
+    fun subtitleAnchorFileName(customTitle: String?, mediaId: String): String {
+        val safeTitle = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) } ?: "Subtitles"
+        val cleanId = mediaId.ifBlank { "sub" }
+        return "$safeTitle [$cleanId].srt"
+    }
+
     fun download(
         context: Context,
         url: String,
@@ -2726,6 +2755,8 @@ object ZarditEngine {
         subtitleAuto: Boolean = false,
         subtitleUrl: String? = null,
         subtitleExt: String? = null,
+        subtitles: List<SubtitleTrackRequest> = emptyList(),
+        subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
         onProgress: (Float, String) -> Unit,
     ): SaveResult {
         val qTag = qualityTag(mode, videoHeight, audioOption)
@@ -2736,14 +2767,29 @@ object ZarditEngine {
             mkdirs()
         }
 
+        val resolvedSubtitles = if (subtitles.isNotEmpty()) {
+            subtitles
+        } else if (!subtitleLang.isNullOrBlank()) {
+            listOf(
+                SubtitleTrackRequest(
+                    lang = subtitleLang.trim(),
+                    isAuto = subtitleAuto,
+                    url = subtitleUrl,
+                    ext = subtitleExt ?: "vtt",
+                    displayTitle = subtitleLang.trim(),
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
         try {
-            val mediaResult = downloadMediaCore(
+            val localMediaFile = downloadMediaCore(
                 context = context,
                 url = url,
                 mode = mode,
                 videoHeight = videoHeight,
                 audioOption = audioOption,
-                treeUri = treeUri,
                 processId = processId,
                 workDir = workDir,
                 qTag = qTag,
@@ -2759,27 +2805,98 @@ object ZarditEngine {
                 customMediaId = customMediaId,
                 onProgress = onProgress,
             )
-            if (mode == DownloadMode.VIDEO && !subtitleLang.isNullOrBlank()) {
-                val subOutcome = saveSubtitleSidecar(
+
+            if (mode == DownloadMode.VIDEO && resolvedSubtitles.isNotEmpty()) {
+                val wantSeparate = subtitleDelivery == SubtitleDelivery.SEPARATE || subtitleDelivery == SubtitleDelivery.BOTH
+                val wantEmbed = subtitleDelivery == SubtitleDelivery.EMBED || subtitleDelivery == SubtitleDelivery.BOTH
+
+                if (!wantEmbed) {
+                    val savedVideo = saveOutputFile(context, localMediaFile, mode, treeUri)
+                    val subMulti = downloadSubtitleTracks(
+                        context = context,
+                        url = url,
+                        workDir = workDir,
+                        processId = "${processId}_sub",
+                        mediaFileName = savedVideo.fileName,
+                        tracks = resolvedSubtitles,
+                        useInstagramCookies = useInstagramCookies,
+                        treeUri = treeUri,
+                        saveToOutput = true,
+                        onProgress = onProgress,
+                    )
+                    val subNames = subMulti.savedFiles.map { it.fileName }
+                    val combinedErr = subMulti.errors.joinToString("; ").ifBlank { null }
+                    return savedVideo.copy(
+                        subtitleFileName = subNames.firstOrNull(),
+                        subtitleError = combinedErr,
+                        subtitleFileNames = subNames,
+                        subtitleErrors = subMulti.errors,
+                    )
+                }
+
+                val subDir = File(workDir, "subs_stage").apply { mkdirs() }
+                val subMulti = downloadSubtitleTracks(
                     context = context,
                     url = url,
-                    workDir = workDir,
+                    workDir = subDir,
                     processId = "${processId}_sub",
-                    mediaFileName = mediaResult.fileName,
-                    subtitleLang = subtitleLang.trim(),
-                    subtitleAuto = subtitleAuto,
-                    subtitleUrl = subtitleUrl,
-                    subtitleExt = subtitleExt,
+                    mediaFileName = localMediaFile.name,
+                    tracks = resolvedSubtitles,
                     useInstagramCookies = useInstagramCookies,
                     treeUri = treeUri,
+                    saveToOutput = wantSeparate,
                     onProgress = onProgress,
                 )
-                return mediaResult.copy(
-                    subtitleFileName = subOutcome.saved?.fileName,
-                    subtitleError = subOutcome.error,
+
+                var finalMediaFile = localMediaFile
+                var embeddedLabels = emptyList<String>()
+                var embedErr: String? = null
+                if (subMulti.localTracks.isNotEmpty()) {
+                    onProgress(98f, "98% · Embedding subtitles into MP4…")
+                    val embeddedOut = File(workDir, "${localMediaFile.nameWithoutExtension}.embedded.mp4")
+                    val ffmpegInputs = subMulti.localTracks.map { (req, file) ->
+                        FfmpegSubtitleInput(
+                            file = file,
+                            isoLang = ZarditParser.iso639_2Code(req.lang),
+                            title = req.displayTitle,
+                        )
+                    }
+                    val embedRes = FfmpegAddonManager.embedSubtitlesInMp4(
+                        context = context,
+                        videoFile = localMediaFile,
+                        subtitles = ffmpegInputs,
+                        outputMp4 = embeddedOut,
+                    )
+                    if (embedRes.ok && embeddedOut.isFile && embeddedOut.length() > 1024L) {
+                        val targetOut = File(workDir, localMediaFile.name)
+                        if (embeddedOut.renameTo(targetOut) || runCatching { embeddedOut.copyTo(targetOut, overwrite = true); true }.getOrDefault(false)) {
+                            finalMediaFile = targetOut
+                        } else {
+                            finalMediaFile = embeddedOut
+                        }
+                        embeddedLabels = subMulti.localTracks.map { it.first.displayTitle }
+                    } else {
+                        embedErr = embedRes.error ?: "Failed to embed subtitles into MP4."
+                    }
+                }
+
+                val savedVideo = saveOutputFile(context, finalMediaFile, mode, treeUri)
+                val subNames = subMulti.savedFiles.map { it.fileName }
+                val allErrors = buildList {
+                    addAll(subMulti.errors)
+                    if (!embedErr.isNullOrBlank()) add(embedErr)
+                }
+                return savedVideo.copy(
+                    subtitleFileName = subNames.firstOrNull(),
+                    subtitleError = allErrors.joinToString("; ").ifBlank { null },
+                    subtitleFileNames = subNames,
+                    subtitleErrors = allErrors,
+                    embeddedSubtitleLabels = embeddedLabels,
+                    embedError = embedErr,
                 )
             }
-            return mediaResult
+
+            return saveOutputFile(context, localMediaFile, mode, treeUri)
         } finally {
             cancelledDirectIds.remove(processId)
             cancelledDirectIds.remove("${processId}_sub")
@@ -2788,11 +2905,6 @@ object ZarditEngine {
             }
         }
     }
-
-    data class SubtitleOutcome(
-        val saved: SaveResult? = null,
-        val error: String? = null,
-    )
 
     fun downloadSubtitleOnly(
         context: Context,
@@ -2805,6 +2917,7 @@ object ZarditEngine {
         useInstagramCookies: Boolean,
         treeUri: Uri?,
         processId: String,
+        autoSuffix: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ): SubtitleOutcome {
         val workDir = File(context.cacheDir, "zardit_sub_$processId").apply {
@@ -2824,12 +2937,126 @@ object ZarditEngine {
                 subtitleExt = subtitleExt,
                 useInstagramCookies = useInstagramCookies,
                 treeUri = treeUri,
+                autoSuffix = autoSuffix,
+                saveToOutput = true,
                 onProgress = onProgress,
             )
         } finally {
             cancelledDirectIds.remove(processId)
             workDir.deleteRecursively()
         }
+    }
+
+    fun downloadSubtitlesOnly(
+        context: Context,
+        url: String,
+        mediaFileName: String,
+        tracks: List<SubtitleTrackRequest>,
+        useInstagramCookies: Boolean,
+        treeUri: Uri?,
+        processId: String,
+        checkExisting: Boolean = true,
+        onProgress: (Float, String) -> Unit,
+    ): MultiSubtitleOutcome {
+        val workDir = File(context.cacheDir, "zardit_subs_$processId").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        return try {
+            downloadSubtitleTracks(
+                context = context,
+                url = url,
+                workDir = workDir,
+                processId = processId,
+                mediaFileName = mediaFileName,
+                tracks = tracks,
+                useInstagramCookies = useInstagramCookies,
+                treeUri = treeUri,
+                saveToOutput = true,
+                checkExisting = checkExisting,
+                onProgress = onProgress,
+            )
+        } finally {
+            cancelledDirectIds.remove(processId)
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun downloadSubtitleTracks(
+        context: Context,
+        url: String,
+        workDir: File,
+        processId: String,
+        mediaFileName: String,
+        tracks: List<SubtitleTrackRequest>,
+        useInstagramCookies: Boolean,
+        treeUri: Uri?,
+        saveToOutput: Boolean,
+        checkExisting: Boolean = false,
+        onProgress: (Float, String) -> Unit,
+    ): MultiSubtitleOutcome {
+        val manualLangs = tracks.filter { !it.isAuto }.map { it.lang.trim().lowercase(Locale.US) }.toSet()
+        val savedFiles = mutableListOf<SaveResult>()
+        val localTracks = mutableListOf<Pair<SubtitleTrackRequest, File>>()
+        val errors = mutableListOf<String>()
+        val existingFiles = mutableListOf<String>()
+
+        tracks.forEachIndexed { idx, req ->
+            if (processId in cancelledDirectIds) {
+                throw CancellationException("Download cancelled or paused.")
+            }
+            val cleanLang = req.lang.trim()
+            if (cleanLang.isEmpty()) return@forEachIndexed
+            val autoSuffix = req.isAuto && cleanLang.lowercase(Locale.US) in manualLangs
+
+            if (checkExisting && saveToOutput) {
+                val existing = findExistingSubtitle(
+                    context = context,
+                    mediaFileName = mediaFileName,
+                    subtitleLang = cleanLang,
+                    treeUri = treeUri,
+                    autoSuffix = autoSuffix,
+                )
+                if (existing != null) {
+                    existingFiles += existing
+                    return@forEachIndexed
+                }
+            }
+
+            val trackDir = File(workDir, "t_$idx").apply { mkdirs() }
+            val outcome = saveSubtitleSidecar(
+                context = context,
+                url = url,
+                workDir = trackDir,
+                processId = processId,
+                mediaFileName = mediaFileName,
+                subtitleLang = cleanLang,
+                subtitleAuto = req.isAuto,
+                subtitleUrl = req.url,
+                subtitleExt = req.ext,
+                useInstagramCookies = useInstagramCookies,
+                treeUri = treeUri,
+                autoSuffix = autoSuffix,
+                saveToOutput = saveToOutput,
+                onProgress = onProgress,
+            )
+            if (outcome.saved != null) {
+                savedFiles += outcome.saved
+            }
+            if (outcome.localFile != null) {
+                localTracks += req to outcome.localFile
+            }
+            if (outcome.error != null) {
+                errors += "${req.displayTitle}: ${outcome.error}"
+            }
+        }
+
+        return MultiSubtitleOutcome(
+            savedFiles = savedFiles,
+            localTracks = localTracks,
+            errors = errors,
+            existingFiles = existingFiles,
+        )
     }
 
     private fun executeYtDlpRequest(
@@ -2873,6 +3100,21 @@ object ZarditEngine {
         }
     }
 
+    private fun normalizeSubtitleToSrt(file: File): File {
+        if (!file.isFile || file.length() == 0L) return file
+        if (!file.extension.equals("vtt", ignoreCase = true)) return file
+        val srtText = runCatching {
+            ZarditParser.convertVttToSrt(file.readText(Charsets.UTF_8))
+        }.getOrDefault("")
+        if (srtText.isBlank()) return file
+        val srtFile = File(file.parentFile, "${file.nameWithoutExtension}.srt")
+        return runCatching {
+            srtFile.writeText(srtText, Charsets.UTF_8)
+            if (srtFile != file) file.delete()
+            srtFile
+        }.getOrDefault(file)
+    }
+
     private fun saveSubtitleSidecar(
         context: Context,
         url: String,
@@ -2885,6 +3127,8 @@ object ZarditEngine {
         subtitleExt: String?,
         useInstagramCookies: Boolean,
         treeUri: Uri?,
+        autoSuffix: Boolean = false,
+        saveToOutput: Boolean = true,
         onProgress: (Float, String) -> Unit,
     ): SubtitleOutcome {
         if (subtitleLang.isBlank() || mediaFileName.isBlank()) return SubtitleOutcome()
@@ -2895,7 +3139,8 @@ object ZarditEngine {
 
         var lastError: Throwable? = null
         if (!subtitleUrl.isNullOrBlank() && ZarditParser.isSafePublicUrl(subtitleUrl)) {
-            val directSubFile = File(workDir, "$mediaStem.$subtitleLang.$ext")
+            val targetName = ZarditParser.subtitleSidecarFileName(mediaStem, subtitleLang, ext, autoSuffix)
+            val directSubFile = File(workDir, targetName)
             val retryDelaysMs = longArrayOf(5_000L, 15_000L)
             for (attempt in 0..retryDelaysMs.size) {
                 directSubFile.delete()
@@ -2911,8 +3156,13 @@ object ZarditEngine {
                     )
                 }.exceptionOrNull()
                 if (attemptErr == null && directSubFile.isFile && directSubFile.length() > 0L) {
-                    val saved = saveOutputFile(context, directSubFile, DownloadMode.VIDEO, treeUri)
-                    return SubtitleOutcome(saved = saved)
+                    val prepared = normalizeSubtitleToSrt(directSubFile)
+                    val saved = if (saveToOutput) {
+                        saveOutputFile(context, prepared, DownloadMode.VIDEO, treeUri)
+                    } else {
+                        null
+                    }
+                    return SubtitleOutcome(saved = saved, localFile = prepared)
                 }
                 directSubFile.delete()
                 if (attemptErr is CancellationException) throw attemptErr
@@ -2964,13 +3214,25 @@ object ZarditEngine {
                     file.extension.lowercase(Locale.US) in ZarditParser.subtitleExtPriority
             } ?: return@runCatching SubtitleOutcome(error = "No $subtitleLang subtitles were returned for this video.")
 
-            val normalizedFile = if (ZarditParser.matchesExistingSubtitleName(written.name, mediaFileName, subtitleLang)) {
+            val desiredName = ZarditParser.subtitleSidecarFileName(
+                mediaStem = mediaStem,
+                subtitleLang = subtitleLang,
+                ext = written.extension.lowercase(Locale.US),
+                autoSuffix = autoSuffix,
+            )
+            val normalizedNameFile = if (written.name == desiredName) {
                 written
             } else {
-                val target = File(subDir, "$mediaStem.$subtitleLang.${written.extension.lowercase(Locale.US)}")
+                val target = File(subDir, desiredName)
                 if (written.renameTo(target)) target else written
             }
-            SubtitleOutcome(saved = saveOutputFile(context, normalizedFile, DownloadMode.VIDEO, treeUri))
+            val prepared = normalizeSubtitleToSrt(normalizedNameFile)
+            val saved = if (saveToOutput) {
+                saveOutputFile(context, prepared, DownloadMode.VIDEO, treeUri)
+            } else {
+                null
+            }
+            SubtitleOutcome(saved = saved, localFile = prepared)
         }.getOrElse { err ->
             if (err is CancellationException) throw err
             val friendly = ZarditParser.friendlySubtitleError(
@@ -2988,7 +3250,6 @@ object ZarditEngine {
         mode: DownloadMode,
         videoHeight: Int?,
         audioOption: AudioOption?,
-        treeUri: Uri?,
         processId: String,
         workDir: File,
         qTag: String,
@@ -3003,7 +3264,7 @@ object ZarditEngine {
         artistName: String?,
         customMediaId: String?,
         onProgress: (Float, String) -> Unit,
-    ): SaveResult {
+    ): File {
         fun muxOrFallback(vidFile: File, audFile: File, outFile: File) {
             try {
                 NativeMuxer.muxMp4(vidFile, audFile, outFile)
@@ -3050,10 +3311,10 @@ object ZarditEngine {
                         artist = artistName,
                     )
                 ) {
-                    return saveOutputFile(context, mp3Out, mode, treeUri)
+                    return mp3Out
                 }
             }
-            return saveOutputFile(context, srcFile, mode, treeUri)
+            return srcFile
         }
 
         if (!directVideoUrl.isNullOrBlank() && mode == DownloadMode.VIDEO && (!needsAudioMux || !directAudioUrl.isNullOrBlank())) {
@@ -3069,7 +3330,7 @@ object ZarditEngine {
             } else {
                 downloadDirectHttp(directVideoUrl, outFile, 5f, 92f, processId = processId, allowResume = isResume, onProgress = onProgress)
             }
-            return saveOutputFile(context, outFile, mode, treeUri)
+            return outFile
         }
 
         val titleTemplate = if (!safePrefix.isNullOrBlank()) safePrefix else "%(title).65B"
@@ -3122,10 +3383,10 @@ object ZarditEngine {
                         artist = artistName,
                     )
                 ) {
-                    return saveOutputFile(context, mp3Out, mode, treeUri)
+                    return mp3Out
                 }
             }
-            return saveOutputFile(context, outputFile, mode, treeUri)
+            return outputFile
         }
 
         // Video mode (no FFmpeg):
@@ -3143,7 +3404,7 @@ object ZarditEngine {
             val out = workDir.listFiles()
                 ?.filter { it.isFile && it.length() > 1024L && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                 ?.maxByOrNull { it.length() }
-            if (out != null) return saveOutputFile(context, out, mode, treeUri)
+            if (out != null) return out
         }
 
         if (needsAudioMux || (formatId.isNullOrBlank() && h > 720)) {
@@ -3176,7 +3437,7 @@ object ZarditEngine {
                     val finalName = "${safePrefix ?: "Video"} [$qTag] [$mediaId].mp4"
                     val muxedOut = File(workDir, finalName)
                     muxOrFallback(vidTemp, audTemp, muxedOut)
-                    saveOutputFile(context, muxedOut, mode, treeUri)
+                    muxedOut
                 } else {
                     null
                 }
@@ -3205,7 +3466,7 @@ object ZarditEngine {
             ?.maxByOrNull { it.length() }
             ?: error("Download finished, but the output file was empty or missing.")
 
-        return saveOutputFile(context, outputFile, mode, treeUri)
+        return outputFile
     }
 
     fun deleteSavedFile(context: Context, contentUriStr: String?): Boolean {

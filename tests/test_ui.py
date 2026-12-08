@@ -1600,16 +1600,27 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertFalse(self.window.subtitle_drawer.isHidden())
         self.assertTrue(self.window.subtitle_search_input.isHidden())
 
-        # Selecting manual 'en' vs auto 'en' vs auto 'de' updates selection and collapses drawer
+        # Toggling manual 'en' and auto 'en' keeps drawer open for multi-selection
         self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(1))
+        self.assertEqual(self.window.selected_subtitles(), [("en", False)])
         self.assertEqual(self.window.selected_subtitle(), ("en", False))
-        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertFalse(self.window.subtitle_drawer.isHidden())
         self.assertIn("Manual", self.window.subtitle_toggle_btn.text())
+        self.assertEqual(self.window.subtitle_workflow_mode(), "video_with_subs")
 
-        self.window.subtitle_toggle_btn.click()
         self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(2))
-        self.assertEqual(self.window.selected_subtitle(), ("en", True))
-        self.assertIn("Auto", self.window.subtitle_toggle_btn.text())
+        self.assertEqual(self.window.selected_subtitles(), [("en", False), ("en", True)])
+        self.assertIn("2 subtitles", self.window.subtitle_toggle_btn.text())
+
+        # Clicking row 1 again deselects manual 'en', leaving auto 'en'
+        self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(1))
+        self.assertEqual(self.window.selected_subtitles(), [("en", True)])
+
+        # Clicking "None (video only)" clears selection and collapses drawer
+        self.window._on_subtitle_item_clicked(self.window.subtitle_list.item(0))
+        self.assertEqual(self.window.selected_subtitles(), [])
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertEqual(self.window.subtitle_workflow_mode(), "video_only")
 
         self.window.select_subtitle("de", True)
         self.assertEqual(self.window.selected_subtitle(), ("de", True))
@@ -1748,6 +1759,248 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertTrue(ok)
         cli_hist.assert_called_once()
         self.assertIn("Subtitles Failed", buf2.getvalue())
+
+    def test_c11_multi_subtitles_modes_partial_failure_embedding_and_cancellation(self):
+        import json
+        import shutil
+        import subprocess
+        from yt_dlp.utils import DownloadError as YtdlpDownloadError
+
+        info = {
+            "id": "advSub99",
+            "title": "Advanced Subtitles Test",
+            "uploader": "Creator",
+            "duration": 10,
+            "subtitles": {
+                "en": [{"ext": "srt", "name": "English"}],
+                "es": [{"ext": "vtt", "name": "Spanish"}],
+            },
+            "automatic_captions": {
+                "en": [{"ext": "vtt", "name": "English"}],
+                "de": [{"ext": "vtt", "name": "German"}],
+                "fr": [{"ext": "vtt", "name": "French"}],
+            },
+            "formats": [
+                {
+                    "format_id": "18",
+                    "ext": "mp4",
+                    "height": 360,
+                    "vcodec": "avc1.42001E",
+                    "acodec": "mp4a.40.2",
+                    "filesize": 2000,
+                }
+            ],
+        }
+
+        # 1. Subtitles Only mode works WITHOUT FFmpeg and WITHOUT downloading/processing video
+        sub_only_dir = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(sub_only_dir, ignore_errors=True))
+
+        seen_sub_only_opts = []
+
+        def fake_sub_only_run(options, url, passed_info):
+            seen_sub_only_opts.append(dict(options))
+            assert options.get("skip_download") is True
+            out_dir = Path(options["paths"]["home"])
+            stem = "Advanced Subtitles Test [advSub99]"
+            langs = options.get("subtitleslangs") or []
+            if langs == [r"^en$"] and options.get("writesubtitles"):
+                (out_dir / f"{stem}.en.srt").write_text(
+                    "1\n00:00:00,000 --> 00:00:01,000\nManual EN\n", encoding="utf-8"
+                )
+            elif langs == [r"^en$"] and options.get("writeautomaticsub"):
+                (out_dir / f"{stem}.en.vtt").write_text(
+                    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nAuto EN\n", encoding="utf-8"
+                )
+            elif langs == [r"^fr$"]:
+                raise YtdlpDownloadError("HTTP Error 429: Too Many Requests")
+
+        with mock.patch("downloader.shutil.which", return_value=None), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (0, 0)), \
+                mock.patch("downloader._run_once", side_effect=fake_sub_only_run):
+            res_sub_only = downloader.download_subtitles(
+                "https://www.youtube.com/watch?v=advSub99",
+                [("en", False), ("en", True), ("fr", True)],
+                output_dir=sub_only_dir,
+                info=info,
+            )
+
+        self.assertEqual(res_sub_only.status, "completed")
+        self.assertEqual(len(seen_sub_only_opts), 5)  # 1 en manual + 1 en auto + 3 fr retries
+        self.assertTrue(all(o.get("skip_download") for o in seen_sub_only_opts))
+        self.assertEqual(
+            sorted(p.name for p in res_sub_only.subtitle_paths),
+            [
+                "Advanced Subtitles Test [advSub99].en.auto.srt",
+                "Advanced Subtitles Test [advSub99].en.srt",
+            ],
+        )
+        self.assertEqual(len(res_sub_only.subtitle_errors), 1)
+        self.assertIn("French (fr) · Auto", res_sub_only.subtitle_errors[0][0])
+        self.assertIn("429", res_sub_only.subtitle_errors[0][1])
+        self.assertFalse((sub_only_dir / "Advanced Subtitles Test [360p] [advSub99].mp4").exists())
+
+        # All tracks failing in Subtitles Only raises DownloadError with separate failures
+        with mock.patch("downloader.shutil.which", return_value=None), \
+                mock.patch("downloader.SUBTITLE_429_DELAYS", (0, 0)), \
+                mock.patch("downloader._run_once", side_effect=YtdlpDownloadError("HTTP Error 403: Forbidden")):
+            with self.assertRaises(downloader.DownloadError) as ctx:
+                downloader.download_subtitles(
+                    "https://www.youtube.com/watch?v=advSub99",
+                    [("fr", True), ("de", True)],
+                    output_dir=sub_only_dir,
+                    info=info,
+                )
+            self.assertIn("French", str(ctx.exception))
+            self.assertIn("German", str(ctx.exception))
+
+        # 2. Real FFmpeg soft-subtitle embedding integration test (embed & both)
+        ffmpeg_bin = shutil.which("ffmpeg")
+        ffprobe_bin = shutil.which("ffprobe")
+        if ffmpeg_bin and ffprobe_bin:
+            embed_dir = Path(tempfile.mkdtemp()).resolve()
+            self.addCleanup(lambda: __import__("shutil").rmtree(embed_dir, ignore_errors=True))
+            sample_mp4 = embed_dir / "Advanced Subtitles Test [360p] [advSub99].mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+                    "-t", "1", "-c:v", "libx264", "-c:a", "aac",
+                    str(sample_mp4),
+                ],
+                check=True,
+            )
+            base_mp4_bytes = sample_mp4.read_bytes()
+
+            def fake_embed_dl(options, url, passed_info):
+                if not options.get("skip_download"):
+                    sample_mp4.write_bytes(base_mp4_bytes)
+                    return
+                out_dir = Path(options["paths"]["home"])
+                stem = sample_mp4.stem
+                if options.get("writesubtitles"):
+                    (out_dir / f"{stem}.en.srt").write_text(
+                        "1\n00:00:00,000 --> 00:00:00,900\nManual EN\n", encoding="utf-8"
+                    )
+                elif options.get("writeautomaticsub"):
+                    (out_dir / f"{stem}.en.srt").write_text(
+                        "1\n00:00:00,000 --> 00:00:00,900\nAuto EN\n", encoding="utf-8"
+                    )
+
+            with mock.patch("downloader._run_once", side_effect=fake_embed_dl):
+                res_embed = downloader.download_video(
+                    "https://www.youtube.com/watch?v=advSub99",
+                    360,
+                    output_dir=embed_dir,
+                    info=info,
+                    subtitles=[("en", False), ("en", True)],
+                    subtitle_delivery="embed",
+                )
+            self.assertEqual(res_embed.status, "completed")
+            self.assertEqual(res_embed.subtitle_paths, [])
+            self.assertEqual(len(res_embed.embedded_subtitles), 2)
+            self.assertIsNone(res_embed.embed_error)
+            self.assertFalse((embed_dir / f"{sample_mp4.stem}.en.srt").exists())
+            self.assertFalse((embed_dir / f"{sample_mp4.stem}.en.auto.srt").exists())
+
+            probe = subprocess.run(
+                [ffprobe_bin, "-v", "error", "-show_streams", "-of", "json", str(sample_mp4)],
+                capture_output=True, text=True, check=True,
+            )
+            streams = json.loads(probe.stdout)["streams"]
+            sub_streams = [s for s in streams if s.get("codec_type") == "subtitle"]
+            self.assertEqual(len(sub_streams), 2)
+            self.assertEqual([s.get("codec_name") for s in sub_streams], ["mov_text", "mov_text"])
+            self.assertEqual([s.get("tags", {}).get("language") for s in sub_streams], ["eng", "eng"])
+
+            # "both" saves .srt files AND embeds into MP4
+            with mock.patch("downloader._run_once", side_effect=fake_embed_dl):
+                res_both = downloader.download_video(
+                    "https://www.youtube.com/watch?v=advSub99",
+                    360,
+                    output_dir=embed_dir,
+                    info=info,
+                    subtitles=[("en", False), ("en", True)],
+                    subtitle_delivery="both",
+                )
+            self.assertEqual(res_both.status, "completed")
+            self.assertEqual(len(res_both.subtitle_paths), 2)
+            self.assertEqual(len(res_both.embedded_subtitles), 2)
+            self.assertTrue((embed_dir / f"{sample_mp4.stem}.en.srt").is_file())
+            self.assertTrue((embed_dir / f"{sample_mp4.stem}.en.auto.srt").is_file())
+
+        # 3. Cancellation mid-multi-track preserves already completed track
+        cancel_dir = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(cancel_dir, ignore_errors=True))
+        cancel_ev = threading.Event()
+
+        def fake_cancel_second_track(options, url, passed_info):
+            out_dir = Path(options["paths"]["home"])
+            stem = "Advanced Subtitles Test [advSub99]"
+            langs = options.get("subtitleslangs") or []
+            if langs == [r"^en$"]:
+                (out_dir / f"{stem}.en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOK\n", encoding="utf-8")
+                cancel_ev.set()
+            else:
+                raise AssertionError("Should not run 2nd track after cancel")
+
+        with mock.patch("downloader.shutil.which", return_value=None), \
+                mock.patch("downloader._run_once", side_effect=fake_cancel_second_track):
+            res_cancel = downloader.download_subtitles(
+                "https://www.youtube.com/watch?v=advSub99",
+                [("en", False), ("de", True)],
+                output_dir=cancel_dir,
+                info=info,
+                cancel=cancel_ev,
+            )
+        self.assertEqual(res_cancel.status, "cancelled")
+        self.assertEqual(len(res_cancel.subtitle_paths), 1)
+        self.assertTrue((cancel_dir / "Advanced Subtitles Test [advSub99].en.srt").is_file())
+
+        # 4. GUI 3-mode workflow (Video Only / Video + Subtitles / Subtitles Only) & delivery pills
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+        self.window.url = "https://www.youtube.com/watch?v=advSub99"
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.assertEqual(self.window.subtitle_workflow_mode(), "video_only")
+        self.assertFalse(self.window.format_list.isHidden())
+        self.assertTrue(self.window.subtitle_delivery_row.isHidden())
+
+        self.window._set_subtitle_workflow_mode("video_with_subs")
+        self.assertFalse(self.window.subtitle_delivery_row.isHidden())
+        self.window.select_subtitles([("en", False), ("en", True)])
+        self.assertEqual(self.window.selected_subtitles(), [("en", False), ("en", True)])
+        self.window._set_subtitle_delivery("both")
+        self.assertEqual(self.window.subtitle_delivery_mode(), "both")
+
+        self.window._set_subtitle_workflow_mode("subtitles_only")
+        self.assertTrue(self.window.format_list.isHidden())
+        self.assertTrue(self.window.subtitle_delivery_row.isHidden())
+
+        # 5. CLI multi-select, mode selection, and Subtitles Only workflow
+        out_cli = io.StringIO()
+        c_cli = Console(file=out_cli, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", c_cli), \
+                mock.patch.object(main, "prompt_line", return_value="en, en:auto, 5"):
+            picked = main.select_subtitle_tracks(info)
+        self.assertEqual(picked, [("en", False), ("en", True), ("de", True)])
+
+        out_mode = io.StringIO()
+        c_mode = Console(file=out_mode, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", c_mode), \
+                mock.patch.object(main, "show_video_card"), \
+                mock.patch.object(main, "select_video_subtitle_mode", return_value="subtitles_only"), \
+                mock.patch.object(main, "select_subtitle_tracks", return_value=[("en", False)]), \
+                mock.patch.object(main, "confirm", return_value=True), \
+                mock.patch.object(main, "offer_open_folder"), \
+                mock.patch.object(main, "show_quality_table") as q_tbl, \
+                mock.patch.object(main, "run_download", return_value=True) as run_dl:
+            main._handle_single_info("video", "https://www.youtube.com/watch?v=advSub99", info)
+        q_tbl.assert_not_called()
+        run_dl.assert_called_once()
+        self.assertEqual(run_dl.call_args.kwargs["kind"], "subtitles")
+        self.assertEqual(run_dl.call_args.kwargs["subtitles"], [("en", False)])
 
 
 class TerminalUiTests(unittest.TestCase):

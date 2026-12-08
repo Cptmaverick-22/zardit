@@ -145,7 +145,7 @@ def add_history_entry(
         "title": str(title or file_obj.stem or "Untitled"),
         "channel": str(channel or ""),
         "platform": str(platform or ""),
-        "kind": kind if kind in ("video", "audio", "image") else "video",
+        "kind": kind if kind in ("video", "audio", "image", "subtitles") else "video",
         "quality": str(quality or ""),
         "file_path": resolved,
         "folder": str(file_obj.parent),
