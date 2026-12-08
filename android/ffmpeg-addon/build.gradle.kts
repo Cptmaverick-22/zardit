@@ -19,8 +19,8 @@ android {
     applicationId = "io.github.cptmaverick_22.zardit.ffmpeg"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "1.6.5"
+    versionCode = 12
+    versionName = "1.7.0"
   }
 
   signingConfigs {

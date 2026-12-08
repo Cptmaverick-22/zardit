@@ -52,6 +52,7 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
 
 ### Downloading & Formats
 - **Video as MP4** — Clean, deduplicated resolution list with estimated file sizes per stream (including probed direct-stream size estimates).
+- **Time-Range Clip Downloads (Desktop, CLI & Android)** — Optionally specify **Start** and **End** timestamps (`MM:SS` or `HH:MM:SS`) to download a trimmed clip of a single video or audio track without touching full-length files; Desktop uses lossless stream copy when keyframe-aligned and re-encodes mid-GOP only when needed, CLI supports `--start`/`--end`, and Android trims natively with Media3.
 - **Advanced Subtitle Workflows (Desktop, CLI & Android)** — Select **multiple subtitle tracks** simultaneously across languages while keeping **Manual** and **Auto** tracks independent (auto-translated `tlang=` duplicates filtered out). Choose from three modes:
   - **Video Only** — Standard MP4 download.
   - **Video + Subtitles** — Save **Separate `.srt`** sidecars, **Embed in MP4** (`mov_text` soft subtitles via FFmpeg), or **Both**.
@@ -223,7 +224,7 @@ python zardit_app.py
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v1.6.5 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v1.7.0 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │
@@ -429,7 +430,7 @@ cd android
 Priorities may shift as upstream platforms change; listed items are goals rather than commitments:
 
 - Gradual modularization of `downloader.py` and `ZarditEngine.kt` for safer per-platform maintenance
-- Time-range clip / trim workflows for videos and audio
+- Playlist/carousel selection polish across Desktop and Android
 - Expanded Android backup exclusions and UI/instrumentation test coverage
 
 ## 📜 Legal and Responsible Use
