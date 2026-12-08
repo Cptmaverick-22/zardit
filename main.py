@@ -1,5 +1,6 @@
 """Zardit - modern terminal interface (Rich)."""
 
+import argparse
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ from zardit_core.formats import (
     SUBTITLE_MODE_VIDEO_ONLY,
     SUBTITLE_MODE_VIDEO_WITH_SUBS,
     is_image_gallery_entries,
+    parse_clip_timestamp,
+    validate_clip_range,
 )
 
 from rich import box
@@ -1154,6 +1157,8 @@ def run_download(
     subtitle_auto=False,
     subtitles=None,
     subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
+    start_time=None,
+    end_time=None,
 ):
     """Run one download and print the outcome.
 
@@ -1166,6 +1171,15 @@ def run_download(
     console.print()
 
     selections = normalize_subtitle_selections(subtitles, subtitle_lang, subtitle_auto)
+    clip_range, clip_err = validate_clip_range(
+        start_time,
+        end_time,
+        duration_seconds=(info or {}).get("duration") if isinstance(info, dict) else None,
+    )
+    if clip_err:
+        show_error(clip_err)
+        return False
+
     try:
         kwargs = {"info": info, "reporter": RichReporter()}
         if kind == "subtitles":
@@ -1174,6 +1188,9 @@ def run_download(
             if kind == "video" and selections:
                 kwargs["subtitles"] = selections
                 kwargs["subtitle_delivery"] = subtitle_delivery
+            if kind in ("video", "audio") and clip_range is not None:
+                kwargs["start_time"] = clip_range.start_label
+                kwargs["end_time"] = clip_range.end_label
             result = function(url, setting, **kwargs)
     except DownloadError as error:
         show_error(error)
@@ -1216,6 +1233,8 @@ def run_download(
         if result.file_path is not None:
             summary = summarize_video(info)
             q_label = choice_text(kind, len(sub_paths) if kind == "subtitles" else setting)
+            if clip_range is not None:
+                q_label = f"{q_label} ({clip_range.start_label}-{clip_range.end_label})"
             add_history_entry(
                 title=summary.title,
                 file_path=result.file_path,
@@ -1223,7 +1242,7 @@ def run_download(
                 quality=q_label,
                 channel=summary.channel,
                 video_id=info.get("id", ""),
-                duration=summary.duration,
+                duration=clip_range.duration_seconds if clip_range is not None else summary.duration,
                 platform=detect_platform(url),
             )
         if failure_lines:
@@ -1346,6 +1365,69 @@ def inspect_single(kind):
     _handle_single_info(kind, url, info)
 
 
+_CLIP_CANCEL = object()
+_CLI_PRESET_CLIP = (None, None)
+
+
+def select_clip_range(duration_seconds=None, preset_start=None, preset_end=None):
+    """Prompt optionally for clip start/end times (MM:SS or HH:MM:SS).
+
+    Returns (start_text, end_text), (None, None) for full-length downloads,
+    or _CLIP_CANCEL if the user cancels.
+    """
+
+    if preset_start or preset_end:
+        clip, err = validate_clip_range(
+            preset_start, preset_end, duration_seconds=duration_seconds
+        )
+        if err:
+            show_error(err)
+            return _CLIP_CANCEL
+        return (clip.start_label, clip.end_label) if clip is not None else (None, None)
+
+    print_section("Clip Range (Optional)")
+    dur_note = (
+        f"Source duration: {format_duration(duration_seconds)}"
+        if duration_seconds
+        else "Source duration unknown"
+    )
+    print_line(f"[muted]{escape(dur_note)} · Formats: MM:SS or HH:MM:SS[/]")
+
+    while True:
+        start_in = prompt_line(
+            "Start time",
+            hint="Enter = full length, MM:SS / HH:MM:SS, Q = cancel",
+        )
+        if start_in.lower() == "q":
+            return _CLIP_CANCEL
+        if not start_in:
+            return (None, None)
+
+        try:
+            start_sec = parse_clip_timestamp(start_in)
+        except ValueError as err:
+            print_line(f"[error]{escape(str(err))}[/]")
+            continue
+
+        if duration_seconds and start_sec is not None and start_sec >= duration_seconds:
+            print_line(
+                f"[error]Start time exceeds duration ({escape(format_duration(duration_seconds))}).[/]"
+            )
+            continue
+
+        end_in = prompt_line("End time", hint="MM:SS / HH:MM:SS, Q = cancel")
+        if end_in.lower() == "q":
+            return _CLIP_CANCEL
+
+        clip, err = validate_clip_range(
+            start_in, end_in, duration_seconds=duration_seconds
+        )
+        if err:
+            print_line(f"[error]{escape(err)}[/]")
+            continue
+        return (clip.start_label, clip.end_label)
+
+
 def _handle_single_info(kind, url, info):
     """Present fetched or offline-parsed single video/audio/image/subtitles options."""
 
@@ -1433,12 +1515,29 @@ def _handle_single_info(kind, url, info):
             print_line("[warning]Cancelled.[/]")
             return
 
+    clip_start, clip_end = (None, None)
+    if kind in ("video", "audio"):
+        clip_choice = select_clip_range(
+            duration_seconds=info.get("duration") if isinstance(info, dict) else None,
+            preset_start=_CLI_PRESET_CLIP[0],
+            preset_end=_CLI_PRESET_CLIP[1],
+        )
+        if clip_choice is _CLIP_CANCEL:
+            print_line("[warning]Cancelled.[/]")
+            return
+        clip_start, clip_end = clip_choice
+
     sub_desc = ""
     if selections:
         labels = ", ".join(subtitle_track_display(l, a) for l, a in selections)
         sub_desc = f" + subtitles ({labels}; {delivery})"
+    clip_desc = ""
+    if clip_start and clip_end:
+        clip_obj, _ = validate_clip_range(clip_start, clip_end)
+        if clip_obj is not None:
+            clip_desc = f" · Clip {clip_obj.start_label} → {clip_obj.end_label} ({clip_obj.duration_label})"
     print_line(
-        f"\n[muted]Selected:[/] [accent.bold]{choice_text(kind, setting)}{escape(sub_desc)}[/]"
+        f"\n[muted]Selected:[/] [accent.bold]{choice_text(kind, setting)}{escape(sub_desc)}{escape(clip_desc)}[/]"
     )
 
     if not confirm("Start download?"):
@@ -1453,6 +1552,8 @@ def _handle_single_info(kind, url, info):
         kind=kind,
         subtitles=selections,
         subtitle_delivery=delivery,
+        start_time=clip_start,
+        end_time=clip_end,
     ):
         remember_setting(key, setting)
         offer_open_folder()
@@ -1994,22 +2095,167 @@ def main():
         console.input("\n  [muted]Press Enter to return to the menu…[/]")
 
 
-def run():
-    setup_logging()
+def build_cli_parser():
+    """Build the command-line argument parser for Zardit CLI."""
 
-    if "--diagnostics" in sys.argv:
-        print(diagnostics_text())
-        return
+    parser = argparse.ArgumentParser(
+        prog="zardit-cli",
+        description="Zardit — privacy-conscious media downloader (Terminal UI & direct clip CLI).",
+        epilog=(
+            "Timestamp formats for --start and --end:\n"
+            "  MM:SS     e.g. 01:30 (1 minute 30 seconds)\n"
+            "  HH:MM:SS  e.g. 00:01:30 or 01:15:00\n"
+            "Both --start and --end must be supplied together (with end > start), "
+            "or omit both for a normal full-length download."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--theme",
+        choices=("auto", "system", "light", "dark"),
+        default=None,
+        help="Terminal color theme override.",
+    )
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Print redacted system and configuration diagnostics and exit.",
+    )
+    parser.add_argument(
+        "--url",
+        default=None,
+        help="Media URL for direct download without entering the interactive menu.",
+    )
+    parser.add_argument(
+        "--kind",
+        choices=("video", "audio"),
+        default="video",
+        help="Download type when --url is specified (default: video).",
+    )
+    parser.add_argument(
+        "--quality",
+        default=None,
+        help="Video resolution (e.g. 720, 1080) or audio bitrate (original, 128, 192, 256, 320).",
+    )
+    parser.add_argument(
+        "--start",
+        default=None,
+        metavar="TIME",
+        help="Optional clip start time in MM:SS or HH:MM:SS format (e.g. 00:30 or 00:01:30).",
+    )
+    parser.add_argument(
+        "--end",
+        default=None,
+        metavar="TIME",
+        help="Optional clip end time in MM:SS or HH:MM:SS format (e.g. 01:45 or 00:02:15).",
+    )
+    return parser
 
-    cli_theme = parse_cli_theme(sys.argv[1:])
-    if cli_theme is not None:
-        refresh_console(cli_theme)
+
+def _resolve_direct_setting(kind, quality_arg, info):
+    settings = load_settings()
+    if kind == "audio":
+        if quality_arg is not None:
+            raw = str(quality_arg).strip().lower()
+            if raw == "original":
+                return "original"
+            if raw.isdigit() and int(raw) in AUDIO_CHOICES:
+                return int(raw)
+            raise DownloadError("Unsupported --quality for audio. Use original, 128, 192, 256, or 320.")
+        return settings.get("audio_bitrate") or AUDIO_CHOICES[0]
+
+    qualities = [opt.value for opt in video_format_options(info)]
+    if not qualities:
+        raise DownloadError("No downloadable video qualities found for this URL.")
+    if quality_arg is not None:
+        raw = str(quality_arg).strip().lower().rstrip("p")
+        if not raw.isdigit():
+            raise DownloadError("Unsupported --quality for video. Use a resolution like 720 or 1080.")
+        req_q = int(raw)
+        if req_q in qualities:
+            return req_q
+        lower_or_eq = [q for q in qualities if q <= req_q]
+        return lower_or_eq[0] if lower_or_eq else qualities[0]
+    default_q = settings.get("video_quality")
+    return default_q if default_q in qualities else qualities[0]
+
+
+def run_direct_cli(args):
+    """Execute a direct CLI download (used when --url is supplied)."""
+
+    check_requirements()
+    clip, clip_err = validate_clip_range(args.start, args.end)
+    if clip_err:
+        show_error(clip_err)
+        return 2
 
     try:
+        with console.status("  [accent]Fetching media information…[/]"):
+            info = fetch_video_info(args.url)
+    except DownloadError as error:
+        show_error(error)
+        return 1
+
+    if args.start or args.end:
+        clip, clip_err = validate_clip_range(
+            args.start, args.end, duration_seconds=info.get("duration")
+        )
+        if clip_err:
+            show_error(clip_err)
+            return 2
+
+    try:
+        setting = _resolve_direct_setting(args.kind, args.quality, info)
+    except DownloadError as error:
+        show_error(error)
+        return 2
+
+    function = download_audio if args.kind == "audio" else download_video
+    ok = run_download(
+        function,
+        args.url,
+        setting,
+        info,
+        kind=args.kind,
+        start_time=clip.start_label if clip is not None else None,
+        end_time=clip.end_label if clip is not None else None,
+    )
+    return 0 if ok else 1
+
+
+def run(argv=None):
+    global _CLI_PRESET_CLIP
+    setup_logging()
+
+    parser = build_cli_parser()
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.diagnostics:
+        print(diagnostics_text())
+        return 0
+
+    if args.theme is not None:
+        refresh_console(normalize_theme_mode(args.theme))
+
+    if args.start is not None or args.end is not None:
+        _, clip_err = validate_clip_range(args.start, args.end)
+        if clip_err:
+            show_error(clip_err)
+            return 2
+
+    if args.url:
+        return run_direct_cli(args)
+
+    _CLI_PRESET_CLIP = (args.start, args.end)
+    try:
         main()
+        return 0
 
     except (KeyboardInterrupt, EOFError):
         print("\n\nApplication interrupted. Goodbye!")
+        return 0
+    finally:
+        _CLI_PRESET_CLIP = (None, None)
 
 
 if __name__ == "__main__":

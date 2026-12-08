@@ -78,7 +78,11 @@ def main(argv=None):
     configure_ssl_certificates()
     args = list(sys.argv[1:] if argv is None else argv)
 
-    if _launched_as_cli() or "--cli" in args or "--diagnostics" in args:
+    cli_flags = {"--cli", "--diagnostics", "--help", "-h", "--url", "--start", "--end"}
+    if _launched_as_cli() or any(
+        arg in cli_flags or arg.startswith(("--url=", "--start=", "--end="))
+        for arg in args
+    ):
         if "--cli" in args and not _launched_as_cli():
             os.environ["ZARDIT_CLI_MODE"] = "1"
         cleaned = [arg for arg in args if arg != "--cli"]

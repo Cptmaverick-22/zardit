@@ -60,6 +60,14 @@ class FfmpegAddonProvider : ContentProvider() {
         val bitrate = if (rawBitrate in ALLOWED_BITRATES) rawBitrate else 192
         val title = sanitizeMetadata(extras.getString(KEY_TITLE))
         val artist = sanitizeMetadata(extras.getString(KEY_ARTIST))
+        val clipStartSec = extras.getInt(KEY_CLIP_START_SEC, -1)
+        val clipEndSec = extras.getInt(KEY_CLIP_END_SEC, -1)
+        val hasClip = clipStartSec >= 0 && clipEndSec > clipStartSec
+        val clipArgs = if (hasClip) {
+            listOf("-ss", clipStartSec.toString(), "-t", (clipEndSec - clipStartSec).toString())
+        } else {
+            emptyList()
+        }
 
         val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
         return try {
@@ -79,7 +87,9 @@ class FfmpegAddonProvider : ContentProvider() {
             if (coverFile != null) {
                 val cmdWithCover = buildList {
                     add(bin.absolutePath)
-                    addAll(listOf("-y", "-i", inputFile.absolutePath, "-i", coverFile.absolutePath))
+                    add("-y")
+                    addAll(clipArgs)
+                    addAll(listOf("-i", inputFile.absolutePath, "-i", coverFile.absolutePath))
                     addAll(listOf("-map", "0:a:0", "-map", "1:v:0"))
                     addAll(listOf("-c:a", "libmp3lame", "-b:a", "${bitrate}k"))
                     addAll(listOf("-c:v", "mjpeg", "-id3v2_version", "3"))
@@ -97,7 +107,9 @@ class FfmpegAddonProvider : ContentProvider() {
             if (!ok) {
                 val cmdAudioOnly = buildList {
                     add(bin.absolutePath)
-                    addAll(listOf("-y", "-i", inputFile.absolutePath, "-vn"))
+                    add("-y")
+                    addAll(clipArgs)
+                    addAll(listOf("-i", inputFile.absolutePath, "-vn"))
                     addAll(listOf("-c:a", "libmp3lame", "-b:a", "${bitrate}k", "-id3v2_version", "3"))
                     if (!title.isNullOrBlank()) addAll(listOf("-metadata", "title=$title"))
                     if (!artist.isNullOrBlank()) addAll(listOf("-metadata", "artist=$artist"))
@@ -347,6 +359,8 @@ class FfmpegAddonProvider : ContentProvider() {
         const val KEY_SUBTITLE_EXTS = "subtitle_exts"
         const val KEY_SUBTITLE_LANGS = "subtitle_langs"
         const val KEY_SUBTITLE_TITLES = "subtitle_titles"
+        const val KEY_CLIP_START_SEC = "clip_start_sec"
+        const val KEY_CLIP_END_SEC = "clip_end_sec"
 
         private val ALLOWED_BITRATES = setOf(128, 192, 256, 320)
         private val MOV_TEXT_ENCODER_REGEX = Regex("""(?m)^\s*S\S*\s+mov_text\b""")

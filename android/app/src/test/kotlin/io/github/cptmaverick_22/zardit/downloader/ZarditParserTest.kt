@@ -452,4 +452,73 @@ class ZarditParserTest {
         assertTrue("Timed out" in ZarditParser.friendlySubtitleError("Socket timed out"))
         assertEquals("Could not download subtitles.", ZarditParser.friendlySubtitleError("   "))
     }
+
+    @Test
+    fun parseClipTimestamp_andValidateClipRange_handleValidMalformedAndDurationBounds() {
+        assertNull(ZarditParser.parseClipTimestamp(null))
+        assertNull(ZarditParser.parseClipTimestamp(""))
+        assertNull(ZarditParser.parseClipTimestamp("   "))
+        assertEquals(0, ZarditParser.parseClipTimestamp("00:00"))
+        assertEquals(5, ZarditParser.parseClipTimestamp("0:05"))
+        assertEquals(90, ZarditParser.parseClipTimestamp("01:30"))
+        assertEquals(4500, ZarditParser.parseClipTimestamp("75:00"))
+        assertEquals(3723, ZarditParser.parseClipTimestamp("01:02:03"))
+        assertEquals("01:30", ZarditParser.formatClipTimestamp(90))
+        assertEquals("01:02:03", ZarditParser.formatClipTimestamp(3723))
+        assertEquals("00m10s-01m30s", ZarditParser.formatClipFileTag(10, 90))
+
+        val malformed = listOf("-00:10", "00:-10", "+00:10", "00:60", "01:60:00", "1:5", "1:2:3", "90", "00:10.5", "ab:cd")
+        malformed.forEach { bad ->
+            var threw = false
+            try {
+                ZarditParser.parseClipTimestamp(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected failure for '$bad'", threw)
+        }
+
+        // Empty range preserves full download
+        val full = ZarditParser.validateClipRange("", "", 120)
+        assertNull(full.range)
+        assertNull(full.error)
+
+        // Partial range rejected
+        assertNotNull(ZarditParser.validateClipRange("00:10", "", 120).error)
+        assertNotNull(ZarditParser.validateClipRange("", "00:30", 120).error)
+
+        // End <= start rejected
+        assertNotNull(ZarditParser.validateClipRange("00:30", "00:30", 120).error)
+        assertNotNull(ZarditParser.validateClipRange("00:40", "00:10", 120).error)
+
+        // Duration boundaries
+        val exact = ZarditParser.validateClipRange("00:00", "02:00", 120)
+        assertNull(exact.error)
+        assertEquals(120, exact.range?.durationSeconds)
+        assertNotNull(ZarditParser.validateClipRange("02:00", "02:05", 120).error)
+        assertNotNull(ZarditParser.validateClipRange("01:00", "02:01", 120).error)
+
+        // Unknown/missing duration allows valid range safely
+        listOf(null, 0, -1).forEach { unknown ->
+            val ok = ZarditParser.validateClipRange("00:10", "01:30", unknown)
+            assertNull(ok.error)
+            assertEquals(80, ok.range?.durationSeconds)
+        }
+    }
+
+    @Test
+    fun matchesExistingDownloadName_isolatesClipAndFullDownloads_andTrimSrtShiftsCues() {
+        val fullName = "My Video [720p] [abc123].mp4"
+        val clipName = "My Video [720p 00m10s-00m30s] [abc123].mp4"
+        assertTrue(ZarditParser.matchesExistingDownloadName(fullName, "abc123", "720p", "mp4"))
+        assertFalse(ZarditParser.matchesExistingDownloadName(clipName, "abc123", "720p", "mp4"))
+        assertFalse(ZarditParser.matchesExistingDownloadName(fullName, "abc123", "720p 00m10s-00m30s", "mp4"))
+        assertTrue(ZarditParser.matchesExistingDownloadName(clipName, "abc123", "720p 00m10s-00m30s", "mp4"))
+
+        val srt = "1\n00:00:02,000 --> 00:00:04,000\nSkip\n\n2\n00:00:08,000 --> 00:00:12,500\nKeep\n"
+        assertEquals(
+            "1\n00:00:00,000 --> 00:00:02,500\nKeep\n",
+            ZarditParser.trimSrtToRange(srt, 10, 20),
+        )
+    }
 }

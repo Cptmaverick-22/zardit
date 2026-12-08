@@ -138,6 +138,7 @@ from zardit_core.formats import (
     SUBTITLE_MODE_SUBTITLES_ONLY,
     SUBTITLE_MODE_VIDEO_ONLY,
     SUBTITLE_MODE_VIDEO_WITH_SUBS,
+    validate_clip_range,
 )
 
 from history import (
@@ -1608,6 +1609,9 @@ class MainWindow(QWidget):
         self.download_kind = "video"
         self.download_setting = None
         self.download_image_setting = None
+        self.download_clip = None
+        self._active_clip = None
+        self._clip_error = None
         self._syncing_checks = False
         self._status_text = ""
         self._status_level = "info"
@@ -2140,6 +2144,74 @@ class MainWindow(QWidget):
         self.format_list.setMinimumHeight(140)
         self.format_list.currentRowChanged.connect(self.on_format_row_changed)
         format_section_layout.addWidget(self.format_list, 1)
+
+        # Time-range clip selector (shown for single video or audio downloads)
+        self.clip_section = QWidget()
+        clip_layout = QVBoxLayout(self.clip_section)
+        clip_layout.setContentsMargins(0, 4, 0, 0)
+        clip_layout.setSpacing(8)
+
+        clip_divider = QFrame()
+        clip_divider.setObjectName("divider")
+        clip_divider.setFrameShape(QFrame.Shape.HLine)
+        clip_layout.addWidget(clip_divider)
+
+        clip_header = QHBoxLayout()
+        clip_header.setSpacing(8)
+        self.clip_title_label = QLabel("Clip range (optional)")
+        self.clip_title_label.setObjectName("sectionTitle")
+        self.clip_summary_label = plain_label(
+            "Full length", wrap=False, object_name="countBadge"
+        )
+        self.clip_summary_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        clip_header.addWidget(self.clip_title_label)
+        clip_header.addWidget(self.clip_summary_label)
+        clip_header.addStretch(1)
+        clip_layout.addLayout(clip_header)
+
+        clip_inputs_row = QHBoxLayout()
+        clip_inputs_row.setSpacing(8)
+
+        clip_start_label = QLabel("Start")
+        clip_start_label.setObjectName("fieldLabel")
+        self.clip_start_input = QLineEdit()
+        self.clip_start_input.setPlaceholderText("00:00")
+        self.clip_start_input.setClearButtonEnabled(True)
+        self.clip_start_input.setAccessibleName("Clip start time")
+        self.clip_start_input.setToolTip("Optional start time (MM:SS or HH:MM:SS)")
+        self.clip_start_input.textChanged.connect(self._update_clip_feedback)
+
+        clip_end_label = QLabel("End")
+        clip_end_label.setObjectName("fieldLabel")
+        self.clip_end_input = QLineEdit()
+        self.clip_end_input.setPlaceholderText("01:30")
+        self.clip_end_input.setClearButtonEnabled(True)
+        self.clip_end_input.setAccessibleName("Clip end time")
+        self.clip_end_input.setToolTip("Optional end time (MM:SS or HH:MM:SS)")
+        self.clip_end_input.textChanged.connect(self._update_clip_feedback)
+
+        self.clip_clear_btn = QPushButton("Clear")
+        self.clip_clear_btn.setObjectName("compactBtn")
+        self.clip_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clip_clear_btn.setEnabled(False)
+        self.clip_clear_btn.clicked.connect(self._clear_clip_range)
+
+        clip_inputs_row.addWidget(clip_start_label)
+        clip_inputs_row.addWidget(self.clip_start_input, 1)
+        clip_inputs_row.addWidget(clip_end_label)
+        clip_inputs_row.addWidget(self.clip_end_input, 1)
+        clip_inputs_row.addWidget(self.clip_clear_btn)
+        clip_layout.addLayout(clip_inputs_row)
+
+        self.clip_error_label = plain_label("", wrap=True, object_name="statusText")
+        self.clip_error_label.setProperty("statusLevel", "error")
+        self.clip_error_label.hide()
+        clip_layout.addWidget(self.clip_error_label)
+
+        self.clip_section.hide()
+        format_section_layout.addWidget(self.clip_section)
 
         # Subtitle selector section (shown inside video quality picker)
         self.subtitle_section = QWidget()
@@ -2850,6 +2922,15 @@ class MainWindow(QWidget):
         if not can_pick_subs and self._subtitle_drawer_open:
             self._set_subtitle_drawer_open(False)
         self.image_format_list.setEnabled(editable)
+        self.clip_start_input.setEnabled(editable)
+        self.clip_end_input.setEnabled(editable)
+        self.clip_clear_btn.setEnabled(
+            editable
+            and (
+                bool(self.clip_start_input.text().strip())
+                or bool(self.clip_end_input.text().strip())
+            )
+        )
         self.range_input.setEnabled(editable)
         self.search_input.setEnabled(editable)
         self.preview_button.setEnabled(editable)
@@ -2915,7 +2996,8 @@ class MainWindow(QWidget):
             self.download_button.setEnabled(count > 0)
         else:
             self.download_button.setText("Download")
-            self.download_button.setEnabled(True)
+            clip_invalid = self._should_show_clip_section() and bool(self._clip_error)
+            self.download_button.setEnabled(not clip_invalid)
 
     def show_status(self, text, level="info"):
         self._status_text = text or ""
@@ -3424,6 +3506,7 @@ class MainWindow(QWidget):
                 meta_bits.append(self.summary.upload_date)
             self.meta_label.setText("  ·  ".join(meta_bits) if meta_bits else "Instagram / Web Media")
             self.show_thumbnail(thumbnail)
+            self._clear_clip_range(resize=False)
             if self.image_radio.isChecked():
                 self.video_radio.setChecked(True)
 
@@ -3436,6 +3519,7 @@ class MainWindow(QWidget):
             self.playlist = None
             self.search_input.clear()
             self.playlist_list.clear()
+            self._clear_clip_range(resize=False)
 
             self.type_badge.setText(f"{badge_prefix}IMAGE")
             self.title_label.setText(self.summary.title)
@@ -3629,7 +3713,60 @@ class MainWindow(QWidget):
             self._set_subtitle_drawer_open(False, resize=False)
             self._sync_subtitle_visibility(resize=False)
 
+        self._sync_clip_visibility(resize=False)
         self.fit_window()
+
+    def _should_show_clip_section(self):
+        if self.mode != "video":
+            return False
+        if self.video_radio.isChecked():
+            return self._subtitle_workflow_mode != SUBTITLE_MODE_SUBTITLES_ONLY
+        return self.audio_radio.isChecked()
+
+    def _sync_clip_visibility(self, resize=True):
+        visible = self._should_show_clip_section()
+        self.clip_section.setVisible(visible)
+        self._update_clip_feedback()
+        if resize:
+            self.fit_window(shrink=True)
+
+    def _clear_clip_range(self, resize=True):
+        self.clip_start_input.blockSignals(True)
+        self.clip_end_input.blockSignals(True)
+        self.clip_start_input.clear()
+        self.clip_end_input.clear()
+        self.clip_start_input.blockSignals(False)
+        self.clip_end_input.blockSignals(False)
+        self._update_clip_feedback()
+        if resize:
+            self.fit_window(shrink=True)
+
+    def _update_clip_feedback(self):
+        start_txt = self.clip_start_input.text().strip()
+        end_txt = self.clip_end_input.text().strip()
+        has_text = bool(start_txt or end_txt)
+        editable = self.state in ("ready", "done")
+        self.clip_clear_btn.setEnabled(editable and has_text)
+
+        duration = self.summary.duration if (self.summary is not None and self.mode == "video") else None
+        clip, err = validate_clip_range(start_txt, end_txt, duration_seconds=duration)
+        self._active_clip = clip
+        self._clip_error = err
+
+        if err:
+            self.clip_summary_label.setText("Invalid range")
+            self.clip_error_label.setText(err)
+            self.clip_error_label.show()
+        elif clip is not None:
+            self.clip_summary_label.setText(
+                f"Clip: {clip.duration_label} ({clip.start_label} → {clip.end_label})"
+            )
+            self.clip_error_label.hide()
+        else:
+            self.clip_summary_label.setText("Full length")
+            self.clip_error_label.hide()
+
+        self.update_download_button()
 
     def _sync_subtitle_visibility(self, resize=True):
         is_video_single = self.video_radio.isChecked() and self.mode == "video"
@@ -3651,6 +3788,8 @@ class MainWindow(QWidget):
             btn.blockSignals(True)
             btn.setChecked(key == self._subtitle_delivery)
             btn.blockSignals(False)
+        self.clip_section.setVisible(self._should_show_clip_section())
+        self._update_clip_feedback()
         if resize:
             self.fit_window(shrink=True)
 
@@ -3968,6 +4107,21 @@ class MainWindow(QWidget):
                 self._set_subtitle_drawer_open(True)
             return
 
+        active_clip = None
+        clip_start_str = None
+        clip_end_str = None
+        if self.mode == "video" and kind in ("video", "audio"):
+            duration = self.summary.duration if self.summary is not None else None
+            clip_start_str = self.clip_start_input.text().strip() or None
+            clip_end_str = self.clip_end_input.text().strip() or None
+            active_clip, clip_err = validate_clip_range(
+                clip_start_str, clip_end_str, duration_seconds=duration
+            )
+            if clip_err:
+                self._update_clip_feedback()
+                self.show_status(clip_err, "error")
+                return
+
         self.cancel_event = threading.Event()
         cancel = self.cancel_event
 
@@ -4032,6 +4186,7 @@ class MainWindow(QWidget):
 
             done_handler = self.on_playlist_done
             self.download_image_setting = image_fmt if (is_mixed and kind == "video") else None
+            self.download_clip = None
 
         else:
             if kind == "subtitles":
@@ -4074,10 +4229,14 @@ class MainWindow(QWidget):
                     if kind == "video" and selected_subs:
                         kwargs["subtitles"] = selected_subs
                         kwargs["subtitle_delivery"] = sub_delivery
+                    if kind in ("video", "audio") and active_clip is not None:
+                        kwargs["start_time"] = clip_start_str
+                        kwargs["end_time"] = clip_end_str
                     return function(url, setting, **kwargs)
 
             done_handler = self.on_download_done
             self.download_image_setting = None
+            self.download_clip = active_clip if kind in ("video", "audio") else None
 
         self.download_kind = kind
         self.download_setting = setting
@@ -4168,11 +4327,16 @@ class MainWindow(QWidget):
         if self.download_kind == "subtitles":
             count = len(self._selected_subtitles)
             return f"{count} SRT subtitle{'s' if count != 1 else ''}"
+        clip_note = (
+            f" ({self.download_clip.start_label}-{self.download_clip.end_label})"
+            if self.download_clip is not None
+            else ""
+        )
         if self.download_kind == "video":
-            return f"{self.download_setting}p MP4"
+            return f"{self.download_setting}p MP4{clip_note}"
         if self.download_kind == "image":
             return image_label(self.download_setting)
-        return audio_label(self.download_setting)
+        return f"{audio_label(self.download_setting)}{clip_note}"
 
     def _record_single_history(self, result):
         if result.file_path is None:
@@ -4185,7 +4349,11 @@ class MainWindow(QWidget):
 
         title = self.summary.title if self.summary else (result.filename or "Download")
         channel = self.summary.channel if self.summary else ""
-        duration = self.summary.duration if self.summary else None
+        duration = (
+            self.download_clip.duration_seconds
+            if self.download_clip is not None
+            else (self.summary.duration if self.summary else None)
+        )
         video_id = (self.info or {}).get("id", "")
 
         add_history_entry(

@@ -147,6 +147,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.downloader.AppTab
+import io.github.cptmaverick_22.zardit.downloader.ClipRange
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
@@ -492,6 +493,9 @@ fun MainScreen(
                         onSelectAllSubtitles = viewModel::onSelectAllSubtitles,
                         onClearSubtitles = viewModel::onClearSubtitles,
                         onSubtitleDeliverySelected = viewModel::onSubtitleDeliverySelected,
+                        onClipStartChanged = viewModel::onClipStartChanged,
+                        onClipEndChanged = viewModel::onClipEndChanged,
+                        onClearClipRange = viewModel::onClearClipRange,
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onResetFolder = { viewModel.resetFolder() },
                         onTriggerDownload = { triggerDownload() },
@@ -957,6 +961,9 @@ private fun HomeTab(
     onSelectAllSubtitles: () -> Unit,
     onClearSubtitles: () -> Unit,
     onSubtitleDeliverySelected: (SubtitleDelivery) -> Unit,
+    onClipStartChanged: (String) -> Unit,
+    onClipEndChanged: (String) -> Unit,
+    onClearClipRange: () -> Unit,
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onTriggerDownload: () -> Unit,
@@ -1774,6 +1781,32 @@ private fun HomeTab(
                             }
                         }
                     }
+
+                    val showClipRange = !preview.isPlaylist &&
+                        preview.carouselItems.isEmpty() &&
+                        (ui.downloadMode == DownloadMode.AUDIO ||
+                            (ui.downloadMode == DownloadMode.VIDEO && ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY))
+                    AnimatedVisibility(
+                        visible = showClipRange,
+                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            )
+                            ClipRangeSection(
+                                startText = ui.clipStartText,
+                                endText = ui.clipEndText,
+                                validRange = ui.validClipRange,
+                                errorText = ui.clipValidationError,
+                                onStartChanged = onClipStartChanged,
+                                onEndChanged = onClipEndChanged,
+                                onClear = onClearClipRange,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1953,9 +1986,14 @@ private fun HomeTab(
                             ui.preview.carouselItems.isEmpty() &&
                             ui.subtitleWorkflowMode != SubtitleWorkflowMode.VIDEO_ONLY &&
                             ui.selectedSubtitles.isEmpty()
+                        val clipInvalid = !ui.preview.isPlaylist &&
+                            ui.preview.carouselItems.isEmpty() &&
+                            (ui.downloadMode == DownloadMode.AUDIO ||
+                                (ui.downloadMode == DownloadMode.VIDEO && ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY)) &&
+                            ui.clipValidationError != null
                         Button(
                             onClick = onTriggerDownload,
-                            enabled = !alreadyDownloaded && !playlistEmpty && !carouselEmpty && !audioNoVideos && !subsMissingSelection,
+                            enabled = !alreadyDownloaded && !playlistEmpty && !carouselEmpty && !audioNoVideos && !subsMissingSelection && !clipInvalid,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -3138,6 +3176,110 @@ private fun SubtitleOptionRow(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ClipRangeSection(
+    startText: String,
+    endText: String,
+    validRange: ClipRange?,
+    errorText: String?,
+    onStartChanged: (String) -> Unit,
+    onEndChanged: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val hasInput = startText.isNotBlank() || endText.isNotBlank()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Clip range (optional)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            val summaryText = when {
+                errorText != null -> "Invalid range"
+                validRange != null -> "Clip: ${validRange.durationLabel}"
+                else -> "Full length"
+            }
+            Surface(
+                color = when {
+                    errorText != null -> MaterialTheme.colorScheme.errorContainer
+                    validRange != null -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = when {
+                        errorText != null -> MaterialTheme.colorScheme.onErrorContainer
+                        validRange != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+            if (hasInput) {
+                TextButton(
+                    onClick = onClear,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("Clear", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = startText,
+                onValueChange = onStartChanged,
+                label = { Text("Start") },
+                placeholder = { Text("00:00") },
+                singleLine = true,
+                isError = errorText != null,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = endText,
+                onValueChange = onEndChanged,
+                label = { Text("End") },
+                placeholder = { Text("01:30") },
+                singleLine = true,
+                isError = errorText != null,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else {
+            Text(
+                text = if (validRange != null) {
+                    "Range ${validRange.startLabel} → ${validRange.endLabel} · Aligns to nearest keyframe without re-encoding"
+                } else {
+                    "MM:SS or HH:MM:SS · Leave blank for full download"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -9,9 +9,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from zardit_core.formats import (
+    ClipRange,
     convert_vtt_to_srt,
+    format_clip_timestamp,
     iso639_2_code,
     normalize_subtitle_selections,
+    parse_clip_timestamp,
+    trim_srt_to_range,
+    validate_clip_range,
 )
 from zardit_core.urls import has_private_dns_resolution, is_unsupported_reddit_url
 from downloader import (
@@ -345,6 +350,92 @@ class SubtitleHelpersTests(unittest.TestCase):
             [("en", False), ("EN", False), ("en", True), ("fr", True)]
         )
         self.assertEqual(normalized, [("en", False), ("en", True), ("fr", True)])
+
+
+class ClipRangeTests(unittest.TestCase):
+    def test_parse_clip_timestamp_valid_and_empty(self):
+        self.assertIsNone(parse_clip_timestamp(None))
+        self.assertIsNone(parse_clip_timestamp(""))
+        self.assertIsNone(parse_clip_timestamp("   "))
+        self.assertEqual(parse_clip_timestamp("00:00"), 0)
+        self.assertEqual(parse_clip_timestamp("0:05"), 5)
+        self.assertEqual(parse_clip_timestamp("01:30"), 90)
+        self.assertEqual(parse_clip_timestamp("59:59"), 3599)
+        self.assertEqual(parse_clip_timestamp("75:00"), 4500)
+        self.assertEqual(parse_clip_timestamp("00:00:00"), 0)
+        self.assertEqual(parse_clip_timestamp("1:02:03"), 3723)
+        self.assertEqual(parse_clip_timestamp(" 01:02:03 "), 3723)
+        self.assertEqual(format_clip_timestamp(90), "01:30")
+        self.assertEqual(format_clip_timestamp(3723), "01:02:03")
+
+    def test_parse_clip_timestamp_rejects_malformed_and_negative(self):
+        for bad in (
+            "-00:10",
+            "00:-10",
+            "+00:10",
+            "00:60",
+            "01:60:00",
+            "01:00:60",
+            "1:5",
+            "1:2:3",
+            ":30",
+            "30:",
+            "90",
+            "00:10.5",
+            "1:2:3:4",
+            "ab:cd",
+            123,
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parse_clip_timestamp(bad)
+
+    def test_validate_clip_range_boundaries_and_unknown_duration(self):
+        self.assertEqual(validate_clip_range("", "", duration_seconds=120), (None, None))
+        self.assertEqual(validate_clip_range(None, None, duration_seconds=None), (None, None))
+
+        _, err_no_end = validate_clip_range("00:10", "", duration_seconds=120)
+        self.assertIsNotNone(err_no_end)
+        _, err_no_start = validate_clip_range("", "00:30", duration_seconds=120)
+        self.assertIsNotNone(err_no_start)
+
+        _, err_eq = validate_clip_range("00:30", "00:30", duration_seconds=120)
+        self.assertIn("greater than", err_eq)
+        _, err_rev = validate_clip_range("00:45", "00:15", duration_seconds=120)
+        self.assertIn("greater than", err_rev)
+
+        clip_full, err_ok = validate_clip_range("00:00", "02:00", duration_seconds=120)
+        self.assertIsNone(err_ok)
+        self.assertEqual(clip_full, ClipRange(0, 120))
+        self.assertEqual(clip_full.duration_seconds, 120)
+        self.assertEqual(clip_full.file_tag, "00m00s-02m00s")
+
+        _, err_start_oob = validate_clip_range("02:00", "02:05", duration_seconds=120)
+        self.assertIn("duration", err_start_oob)
+        _, err_end_oob = validate_clip_range("01:00", "02:01", duration_seconds=120)
+        self.assertIn("exceeds duration", err_end_oob)
+
+        # Missing/unknown/zero duration skips upper bound safely
+        for unknown_dur in (None, 0, -5, "Unknown", float("nan")):
+            with self.subTest(duration=unknown_dur):
+                clip, err = validate_clip_range("00:10", "01:30", duration_seconds=unknown_dur)
+                self.assertIsNone(err)
+                self.assertEqual(clip, ClipRange(10, 90))
+
+    def test_trim_srt_to_range_shifts_clamps_and_drops(self):
+        srt = (
+            "1\n00:00:02,000 --> 00:00:04,000\nBefore clip\n\n"
+            "2\n00:00:08,000 --> 00:00:12,500\nOverlap start\n\n"
+            "3\n00:00:15,000 --> 00:00:18,000\nMiddle\n\n"
+            "4\n00:00:25,000 --> 00:00:30,000\nAfter clip\n"
+        )
+        trimmed = trim_srt_to_range(srt, 10, 20)
+        self.assertEqual(
+            trimmed,
+            "1\n00:00:00,000 --> 00:00:02,500\nOverlap start\n\n"
+            "2\n00:00:05,000 --> 00:00:08,000\nMiddle\n",
+        )
+        self.assertEqual(trim_srt_to_range(srt, 31, 40), "")
 
 
 if __name__ == "__main__":

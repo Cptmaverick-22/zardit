@@ -38,9 +38,20 @@ object NativeMuxer {
         MediaFormat.MIMETYPE_VIDEO_MPEG4,
     )
 
-    fun muxMp4(videoFile: File, audioFile: File, outputFile: File) {
+    fun muxMp4(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
+    ) {
+        if (clipStartSec != null && clipEndSec != null) {
+            require(clipStartSec >= 0 && clipEndSec > clipStartSec) {
+                "Invalid clip range."
+            }
+        }
         val media3Result = runCatching {
-            muxWithMedia3(videoFile, audioFile, outputFile)
+            muxWithMedia3(videoFile, audioFile, outputFile, clipStartSec, clipEndSec)
         }
         if (media3Result.isSuccess && outputFile.isFile && outputFile.length() > 1024L) {
             return
@@ -48,7 +59,7 @@ object NativeMuxer {
         outputFile.delete()
 
         val fallbackResult = runCatching {
-            muxWithPlatform(videoFile, audioFile, outputFile)
+            muxWithPlatform(videoFile, audioFile, outputFile, clipStartSec, clipEndSec)
         }
         if (fallbackResult.isSuccess && outputFile.isFile && outputFile.length() > 1024L) {
             return
@@ -59,8 +70,76 @@ object NativeMuxer {
         throw IllegalStateException(err?.message ?: "Failed to mux video and audio.", err)
     }
 
+    fun trimMp4(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        require(clipStartSec >= 0 && clipEndSec > clipStartSec) { "Invalid clip range." }
+        val media3Result = runCatching {
+            trimMp4WithMedia3(inputFile, outputFile, clipStartSec, clipEndSec)
+        }
+        if (media3Result.isSuccess && outputFile.isFile && outputFile.length() > 1024L) {
+            return
+        }
+        outputFile.delete()
+
+        val fallbackResult = runCatching {
+            trimMp4WithPlatform(inputFile, outputFile, clipStartSec, clipEndSec)
+        }
+        if (fallbackResult.isSuccess && outputFile.isFile && outputFile.length() > 1024L) {
+            return
+        }
+        outputFile.delete()
+
+        val err = media3Result.exceptionOrNull() ?: fallbackResult.exceptionOrNull()
+        throw IllegalStateException(err?.message ?: "Failed to trim MP4 clip.", err)
+    }
+
+    fun trimAudioM4a(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        require(clipStartSec >= 0 && clipEndSec > clipStartSec) { "Invalid clip range." }
+        val media3Result = runCatching {
+            trimAudioWithMedia3(inputFile, outputFile, clipStartSec, clipEndSec)
+        }
+        if (media3Result.isSuccess && outputFile.isFile && outputFile.length() > 256L) {
+            return
+        }
+        outputFile.delete()
+
+        val fallbackResult = runCatching {
+            trimAudioWithPlatform(inputFile, outputFile, clipStartSec, clipEndSec)
+        }
+        if (fallbackResult.isSuccess && outputFile.isFile && outputFile.length() > 256L) {
+            return
+        }
+        outputFile.delete()
+
+        val err = media3Result.exceptionOrNull() ?: fallbackResult.exceptionOrNull()
+        throw IllegalStateException(err?.message ?: "Failed to trim M4A audio clip.", err)
+    }
+
     @OptIn(UnstableApi::class)
-    private fun muxWithMedia3(videoFile: File, audioFile: File, outputFile: File) {
+    private fun muxWithMedia3(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
+    ) {
+        val clipStartUs = clipStartSec?.let { it.toLong() * 1_000_000L }
+        val clipEndUs = clipEndSec?.let { it.toLong() * 1_000_000L }
+        val actualStartUs = if (clipStartUs != null && clipEndUs != null) {
+            resolveVideoKeyframeStartUs(videoFile, clipStartUs)
+        } else {
+            null
+        }
+
         var muxer: Mp4Muxer? = null
         var fos: FileOutputStream? = null
         try {
@@ -69,12 +148,26 @@ object NativeMuxer {
                 .setSampleCopyingEnabled(true)
                 .build()
 
-            val videoSamples = streamMedia3Track(videoFile, C.TRACK_TYPE_VIDEO, muxer)
-            require(videoSamples > 0) { "No video samples extracted." }
+            val videoSamples = streamMedia3Track(
+                file = videoFile,
+                targetTrackType = C.TRACK_TYPE_VIDEO,
+                muxer = muxer,
+                startUs = actualStartUs,
+                endUs = clipEndUs,
+                requireSyncStart = actualStartUs != null,
+            )
+            require(videoSamples > 0) { "No video samples extracted for selected clip range." }
 
             if (audioFile.isFile && audioFile.length() > 0L) {
-                val audioSamples = streamMedia3Track(audioFile, C.TRACK_TYPE_AUDIO, muxer)
-                require(audioSamples > 0) { "No audio samples extracted." }
+                val audioSamples = streamMedia3Track(
+                    file = audioFile,
+                    targetTrackType = C.TRACK_TYPE_AUDIO,
+                    muxer = muxer,
+                    startUs = actualStartUs,
+                    endUs = clipEndUs,
+                    requireSyncStart = false,
+                )
+                require(audioSamples > 0) { "No audio samples extracted for selected clip range." }
             }
 
             muxer.close()
@@ -94,38 +187,334 @@ object NativeMuxer {
     }
 
     @OptIn(UnstableApi::class)
-    private fun streamMedia3Track(file: File, targetTrackType: Int, muxer: Mp4Muxer): Int {
+    private fun trimMp4WithMedia3(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        val clipStartUs = clipStartSec.toLong() * 1_000_000L
+        val clipEndUs = clipEndSec.toLong() * 1_000_000L
+        val actualStartUs = resolveVideoKeyframeStartUs(inputFile, clipStartUs)
+
+        var muxer: Mp4Muxer? = null
+        var fos: FileOutputStream? = null
+        try {
+            fos = FileOutputStream(outputFile)
+            muxer = Mp4Muxer.Builder(fos)
+                .setSampleCopyingEnabled(true)
+                .build()
+
+            val videoSamples = streamMedia3Track(
+                file = inputFile,
+                targetTrackType = C.TRACK_TYPE_VIDEO,
+                muxer = muxer,
+                startUs = actualStartUs,
+                endUs = clipEndUs,
+                requireSyncStart = true,
+            )
+            require(videoSamples > 0) { "No video samples extracted for selected clip range." }
+
+            if (hasMedia3Track(inputFile, C.TRACK_TYPE_AUDIO)) {
+                val audioSamples = streamMedia3Track(
+                    file = inputFile,
+                    targetTrackType = C.TRACK_TYPE_AUDIO,
+                    muxer = muxer,
+                    startUs = actualStartUs,
+                    endUs = clipEndUs,
+                    requireSyncStart = false,
+                )
+                require(audioSamples > 0) { "No audio samples extracted for selected clip range." }
+            }
+
+            muxer.close()
+            muxer = null
+            fos.close()
+            fos = null
+
+            require(outputFile.isFile && outputFile.length() > 1024L) {
+                "Media3 trimmed output file is empty."
+            }
+        } catch (t: Throwable) {
+            runCatching { muxer?.close() }
+            runCatching { fos?.close() }
+            outputFile.delete()
+            throw t
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun trimAudioWithMedia3(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        val clipStartUs = clipStartSec.toLong() * 1_000_000L
+        val clipEndUs = clipEndSec.toLong() * 1_000_000L
+
+        var muxer: Mp4Muxer? = null
+        var fos: FileOutputStream? = null
+        try {
+            fos = FileOutputStream(outputFile)
+            muxer = Mp4Muxer.Builder(fos)
+                .setSampleCopyingEnabled(true)
+                .build()
+
+            val audioSamples = streamMedia3Track(
+                file = inputFile,
+                targetTrackType = C.TRACK_TYPE_AUDIO,
+                muxer = muxer,
+                startUs = clipStartUs,
+                endUs = clipEndUs,
+                requireSyncStart = false,
+            )
+            require(audioSamples > 0) { "Start time exceeds audio duration." }
+
+            muxer.close()
+            muxer = null
+            fos.close()
+            fos = null
+
+            require(outputFile.isFile && outputFile.length() > 256L) {
+                "Media3 trimmed audio file is empty."
+            }
+        } catch (t: Throwable) {
+            runCatching { muxer?.close() }
+            runCatching { fos?.close() }
+            outputFile.delete()
+            throw t
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createMedia3Extractor(file: File, raf: RandomAccessFile, readPosRef: LongArray): Extractor {
+        val fileLen = raf.length()
+        val reader = DataReader { buf, offset, length ->
+            raf.seek(readPosRef[0])
+            val n = raf.read(buf, offset, length)
+            if (n == -1) C.RESULT_END_OF_INPUT else {
+                readPosRef[0] += n
+                n
+            }
+        }
+        val candidates = listOf(
+            Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED),
+            FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED),
+        )
+        for (ex in candidates) {
+            readPosRef[0] = 0L
+            val probeInput = DefaultExtractorInput(reader, 0L, fileLen)
+            if (runCatching { ex.sniff(probeInput) }.getOrDefault(false)) {
+                return ex
+            } else {
+                runCatching { ex.release() }
+            }
+        }
+        error("Unsupported container for Media3 muxing: ${file.name}")
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun hasMedia3Track(file: File, targetTrackType: Int): Boolean {
         RandomAccessFile(file, "r").use { raf ->
             val fileLen = raf.length()
-            var readPos = 0L
+            val readPosRef = longArrayOf(0L)
             val reader = DataReader { buf, offset, length ->
-                raf.seek(readPos)
+                raf.seek(readPosRef[0])
                 val n = raf.read(buf, offset, length)
                 if (n == -1) C.RESULT_END_OF_INPUT else {
-                    readPos += n
+                    readPosRef[0] += n
                     n
                 }
             }
+            val extractor = createMedia3Extractor(file, raf, readPosRef)
+            var found = false
+            var ended = false
+            try {
+                extractor.init(object : ExtractorOutput {
+                    override fun track(id: Int, type: Int): TrackOutput {
+                        if (type == targetTrackType) found = true
+                        return DiscardingTrackOutput()
+                    }
 
-            val candidates = listOf(
-                Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED),
-                FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED),
-            )
-            var chosen: Extractor? = null
-            for (ex in candidates) {
-                readPos = 0L
-                val probeInput = DefaultExtractorInput(reader, 0L, fileLen)
-                if (runCatching { ex.sniff(probeInput) }.getOrDefault(false)) {
-                    chosen = ex
-                    break
-                } else {
-                    runCatching { ex.release() }
+                    override fun endTracks() {
+                        ended = true
+                    }
+
+                    override fun seekMap(seekMap: SeekMap) {}
+                })
+                readPosRef[0] = 0L
+                var input: ExtractorInput = DefaultExtractorInput(reader, 0L, fileLen)
+                val posHolder = PositionHolder()
+                var steps = 0
+                while (!ended && steps < 64) {
+                    val result = extractor.read(input, posHolder)
+                    if (result == Extractor.RESULT_END_OF_INPUT) break
+                    if (result == Extractor.RESULT_SEEK) {
+                        readPosRef[0] = posHolder.position
+                        input = DefaultExtractorInput(reader, readPosRef[0], fileLen)
+                    }
+                    steps++
+                }
+            } finally {
+                runCatching { extractor.release() }
+            }
+            return found
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun resolveVideoKeyframeStartUs(videoFile: File, targetStartUs: Long): Long {
+        if (targetStartUs <= 0L) return 0L
+        RandomAccessFile(videoFile, "r").use { raf ->
+            val fileLen = raf.length()
+            val readPosRef = longArrayOf(0L)
+            val reader = DataReader { buf, offset, length ->
+                raf.seek(readPosRef[0])
+                val n = raf.read(buf, offset, length)
+                if (n == -1) C.RESULT_END_OF_INPUT else {
+                    readPosRef[0] += n
+                    n
                 }
             }
-            val extractor = chosen ?: error("Unsupported container for Media3 muxing: ${file.name}")
+            val extractor = createMedia3Extractor(videoFile, raf, readPosRef)
+            var hasVideo = false
+            var seekMap: SeekMap? = null
+            var bestKeyframeUs = -1L
+            var maxSeenUs = -1L
+            var done = false
+            val discardChunk = ByteArray(64 * 1024)
+
+            try {
+                extractor.init(object : ExtractorOutput {
+                    override fun track(id: Int, type: Int): TrackOutput {
+                        if (type != C.TRACK_TYPE_VIDEO || hasVideo) return DiscardingTrackOutput()
+                        hasVideo = true
+                        return object : TrackOutput {
+                            override fun format(format: Format) {}
+
+                            override fun sampleData(
+                                input: DataReader,
+                                length: Int,
+                                allowEndOfInput: Boolean,
+                                sampleDataPart: Int,
+                            ): Int {
+                                var total = 0
+                                while (total < length) {
+                                    val n = input.read(discardChunk, 0, minOf(discardChunk.size, length - total))
+                                    if (n == C.RESULT_END_OF_INPUT) {
+                                        if (allowEndOfInput && total == 0) return C.RESULT_END_OF_INPUT
+                                        throw EOFException("Unexpected end of media stream")
+                                    }
+                                    total += n
+                                }
+                                return total
+                            }
+
+                            override fun sampleData(
+                                data: ParsableByteArray,
+                                length: Int,
+                                sampleDataPart: Int,
+                            ) {
+                                data.skipBytes(length)
+                            }
+
+                            override fun sampleMetadata(
+                                timeUs: Long,
+                                flags: Int,
+                                size: Int,
+                                offset: Int,
+                                cryptoData: TrackOutput.CryptoData?,
+                            ) {
+                                if (timeUs > maxSeenUs) maxSeenUs = timeUs
+                                if ((flags and C.BUFFER_FLAG_KEY_FRAME) != 0 && timeUs <= targetStartUs) {
+                                    if (timeUs > bestKeyframeUs) bestKeyframeUs = timeUs
+                                }
+                                if (timeUs > targetStartUs) {
+                                    done = true
+                                }
+                            }
+                        }
+                    }
+
+                    override fun endTracks() {}
+                    override fun seekMap(sm: SeekMap) {
+                        seekMap = sm
+                        if (sm.isSeekable) {
+                            val sp = sm.getSeekPoints(targetStartUs)
+                            if (sp.first.timeUs <= targetStartUs) {
+                                bestKeyframeUs = sp.first.timeUs
+                            }
+                        }
+                    }
+                })
+
+                readPosRef[0] = 0L
+                var input: ExtractorInput = DefaultExtractorInput(reader, 0L, fileLen)
+                val posHolder = PositionHolder()
+                var seekApplied = false
+                while (!done) {
+                    if (!seekApplied) {
+                        val sm = seekMap
+                        if (sm != null) {
+                            seekApplied = true
+                            if (sm.isSeekable) {
+                                val sp = sm.getSeekPoints(targetStartUs)
+                                if (sp.first.timeUs <= targetStartUs) {
+                                    extractor.seek(sp.first.position, sp.first.timeUs)
+                                    readPosRef[0] = sp.first.position
+                                    input = DefaultExtractorInput(reader, readPosRef[0], fileLen)
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                    val result = extractor.read(input, posHolder)
+                    if (result == Extractor.RESULT_END_OF_INPUT) break
+                    if (result == Extractor.RESULT_SEEK) {
+                        readPosRef[0] = posHolder.position
+                        input = DefaultExtractorInput(reader, readPosRef[0], fileLen)
+                    }
+                }
+            } finally {
+                runCatching { extractor.release() }
+            }
+
+            require(maxSeenUs >= targetStartUs) {
+                "Start time exceeds actual video duration."
+            }
+            return if (bestKeyframeUs >= 0L) bestKeyframeUs else 0L
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun streamMedia3Track(
+        file: File,
+        targetTrackType: Int,
+        muxer: Mp4Muxer,
+        startUs: Long? = null,
+        endUs: Long? = null,
+        requireSyncStart: Boolean = false,
+    ): Int {
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            val readPosRef = longArrayOf(0L)
+            val reader = DataReader { buf, offset, length ->
+                raf.seek(readPosRef[0])
+                val n = raf.read(buf, offset, length)
+                if (n == -1) C.RESULT_END_OF_INPUT else {
+                    readPosRef[0] += n
+                    n
+                }
+            }
+            val extractor = createMedia3Extractor(file, raf, readPosRef)
 
             var muxTrackId = -1
             var sampleCount = 0
+            var maxSeenUs = -1L
+            var syncStarted = !requireSyncStart || startUs == null || startUs <= 0L
+            var stopReading = false
+            var seekMap: SeekMap? = null
             val sampleBuf = ByteArrayOutputStream(64 * 1024)
 
             try {
@@ -182,6 +571,7 @@ object NativeMuxer {
                                 offset: Int,
                                 cryptoData: TrackOutput.CryptoData?,
                             ) {
+                                if (timeUs > maxSeenUs) maxSeenUs = timeUs
                                 val all = sampleBuf.toByteArray()
                                 sampleBuf.reset()
                                 if (offset > 0 && all.size >= offset) {
@@ -189,52 +579,108 @@ object NativeMuxer {
                                 }
                                 val payloadEnd = all.size - offset
                                 val payloadStart = payloadEnd - size
-                                if (muxTrackId >= 0 && size > 0 && payloadStart >= 0) {
-                                    val slice = ByteBuffer.wrap(all, payloadStart, size).slice()
-                                    muxer.writeSampleData(
-                                        muxTrackId,
-                                        slice,
-                                        BufferInfo(timeUs, size, flags),
-                                    )
-                                    sampleCount++
+                                if (muxTrackId < 0 || size <= 0 || payloadStart < 0) return
+
+                                val baseUs = startUs ?: 0L
+                                if (!syncStarted) {
+                                    if ((flags and C.BUFFER_FLAG_KEY_FRAME) != 0 && timeUs >= baseUs) {
+                                        syncStarted = true
+                                    } else {
+                                        return
+                                    }
                                 }
+                                if (startUs != null && timeUs < baseUs) {
+                                    return
+                                }
+                                if (endUs != null && timeUs > endUs) {
+                                    if (timeUs > endUs + 2_000_000L) {
+                                        stopReading = true
+                                    }
+                                    return
+                                }
+
+                                val outTimeUs = if (startUs != null) (timeUs - baseUs).coerceAtLeast(0L) else timeUs
+                                val slice = ByteBuffer.wrap(all, payloadStart, size).slice()
+                                muxer.writeSampleData(
+                                    muxTrackId,
+                                    slice,
+                                    BufferInfo(outTimeUs, size, flags),
+                                )
+                                sampleCount++
                             }
                         }
                     }
 
                     override fun endTracks() {}
-                    override fun seekMap(seekMap: SeekMap) {}
+                    override fun seekMap(sm: SeekMap) {
+                        seekMap = sm
+                    }
                 })
 
-                readPos = 0L
+                readPosRef[0] = 0L
                 var input: ExtractorInput = DefaultExtractorInput(reader, 0L, fileLen)
                 val posHolder = PositionHolder()
-                while (true) {
+                var seekApplied = startUs == null || startUs <= 0L
+                while (!stopReading) {
+                    if (!seekApplied) {
+                        val sm = seekMap
+                        val targetUs = startUs
+                        if (sm != null && targetUs != null) {
+                            seekApplied = true
+                            if (sm.isSeekable) {
+                                val sp = sm.getSeekPoints(targetUs)
+                                if (sp.first.timeUs <= targetUs) {
+                                    extractor.seek(sp.first.position, sp.first.timeUs)
+                                    readPosRef[0] = sp.first.position
+                                    input = DefaultExtractorInput(reader, readPosRef[0], fileLen)
+                                    continue
+                                }
+                            }
+                        }
+                    }
                     val result = extractor.read(input, posHolder)
                     if (result == Extractor.RESULT_END_OF_INPUT) break
                     if (result == Extractor.RESULT_SEEK) {
-                        readPos = posHolder.position
-                        input = DefaultExtractorInput(reader, readPos, fileLen)
+                        readPosRef[0] = posHolder.position
+                        input = DefaultExtractorInput(reader, readPosRef[0], fileLen)
                     }
                 }
             } finally {
                 runCatching { extractor.release() }
             }
+            if (startUs != null && startUs > 0L) {
+                require(maxSeenUs >= startUs) { "Start time exceeds media duration." }
+            }
             return sampleCount
         }
     }
 
-    private fun muxWithPlatform(videoFile: File, audioFile: File, outputFile: File) {
+    private fun muxWithPlatform(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
+    ) {
+        val clipStartUs = clipStartSec?.let { it.toLong() * 1_000_000L }
+        val clipEndUs = clipEndSec?.let { it.toLong() * 1_000_000L }
+
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
 
         try {
             videoExtractor.setDataSource(videoFile.absolutePath)
-            audioExtractor.setDataSource(audioFile.absolutePath)
+            if (audioFile.isFile && audioFile.length() > 0L) {
+                audioExtractor.setDataSource(audioFile.absolutePath)
+            }
 
             val videoTrackIndex = findTrack(videoExtractor, "video/")
-            val audioTrackIndex = findTrack(audioExtractor, "audio/")
+            val audioTrackIndex = if (audioFile.isFile && audioFile.length() > 0L) {
+                findTrack(audioExtractor, "audio/")
+            } else {
+                -1
+            }
             require(videoTrackIndex >= 0) { "No video track found to mux." }
 
             videoExtractor.selectTrack(videoTrackIndex)
@@ -244,16 +690,28 @@ object NativeMuxer {
                 "Unsupported video codec for platform muxing: $videoMime"
             }
 
+            var actualStartUs = 0L
+            if (clipStartUs != null && clipEndUs != null) {
+                if (clipStartUs > 0L) {
+                    videoExtractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                }
+                actualStartUs = videoExtractor.sampleTime.coerceAtLeast(0L)
+                require(actualStartUs <= clipEndUs) { "Start time exceeds video duration." }
+            }
+
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outVideoTrack = muxer.addTrack(videoFormat)
 
             var outAudioTrack = -1
-            if (audioTrackIndex >= 0 && audioFile.isFile && audioFile.length() > 0L) {
+            if (audioTrackIndex >= 0) {
                 audioExtractor.selectTrack(audioTrackIndex)
                 val audioFormat = audioExtractor.getTrackFormat(audioTrackIndex)
                 val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
                 require(audioMime.startsWith("audio/mp4a") || audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
                     "Unsupported audio codec for platform muxing: $audioMime"
+                }
+                if (clipStartUs != null && actualStartUs > 0L) {
+                    audioExtractor.seekTo(actualStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 }
                 outAudioTrack = muxer.addTrack(audioFormat)
             }
@@ -264,11 +722,30 @@ object NativeMuxer {
             val buffer = ByteBuffer.allocate(bufferSize)
             val info = MediaCodec.BufferInfo()
 
-            val videoFrames = copySamples(videoExtractor, muxer, outVideoTrack, buffer, info)
+            val (videoFrames, maxVideoTimeUs) = copySamples(
+                extractor = videoExtractor,
+                muxer = muxer,
+                outTrack = outVideoTrack,
+                buffer = buffer,
+                info = info,
+                startUs = if (clipStartUs != null) actualStartUs else null,
+                endUs = clipEndUs,
+            )
+            if (clipStartUs != null && clipStartUs > 0L) {
+                require(maxVideoTimeUs >= clipStartUs) { "Start time exceeds actual video duration." }
+            }
             require(videoFrames > 0) { "No video samples written during mux." }
 
             if (outAudioTrack >= 0) {
-                copySamples(audioExtractor, muxer, outAudioTrack, buffer, info)
+                copySamples(
+                    extractor = audioExtractor,
+                    muxer = muxer,
+                    outTrack = outAudioTrack,
+                    buffer = buffer,
+                    info = info,
+                    startUs = if (clipStartUs != null) actualStartUs else null,
+                    endUs = clipEndUs,
+                )
             }
 
             muxer.stop()
@@ -286,6 +763,86 @@ object NativeMuxer {
         } finally {
             runCatching { muxer?.release() }
             runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+        }
+    }
+
+    private fun trimMp4WithPlatform(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        muxWithPlatform(
+            videoFile = inputFile,
+            audioFile = inputFile,
+            outputFile = outputFile,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
+        )
+    }
+
+    private fun trimAudioWithPlatform(
+        inputFile: File,
+        outputFile: File,
+        clipStartSec: Int,
+        clipEndSec: Int,
+    ) {
+        val clipStartUs = clipStartSec.toLong() * 1_000_000L
+        val clipEndUs = clipEndSec.toLong() * 1_000_000L
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+
+        try {
+            audioExtractor.setDataSource(inputFile.absolutePath)
+            val audioTrackIndex = findTrack(audioExtractor, "audio/")
+            require(audioTrackIndex >= 0) { "No audio track found to trim." }
+
+            audioExtractor.selectTrack(audioTrackIndex)
+            val audioFormat = audioExtractor.getTrackFormat(audioTrackIndex)
+            val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            require(audioMime.startsWith("audio/mp4a") || audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                "Unsupported audio codec for platform trimming: $audioMime"
+            }
+
+            if (clipStartUs > 0L) {
+                audioExtractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outAudioTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val bufferSize = maxBufferSize(audioFormat).coerceAtLeast(128 * 1024)
+            val buffer = ByteBuffer.allocate(bufferSize)
+            val info = MediaCodec.BufferInfo()
+            val (frames, maxTimeUs) = copySamples(
+                extractor = audioExtractor,
+                muxer = muxer,
+                outTrack = outAudioTrack,
+                buffer = buffer,
+                info = info,
+                startUs = clipStartUs,
+                endUs = clipEndUs,
+            )
+            if (clipStartUs > 0L) {
+                require(maxTimeUs >= clipStartUs) { "Start time exceeds audio duration." }
+            }
+            require(frames > 0) { "No audio samples written during trim." }
+
+            muxer.stop()
+            muxer.release()
+            muxer = null
+            require(outputFile.isFile && outputFile.length() > 256L) {
+                "Trimmed audio output file is empty."
+            }
+        } catch (t: Throwable) {
+            runCatching { muxer?.release() }
+            muxer = null
+            outputFile.delete()
+            throw t
+        } finally {
+            runCatching { muxer?.release() }
             runCatching { audioExtractor.release() }
         }
     }
@@ -311,24 +868,37 @@ object NativeMuxer {
         outTrack: Int,
         buffer: ByteBuffer,
         info: MediaCodec.BufferInfo,
-    ): Int {
+        startUs: Long? = null,
+        endUs: Long? = null,
+    ): Pair<Int, Long> {
         var count = 0
+        var maxSeenUs = -1L
+        val baseUs = startUs ?: 0L
         while (true) {
             buffer.clear()
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-            info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                MediaCodec.BUFFER_FLAG_SYNC_FRAME
-            } else {
-                0
+            val sampleTimeUs = extractor.sampleTime
+            if (sampleTimeUs > maxSeenUs) maxSeenUs = sampleTimeUs
+            if (endUs != null && sampleTimeUs > endUs) {
+                if (sampleTimeUs > endUs + 2_000_000L) break
+                extractor.advance()
+                continue
             }
-            muxer.writeSampleData(outTrack, buffer, info)
-            count++
+            if (startUs == null || sampleTimeUs >= baseUs) {
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = if (startUs != null) (sampleTimeUs - baseUs).coerceAtLeast(0L) else sampleTimeUs.coerceAtLeast(0L)
+                info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                    MediaCodec.BUFFER_FLAG_SYNC_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(outTrack, buffer, info)
+                count++
+            }
             extractor.advance()
         }
-        return count
+        return count to maxSeenUs
     }
 }

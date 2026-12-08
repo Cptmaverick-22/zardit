@@ -71,6 +71,8 @@ object FfmpegAddonManager {
     private const val KEY_SUBTITLE_EXTS = "subtitle_exts"
     private const val KEY_SUBTITLE_LANGS = "subtitle_langs"
     private const val KEY_SUBTITLE_TITLES = "subtitle_titles"
+    private const val KEY_CLIP_START_SEC = "clip_start_sec"
+    private const val KEY_CLIP_END_SEC = "clip_end_sec"
 
     private const val RELEASES_LATEST_URL = "https://api.github.com/repos/Cptmaverick-22/zardit/releases/latest"
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -245,6 +247,8 @@ object FfmpegAddonManager {
         coverFile: File? = null,
         title: String? = null,
         artist: String? = null,
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
     ): Boolean {
         if (!isInstalled(context) || !hasTrustedAddonSignature(context) || !inputFile.isFile) return false
         val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
@@ -283,6 +287,10 @@ object FfmpegAddonManager {
                 putInt(KEY_BITRATE_KBPS, bitrateKbps)
                 title?.let { putString(KEY_TITLE, it) }
                 artist?.let { putString(KEY_ARTIST, it) }
+                if (clipStartSec != null && clipEndSec != null && clipStartSec >= 0 && clipEndSec > clipStartSec) {
+                    putInt(KEY_CLIP_START_SEC, clipStartSec)
+                    putInt(KEY_CLIP_END_SEC, clipEndSec)
+                }
             }
             val res = context.contentResolver.call(
                 Uri.parse("content://$ADDON_AUTHORITY"),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -568,3 +569,234 @@ def _make_image_info(
     if headers:
         info["http_headers"] = dict(headers)
     return info
+
+
+_CLIP_MM_SS_RE = re.compile(r"^(\d{1,3}):(\d{2})$")
+_CLIP_HH_MM_SS_RE = re.compile(r"^(\d{1,3}):(\d{2}):(\d{2})$")
+_SRT_CUE_TS_RE = re.compile(
+    r"^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})(.*)$"
+)
+
+
+def format_clip_timestamp(seconds: int | float) -> str:
+    """Format non-negative integer seconds as MM:SS or HH:MM:SS."""
+
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def format_clip_slug(seconds: int | float) -> str:
+    """Format seconds as a filesystem-safe tag component (no colons)."""
+
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}h{minutes:02d}m{secs:02d}s"
+    return f"{minutes:02d}m{secs:02d}s"
+
+
+@dataclass(frozen=True)
+class ClipRange:
+    """Validated start/end time range in seconds."""
+
+    start_seconds: int
+    end_seconds: int
+
+    @property
+    def duration_seconds(self) -> int:
+        return self.end_seconds - self.start_seconds
+
+    @property
+    def start_label(self) -> str:
+        return format_clip_timestamp(self.start_seconds)
+
+    @property
+    def end_label(self) -> str:
+        return format_clip_timestamp(self.end_seconds)
+
+    @property
+    def duration_label(self) -> str:
+        return format_clip_timestamp(self.duration_seconds)
+
+    @property
+    def file_tag(self) -> str:
+        return f"{format_clip_slug(self.start_seconds)}-{format_clip_slug(self.end_seconds)}"
+
+
+def parse_clip_timestamp(value: str | None) -> int | None:
+    """Parse MM:SS or HH:MM:SS into non-negative integer seconds.
+
+    Returns None when value is empty/blank; raises ValueError on malformed or
+    negative inputs.
+    """
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Timestamp must be text in MM:SS or HH:MM:SS format.")
+    text = value.strip()
+    if not text:
+        return None
+
+    m_hms = _CLIP_HH_MM_SS_RE.match(text)
+    if m_hms:
+        hours = int(m_hms.group(1))
+        minutes = int(m_hms.group(2))
+        secs = int(m_hms.group(3))
+        if minutes >= 60 or secs >= 60:
+            raise ValueError("Invalid timestamp. Minutes and seconds must be below 60.")
+        return hours * 3600 + minutes * 60 + secs
+
+    m_ms = _CLIP_MM_SS_RE.match(text)
+    if m_ms:
+        minutes = int(m_ms.group(1))
+        secs = int(m_ms.group(2))
+        if secs >= 60:
+            raise ValueError("Invalid timestamp. Seconds must be below 60.")
+        return minutes * 60 + secs
+
+    raise ValueError("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+
+
+def validate_clip_range(
+    start_text: str | None,
+    end_text: str | None,
+    duration_seconds: int | float | None = None,
+) -> tuple[ClipRange | None, str | None]:
+    """Validate optional start/end timestamps against each other and source duration.
+
+    Returns (ClipRange | None, error_message | None). When both inputs are empty,
+    returns (None, None) to preserve full-length downloads.
+    """
+
+    s_raw = "" if start_text is None else str(start_text).strip()
+    e_raw = "" if end_text is None else str(end_text).strip()
+
+    if not s_raw and not e_raw:
+        return None, None
+    if s_raw and not e_raw:
+        return None, "Enter an end time (or clear start time for the full video)."
+    if e_raw and not s_raw:
+        return None, "Enter a start time (or clear end time for the full video)."
+
+    try:
+        start_sec = parse_clip_timestamp(s_raw)
+    except ValueError as err:
+        return None, f"Start time: {err}"
+
+    try:
+        end_sec = parse_clip_timestamp(e_raw)
+    except ValueError as err:
+        return None, f"End time: {err}"
+
+    if start_sec is None or end_sec is None or start_sec < 0 or end_sec < 0:
+        return None, "Timestamps cannot be negative."
+    if end_sec <= start_sec:
+        return None, "End time must be greater than start time."
+
+    dur_val = None
+    if (
+        isinstance(duration_seconds, (int, float))
+        and not isinstance(duration_seconds, bool)
+        and math.isfinite(duration_seconds)
+        and duration_seconds > 0
+    ):
+        dur_val = float(duration_seconds)
+
+    if dur_val is not None:
+        dur_label = format_clip_timestamp(int(dur_val))
+        if start_sec >= dur_val:
+            return (
+                None,
+                f"Start time ({format_clip_timestamp(start_sec)}) must be less than duration ({dur_label}).",
+            )
+        if end_sec > dur_val:
+            return (
+                None,
+                f"End time ({format_clip_timestamp(end_sec)}) exceeds duration ({dur_label}).",
+            )
+
+    return ClipRange(start_seconds=start_sec, end_seconds=end_sec), None
+
+
+def parse_clip_range(
+    start_text: str | None,
+    end_text: str | None,
+    duration_seconds: int | float | None = None,
+) -> ClipRange | None:
+    """Validate optional start/end timestamps, raising ValueError on failure."""
+
+    clip, err = validate_clip_range(start_text, end_text, duration_seconds=duration_seconds)
+    if err:
+        raise ValueError(err)
+    return clip
+
+
+def _format_srt_ms(ms: int) -> str:
+    ms = max(0, int(ms))
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def trim_srt_to_range(srt_text: str, start_seconds: float, end_seconds: float) -> str:
+    """Trim and shift SRT subtitle cues to [start_seconds, end_seconds] starting at 00:00:00."""
+
+    if not srt_text or end_seconds <= start_seconds:
+        return ""
+    start_ms = max(0, int(round(start_seconds * 1000)))
+    end_ms = max(start_ms, int(round(end_seconds * 1000)))
+    cleaned = str(srt_text).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n{2,}", cleaned.strip())
+    kept = []
+
+    for block in blocks:
+        lines = [line for line in block.split("\n") if line.strip() != ""]
+        if not lines:
+            continue
+        timing_idx = -1
+        match = None
+        for idx, line in enumerate(lines[:2]):
+            m = _SRT_CUE_TS_RE.match(line)
+            if m:
+                timing_idx = idx
+                match = m
+                break
+        if timing_idx < 0 or match is None:
+            continue
+
+        cue_start = (
+            int(match.group(1)) * 3_600_000
+            + int(match.group(2)) * 60_000
+            + int(match.group(3)) * 1_000
+            + int(match.group(4))
+        )
+        cue_end = (
+            int(match.group(5)) * 3_600_000
+            + int(match.group(6)) * 60_000
+            + int(match.group(7)) * 1_000
+            + int(match.group(8))
+        )
+        suffix = match.group(9) or ""
+        if cue_end <= start_ms or cue_start >= end_ms:
+            continue
+
+        adj_start = max(0, cue_start - start_ms)
+        adj_end = min(end_ms - start_ms, cue_end - start_ms)
+        if adj_end <= adj_start:
+            continue
+
+        body = "\n".join(lines[timing_idx + 1 :]).strip()
+        if not body:
+            continue
+        kept.append(
+            f"{len(kept) + 1}\n{_format_srt_ms(adj_start)} --> {_format_srt_ms(adj_end)}{suffix}\n{body}"
+        )
+
+    return ("\n\n".join(kept) + "\n") if kept else ""

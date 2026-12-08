@@ -589,6 +589,7 @@ object ZarditEngine {
             imageUrls = imageUrls,
             sanitizedTitle = cleanTitle,
             subtitleTracks = subtitleTracks,
+            durationSeconds = durationSec.takeIf { it > 0 },
         )
     }
 
@@ -2469,14 +2470,22 @@ object ZarditEngine {
         videoHeight: Int?,
         audioOption: AudioOption?,
         imageFormat: ImageFormat = ImageFormat.ORIGINAL,
-    ): String = when (mode) {
-        DownloadMode.VIDEO, DownloadMode.MIXED -> if (videoHeight != null && videoHeight > 0) "${videoHeight}p" else "original"
-        DownloadMode.AUDIO -> when {
-            audioOption?.requiresFfmpeg == true && audioOption.bitrateKbps != null -> "${audioOption.bitrateKbps}kbps"
-            audioOption?.isOriginal == true -> "original"
-            else -> "compact"
+        clipRange: ClipRange? = null,
+    ): String {
+        val base = when (mode) {
+            DownloadMode.VIDEO, DownloadMode.MIXED -> if (videoHeight != null && videoHeight > 0) "${videoHeight}p" else "original"
+            DownloadMode.AUDIO -> when {
+                audioOption?.requiresFfmpeg == true && audioOption.bitrateKbps != null -> "${audioOption.bitrateKbps}kbps"
+                audioOption?.isOriginal == true -> "original"
+                else -> "compact"
+            }
+            DownloadMode.IMAGE -> imageFormat.id
         }
-        DownloadMode.IMAGE -> imageFormat.id
+        return if (clipRange != null && (mode == DownloadMode.VIDEO || mode == DownloadMode.AUDIO)) {
+            "$base ${clipRange.fileTag}"
+        } else {
+            base
+        }
     }
 
     fun targetExtension(
@@ -2757,9 +2766,19 @@ object ZarditEngine {
         subtitleExt: String? = null,
         subtitles: List<SubtitleTrackRequest> = emptyList(),
         subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
         onProgress: (Float, String) -> Unit,
     ): SaveResult {
-        val qTag = qualityTag(mode, videoHeight, audioOption)
+        val clipRange = if (clipStartSec != null && clipEndSec != null) {
+            require(clipStartSec >= 0 && clipEndSec > clipStartSec) {
+                "End time must be greater than start time."
+            }
+            ClipRange(clipStartSec, clipEndSec)
+        } else {
+            null
+        }
+        val qTag = qualityTag(mode, videoHeight, audioOption, clipRange = clipRange)
         val workDir = (resumeDir ?: File(context.cacheDir, "zardit_dl_$processId")).apply {
             if (resumeDir == null) {
                 deleteRecursively()
@@ -2803,6 +2822,7 @@ object ZarditEngine {
                 coverUrl = coverUrl,
                 artistName = artistName,
                 customMediaId = customMediaId,
+                clipRange = clipRange,
                 onProgress = onProgress,
             )
 
@@ -2822,6 +2842,7 @@ object ZarditEngine {
                         useInstagramCookies = useInstagramCookies,
                         treeUri = treeUri,
                         saveToOutput = true,
+                        clipRange = clipRange,
                         onProgress = onProgress,
                     )
                     val subNames = subMulti.savedFiles.map { it.fileName }
@@ -2845,6 +2866,7 @@ object ZarditEngine {
                     useInstagramCookies = useInstagramCookies,
                     treeUri = treeUri,
                     saveToOutput = wantSeparate,
+                    clipRange = clipRange,
                     onProgress = onProgress,
                 )
 
@@ -2993,6 +3015,7 @@ object ZarditEngine {
         treeUri: Uri?,
         saveToOutput: Boolean,
         checkExisting: Boolean = false,
+        clipRange: ClipRange? = null,
         onProgress: (Float, String) -> Unit,
     ): MultiSubtitleOutcome {
         val manualLangs = tracks.filter { !it.isAuto }.map { it.lang.trim().lowercase(Locale.US) }.toSet()
@@ -3038,6 +3061,7 @@ object ZarditEngine {
                 treeUri = treeUri,
                 autoSuffix = autoSuffix,
                 saveToOutput = saveToOutput,
+                clipRange = clipRange,
                 onProgress = onProgress,
             )
             if (outcome.saved != null) {
@@ -3100,19 +3124,33 @@ object ZarditEngine {
         }
     }
 
-    private fun normalizeSubtitleToSrt(file: File): File {
+    private fun normalizeSubtitleToSrt(file: File, clipRange: ClipRange? = null): File? {
         if (!file.isFile || file.length() == 0L) return file
-        if (!file.extension.equals("vtt", ignoreCase = true)) return file
-        val srtText = runCatching {
-            ZarditParser.convertVttToSrt(file.readText(Charsets.UTF_8))
-        }.getOrDefault("")
-        if (srtText.isBlank()) return file
-        val srtFile = File(file.parentFile, "${file.nameWithoutExtension}.srt")
-        return runCatching {
-            srtFile.writeText(srtText, Charsets.UTF_8)
-            if (srtFile != file) file.delete()
-            srtFile
-        }.getOrDefault(file)
+        var current = file
+        if (current.extension.equals("vtt", ignoreCase = true)) {
+            val srtText = runCatching {
+                ZarditParser.convertVttToSrt(current.readText(Charsets.UTF_8))
+            }.getOrDefault("")
+            if (srtText.isNotBlank()) {
+                val srtFile = File(current.parentFile, "${current.nameWithoutExtension}.srt")
+                val wrote = runCatching {
+                    srtFile.writeText(srtText, Charsets.UTF_8)
+                    if (srtFile != current) current.delete()
+                    srtFile
+                }.getOrNull()
+                if (wrote != null) current = wrote
+            }
+        }
+        if (clipRange != null && current.extension.equals("srt", ignoreCase = true)) {
+            val raw = runCatching { current.readText(Charsets.UTF_8) }.getOrDefault("")
+            val trimmed = ZarditParser.trimSrtToRange(raw, clipRange.startSeconds, clipRange.endSeconds)
+            if (trimmed.isBlank()) {
+                current.delete()
+                return null
+            }
+            runCatching { current.writeText(trimmed, Charsets.UTF_8) }
+        }
+        return current
     }
 
     private fun saveSubtitleSidecar(
@@ -3129,6 +3167,7 @@ object ZarditEngine {
         treeUri: Uri?,
         autoSuffix: Boolean = false,
         saveToOutput: Boolean = true,
+        clipRange: ClipRange? = null,
         onProgress: (Float, String) -> Unit,
     ): SubtitleOutcome {
         if (subtitleLang.isBlank() || mediaFileName.isBlank()) return SubtitleOutcome()
@@ -3156,7 +3195,8 @@ object ZarditEngine {
                     )
                 }.exceptionOrNull()
                 if (attemptErr == null && directSubFile.isFile && directSubFile.length() > 0L) {
-                    val prepared = normalizeSubtitleToSrt(directSubFile)
+                    val prepared = normalizeSubtitleToSrt(directSubFile, clipRange)
+                        ?: return SubtitleOutcome(error = "No $subtitleLang subtitle cues in selected time range.")
                     val saved = if (saveToOutput) {
                         saveOutputFile(context, prepared, DownloadMode.VIDEO, treeUri)
                     } else {
@@ -3226,7 +3266,8 @@ object ZarditEngine {
                 val target = File(subDir, desiredName)
                 if (written.renameTo(target)) target else written
             }
-            val prepared = normalizeSubtitleToSrt(normalizedNameFile)
+            val prepared = normalizeSubtitleToSrt(normalizedNameFile, clipRange)
+                ?: return@runCatching SubtitleOutcome(error = "No $subtitleLang subtitle cues in selected time range.")
             val saved = if (saveToOutput) {
                 saveOutputFile(context, prepared, DownloadMode.VIDEO, treeUri)
             } else {
@@ -3263,19 +3304,131 @@ object ZarditEngine {
         coverUrl: String?,
         artistName: String?,
         customMediaId: String?,
+        clipRange: ClipRange? = null,
         onProgress: (Float, String) -> Unit,
     ): File {
         fun muxOrFallback(vidFile: File, audFile: File, outFile: File) {
             try {
-                NativeMuxer.muxMp4(vidFile, audFile, outFile)
+                NativeMuxer.muxMp4(
+                    vidFile,
+                    audFile,
+                    outFile,
+                    clipStartSec = clipRange?.startSeconds,
+                    clipEndSec = clipRange?.endSeconds,
+                )
             } catch (muxErr: Throwable) {
-                if (FfmpegAddonManager.isInstalled(context) &&
-                    FfmpegAddonManager.muxToMp4(context, vidFile, audFile, outFile)
-                ) {
-                    return
+                if (muxErr is IllegalArgumentException) throw muxErr
+                if (FfmpegAddonManager.isInstalled(context)) {
+                    if (clipRange == null) {
+                        if (FfmpegAddonManager.muxToMp4(context, vidFile, audFile, outFile)) {
+                            return
+                        }
+                    } else {
+                        val muxTemp = File(workDir, "addon_mux_tmp.mp4")
+                        if (FfmpegAddonManager.muxToMp4(context, vidFile, audFile, muxTemp)) {
+                            try {
+                                NativeMuxer.trimMp4(
+                                    muxTemp,
+                                    outFile,
+                                    clipRange.startSeconds,
+                                    clipRange.endSeconds,
+                                )
+                                return
+                            } finally {
+                                muxTemp.delete()
+                            }
+                        }
+                    }
                 }
                 throw muxErr
             }
+        }
+
+        fun trimVideoIfClipped(rawFile: File): File {
+            if (clipRange == null) return rawFile
+            onProgress(96f, "96% · Trimming clip (${clipRange.startLabel} → ${clipRange.endLabel})…")
+            val src = File(workDir, "raw_${rawFile.name}")
+            src.delete()
+            if (!rawFile.renameTo(src)) {
+                rawFile.copyTo(src, overwrite = true)
+                rawFile.delete()
+            }
+            val clipped = File(workDir, rawFile.name)
+            try {
+                NativeMuxer.trimMp4(src, clipped, clipRange.startSeconds, clipRange.endSeconds)
+            } finally {
+                src.delete()
+            }
+            return clipped
+        }
+
+        fun finalizeAudioFile(rawFile: File, wantMp3: Boolean): File {
+            if (wantMp3) {
+                val mp3Out = File(workDir, "${rawFile.nameWithoutExtension}.mp3")
+                val coverFile = prepareCoverArtFile(workDir, coverUrl)
+                var mp3Input = rawFile
+                var trimmedTemp: File? = null
+                if (clipRange != null) {
+                    onProgress(84f, "84% · Trimming audio clip (${clipRange.startLabel} → ${clipRange.endLabel})…")
+                    val ext = rawFile.extension.lowercase(Locale.US)
+                    if (ext == "m4a" || ext == "mp4") {
+                        val m4aClip = File(workDir, "trimmed_${rawFile.nameWithoutExtension}.m4a")
+                        val nativeTrimOk = runCatching {
+                            NativeMuxer.trimAudioM4a(rawFile, m4aClip, clipRange.startSeconds, clipRange.endSeconds)
+                            true
+                        }.getOrElse { err ->
+                            if (err is IllegalArgumentException) throw err
+                            false
+                        }
+                        if (nativeTrimOk) {
+                            mp3Input = m4aClip
+                            trimmedTemp = m4aClip
+                        }
+                    }
+                }
+                onProgress(88f, "88% · Converting to MP3 (FFmpeg)…")
+                val converted = FfmpegAddonManager.convertAudioToMp3(
+                    context = context,
+                    inputFile = mp3Input,
+                    outputMp3 = mp3Out,
+                    bitrateKbps = audioOption?.bitrateKbps ?: 192,
+                    coverFile = coverFile,
+                    title = customTitle ?: rawFile.nameWithoutExtension,
+                    artist = artistName,
+                    clipStartSec = if (trimmedTemp == null) clipRange?.startSeconds else null,
+                    clipEndSec = if (trimmedTemp == null) clipRange?.endSeconds else null,
+                )
+                if (converted) {
+                    trimmedTemp?.delete()
+                    return mp3Out
+                }
+                if (clipRange != null) {
+                    if (trimmedTemp != null && trimmedTemp.isFile && trimmedTemp.length() > 256L) {
+                        val fallbackM4a = File(workDir, "${rawFile.nameWithoutExtension}.m4a")
+                        if (!trimmedTemp.renameTo(fallbackM4a)) {
+                            trimmedTemp.copyTo(fallbackM4a, overwrite = true)
+                            trimmedTemp.delete()
+                        }
+                        return fallbackM4a
+                    }
+                    error("Failed to trim and convert MP3 clip.")
+                }
+            }
+            if (clipRange == null) return rawFile
+            onProgress(96f, "96% · Trimming audio clip (${clipRange.startLabel} → ${clipRange.endLabel})…")
+            val src = File(workDir, "raw_${rawFile.name}")
+            src.delete()
+            if (!rawFile.renameTo(src)) {
+                rawFile.copyTo(src, overwrite = true)
+                rawFile.delete()
+            }
+            val clipped = File(workDir, rawFile.name)
+            try {
+                NativeMuxer.trimAudioM4a(src, clipped, clipRange.startSeconds, clipRange.endSeconds)
+            } finally {
+                src.delete()
+            }
+            return clipped
         }
 
         val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) }
@@ -3297,24 +3450,7 @@ object ZarditEngine {
                 allowResume = isResume,
                 onProgress = onProgress,
             )
-            if (wantMp3) {
-                onProgress(85f, "85% · Converting to MP3 (FFmpeg)…")
-                val coverFile = prepareCoverArtFile(workDir, coverUrl)
-                val mp3Out = File(workDir, "${safePrefix ?: "Audio"} [$qTag] [$mediaId].mp3")
-                if (FfmpegAddonManager.convertAudioToMp3(
-                        context = context,
-                        inputFile = srcFile,
-                        outputMp3 = mp3Out,
-                        bitrateKbps = audioOption.bitrateKbps ?: 192,
-                        coverFile = coverFile,
-                        title = customTitle ?: safePrefix,
-                        artist = artistName,
-                    )
-                ) {
-                    return mp3Out
-                }
-            }
-            return srcFile
+            return finalizeAudioFile(srcFile, wantMp3)
         }
 
         if (!directVideoUrl.isNullOrBlank() && mode == DownloadMode.VIDEO && (!needsAudioMux || !directAudioUrl.isNullOrBlank())) {
@@ -3327,10 +3463,11 @@ object ZarditEngine {
                 downloadDirectHttp(directAudioUrl, audTemp, 75f, 18f, processId = processId, allowResume = isResume, onProgress = onProgress)
                 onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
                 muxOrFallback(vidTemp, audTemp, outFile)
+                return outFile
             } else {
                 downloadDirectHttp(directVideoUrl, outFile, 5f, 92f, processId = processId, allowResume = isResume, onProgress = onProgress)
+                return trimVideoIfClipped(outFile)
             }
-            return outFile
         }
 
         val titleTemplate = if (!safePrefix.isNullOrBlank()) safePrefix else "%(title).65B"
@@ -3369,24 +3506,7 @@ object ZarditEngine {
                 ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                 ?.maxByOrNull { it.length() }
                 ?: error("Download finished, but no output file was found.")
-            if (wantMp3) {
-                onProgress(88f, "88% · Converting to MP3 (FFmpeg)…")
-                val coverFile = prepareCoverArtFile(workDir, coverUrl)
-                val mp3Out = File(workDir, "${outputFile.nameWithoutExtension}.mp3")
-                if (FfmpegAddonManager.convertAudioToMp3(
-                        context = context,
-                        inputFile = outputFile,
-                        outputMp3 = mp3Out,
-                        bitrateKbps = audioOption.bitrateKbps ?: 192,
-                        coverFile = coverFile,
-                        title = customTitle ?: safePrefix,
-                        artist = artistName,
-                    )
-                ) {
-                    return mp3Out
-                }
-            }
-            return outputFile
+            return finalizeAudioFile(outputFile, wantMp3)
         }
 
         // Video mode (no FFmpeg):
@@ -3404,12 +3524,13 @@ object ZarditEngine {
             val out = workDir.listFiles()
                 ?.filter { it.isFile && it.length() > 1024L && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                 ?.maxByOrNull { it.length() }
-            if (out != null) return out
+            if (out != null) return trimVideoIfClipped(out)
         }
 
         if (needsAudioMux || (formatId.isNullOrBlank() && h > 720)) {
             val vidTemp = File(workDir, "video_only.mp4")
             val audTemp = File(workDir, "audio_only.m4a")
+            var boundaryError: IllegalArgumentException? = null
             val muxedResult = runCatching {
                 val vidReq = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
@@ -3442,8 +3563,13 @@ object ZarditEngine {
                     null
                 }
             }.onFailure { err ->
-                DiagnosticLog.log("MuxErr", err.message ?: err::class.java.simpleName)
+                if (err is IllegalArgumentException) {
+                    boundaryError = err
+                } else {
+                    DiagnosticLog.log("MuxErr", err.message ?: err::class.java.simpleName)
+                }
             }.getOrNull()
+            boundaryError?.let { throw it }
             if (muxedResult != null) return muxedResult
             vidTemp.delete()
             audTemp.delete()
@@ -3466,7 +3592,7 @@ object ZarditEngine {
             ?.maxByOrNull { it.length() }
             ?: error("Download finished, but the output file was empty or missing.")
 
-        return outputFile
+        return trimVideoIfClipped(outputFile)
     }
 
     fun deleteSavedFile(context: Context, contentUriStr: String?): Boolean {

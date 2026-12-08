@@ -1301,4 +1301,177 @@ object ZarditParser {
             else -> "Could not download subtitles."
         }
     }
+
+    private val clipMmSsRegex = Regex("""^(\d{1,3}):(\d{2})$""")
+    private val clipHhMmSsRegex = Regex("""^(\d{1,3}):(\d{2}):(\d{2})$""")
+    private val srtCueTsRegex = Regex(
+        """^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})(.*)$""",
+    )
+
+    fun formatClipTimestamp(seconds: Int): String {
+        val total = seconds.coerceAtLeast(0)
+        val hours = total / 3600
+        val minutes = (total % 3600) / 60
+        val secs = total % 60
+        return if (hours > 0) {
+            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, secs)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, secs)
+        }
+    }
+
+    fun formatClipFileTag(startSeconds: Int, endSeconds: Int): String {
+        fun slug(sec: Int): String {
+            val total = sec.coerceAtLeast(0)
+            val h = total / 3600
+            val m = (total % 3600) / 60
+            val s = total % 60
+            return if (h > 0) {
+                String.format(Locale.US, "%02dh%02dm%02ds", h, m, s)
+            } else {
+                String.format(Locale.US, "%02dm%02ds", m, s)
+            }
+        }
+        return "${slug(startSeconds)}-${slug(endSeconds)}"
+    }
+
+    fun parseClipTimestamp(value: String?): Int? {
+        val text = value?.trim().orEmpty()
+        if (text.isEmpty()) return null
+
+        clipHhMmSsRegex.matchEntire(text)?.let { m ->
+            val hours = m.groupValues[1].toIntOrNull()
+                ?: throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+            val minutes = m.groupValues[2].toIntOrNull()
+                ?: throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+            val secs = m.groupValues[3].toIntOrNull()
+                ?: throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+            if (minutes >= 60 || secs >= 60) {
+                throw IllegalArgumentException("Invalid timestamp. Minutes and seconds must be below 60.")
+            }
+            return hours * 3600 + minutes * 60 + secs
+        }
+
+        clipMmSsRegex.matchEntire(text)?.let { m ->
+            val minutes = m.groupValues[1].toIntOrNull()
+                ?: throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+            val secs = m.groupValues[2].toIntOrNull()
+                ?: throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+            if (secs >= 60) {
+                throw IllegalArgumentException("Invalid timestamp. Seconds must be below 60.")
+            }
+            return minutes * 60 + secs
+        }
+
+        throw IllegalArgumentException("Invalid timestamp. Use MM:SS or HH:MM:SS.")
+    }
+
+    fun validateClipRange(
+        startText: String?,
+        endText: String?,
+        durationSeconds: Int? = null,
+    ): ClipValidationResult {
+        val sRaw = startText?.trim().orEmpty()
+        val eRaw = endText?.trim().orEmpty()
+
+        if (sRaw.isEmpty() && eRaw.isEmpty()) {
+            return ClipValidationResult(range = null, error = null)
+        }
+        if (sRaw.isNotEmpty() && eRaw.isEmpty()) {
+            return ClipValidationResult(error = "Enter an end time (or clear start time for the full video).")
+        }
+        if (eRaw.isNotEmpty() && sRaw.isEmpty()) {
+            return ClipValidationResult(error = "Enter a start time (or clear end time for the full video).")
+        }
+
+        val startSec = try {
+            parseClipTimestamp(sRaw)
+        } catch (err: IllegalArgumentException) {
+            return ClipValidationResult(error = "Start time: ${err.message}")
+        }
+        val endSec = try {
+            parseClipTimestamp(eRaw)
+        } catch (err: IllegalArgumentException) {
+            return ClipValidationResult(error = "End time: ${err.message}")
+        }
+
+        if (startSec == null || endSec == null || startSec < 0 || endSec < 0) {
+            return ClipValidationResult(error = "Timestamps cannot be negative.")
+        }
+        if (endSec <= startSec) {
+            return ClipValidationResult(error = "End time must be greater than start time.")
+        }
+
+        val dur = durationSeconds?.takeIf { it > 0 }
+        if (dur != null) {
+            val durLabel = formatClipTimestamp(dur)
+            if (startSec >= dur) {
+                return ClipValidationResult(
+                    error = "Start time (${formatClipTimestamp(startSec)}) must be less than duration ($durLabel).",
+                )
+            }
+            if (endSec > dur) {
+                return ClipValidationResult(
+                    error = "End time (${formatClipTimestamp(endSec)}) exceeds duration ($durLabel).",
+                )
+            }
+        }
+
+        return ClipValidationResult(range = ClipRange(startSeconds = startSec, endSeconds = endSec))
+    }
+
+    fun trimSrtToRange(srtText: String, startSeconds: Int, endSeconds: Int): String {
+        if (srtText.isBlank() || endSeconds <= startSeconds) return ""
+        val startMs = startSeconds.coerceAtLeast(0).toLong() * 1000L
+        val endMs = endSeconds.toLong() * 1000L
+        val cleaned = srtText.trimStart('\uFEFF').replace("\r\n", "\n").replace("\r", "\n")
+        val blocks = cleaned.trim().split(Regex("""\n{2,}"""))
+        val kept = mutableListOf<String>()
+
+        fun formatSrtMs(ms: Long): String {
+            val safe = ms.coerceAtLeast(0L)
+            val h = safe / 3_600_000L
+            val m = (safe % 3_600_000L) / 60_000L
+            val s = (safe % 60_000L) / 1_000L
+            val remMs = safe % 1_000L
+            return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, remMs)
+        }
+
+        for (block in blocks) {
+            val lines = block.split("\n").filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            var timingIdx = -1
+            var match: MatchResult? = null
+            for (idx in 0 until minOf(2, lines.size)) {
+                val m = srtCueTsRegex.matchEntire(lines[idx])
+                if (m != null) {
+                    timingIdx = idx
+                    match = m
+                    break
+                }
+            }
+            if (timingIdx < 0 || match == null) continue
+
+            val cueStart = match.groupValues[1].toLong() * 3_600_000L +
+                match.groupValues[2].toLong() * 60_000L +
+                match.groupValues[3].toLong() * 1_000L +
+                match.groupValues[4].toLong()
+            val cueEnd = match.groupValues[5].toLong() * 3_600_000L +
+                match.groupValues[6].toLong() * 60_000L +
+                match.groupValues[7].toLong() * 1_000L +
+                match.groupValues[8].toLong()
+            val suffix = match.groupValues[9]
+            if (cueEnd <= startMs || cueStart >= endMs) continue
+
+            val adjStart = (cueStart - startMs).coerceAtLeast(0L)
+            val adjEnd = minOf(endMs - startMs, cueEnd - startMs)
+            if (adjEnd <= adjStart) continue
+
+            val body = lines.drop(timingIdx + 1).joinToString("\n").trim()
+            if (body.isEmpty()) continue
+            kept += "${kept.size + 1}\n${formatSrtMs(adjStart)} --> ${formatSrtMs(adjEnd)}$suffix\n$body"
+        }
+
+        return if (kept.isEmpty()) "" else kept.joinToString("\n\n") + "\n"
+    }
 }

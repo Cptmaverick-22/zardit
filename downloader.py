@@ -69,14 +69,17 @@ from zardit_core.formats import (
     _subtitle_url_is_translated,
     convert_vtt_to_srt,
     extract_subtitle_tracks,
+    format_clip_timestamp,
     iso639_2_code,
     normalize_subtitle_selections,
+    parse_clip_range,
     parse_og_meta,
     resolution_label,
     subtitle_availability_summary,
     subtitle_selection_summary,
     subtitle_track_display,
     subtitle_track_type_label,
+    trim_srt_to_range,
 )
 from zardit_core.facebook import fetch_facebook_media
 from zardit_core.instagram import (
@@ -1667,7 +1670,7 @@ def image_format_options(info=None):
     return options
 
 
-def _video_tag(selected, requested):
+def _video_tag(selected, requested, clip=None):
     """The '[1080p]' part of a file name, from the picture actually chosen."""
 
     selected = selected or {}
@@ -1678,7 +1681,10 @@ def _video_tag(selected, requested):
             label = resolution_label(stream)
             break
 
-    return f"[{label or requested}p]"
+    base = f"{label or requested}p"
+    if clip is not None:
+        return f"[{base} {clip.file_tag}]"
+    return f"[{base}]"
 
 # --------------------------------------------------------------------------
 # Files and folders
@@ -2120,7 +2126,7 @@ def _run_with_retries(
             if (cancel or threading.Event()).wait(delay):
                 raise DownloadCancelled()
 
-def _check_request(url, kind, setting, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE):
+def _check_request(url, kind, setting, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE, clip=None):
     """Raise DownloadError if the request can't be carried out."""
 
     if not validate_url(url):
@@ -2151,27 +2157,35 @@ def _check_request(url, kind, setting, subtitle_delivery=SUBTITLE_DELIVERY_SEPAR
     else:
         raise DownloadError("Unsupported download type.")
 
-    need_ffmpeg = kind in ("video", "audio") or subtitle_delivery in (
-        SUBTITLE_DELIVERY_EMBED,
-        SUBTITLE_DELIVERY_BOTH,
+    need_ffmpeg = (
+        kind in ("video", "audio")
+        or clip is not None
+        or subtitle_delivery in (
+            SUBTITLE_DELIVERY_EMBED,
+            SUBTITLE_DELIVERY_BOTH,
+        )
     )
     if need_ffmpeg and not shutil.which("ffmpeg"):
         raise DownloadError("FFmpeg is required but was not found.")
 
 
-def _plan(kind, setting, ceiling):
+def _plan(kind, setting, ceiling, clip=None):
     """What to download and how, for a video or an audio request."""
 
+    clip_suffix = f" {clip.file_tag}" if clip is not None else ""
+    clip_desc = f", {clip.start_label}-{clip.end_label}" if clip is not None else ""
+
     if kind == "video":
+        q_label = None if ceiling else f"{setting}p{clip_suffix}"
         return {
             "extension": "mp4",
-            "quality_label": None if ceiling else f"{setting}p",
+            "quality_label": q_label,
             "description": (
-                f"MP4 (up to {setting}p)" if ceiling else f"MP4 ({setting}p)"
+                f"MP4 (up to {setting}p{clip_desc})" if ceiling else f"MP4 ({setting}p{clip_desc})"
             ),
             "selection": video_selection(setting, ceiling),
             # In ceiling mode the name uses the resolution actually chosen.
-            "tag": None if ceiling else f"[{setting}p]",
+            "tag": None if ceiling else f"[{q_label}]",
             "options": {"merge_output_format": "mp4"},
         }
 
@@ -2187,24 +2201,26 @@ def _plan(kind, setting, ceiling):
     ]
 
     if setting == ORIGINAL_AUDIO:
+        q_label = f"{ORIGINAL_AUDIO}{clip_suffix}"
         return {
             "extension": "m4a",
-            "quality_label": ORIGINAL_AUDIO,
-            "description": "original audio (M4A, no conversion)",
+            "quality_label": q_label,
+            "description": f"original audio (M4A, no conversion{clip_desc})",
             "selection": {"format": "bestaudio[ext=m4a]"},
-            "tag": f"[{ORIGINAL_AUDIO}]",
+            "tag": f"[{q_label}]",
             "options": {
                 "writethumbnail": True,
                 "postprocessors": finishing,
             },
         }
 
+    q_label = f"{setting}kbps{clip_suffix}"
     return {
         "extension": "mp3",
-        "quality_label": f"{setting}kbps",
-        "description": f"MP3 ({setting} kbps)",
+        "quality_label": q_label,
+        "description": f"MP3 ({setting} kbps{clip_desc})",
         "selection": {"format": "bestaudio/best"},
-        "tag": f"[{setting}kbps]",
+        "tag": f"[{q_label}]",
         "options": {
             "writethumbnail": True,
             "postprocessors": [
@@ -2235,9 +2251,29 @@ def _existing_result(folder, video_id, plan, alt_ids=None):
     return None
 
 
+def _trim_subtitle_sidecar(sub_path, clip):
+    """Trim and shift an .srt file to match a clipped video's [start, end] range."""
+
+    if clip is None or sub_path is None or not Path(sub_path).is_file():
+        return sub_path
+    path = Path(sub_path)
+    if path.suffix.lower() != ".srt":
+        return path
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        trimmed = trim_srt_to_range(raw, clip.start_seconds, clip.end_seconds)
+        if not trimmed.strip():
+            path.unlink(missing_ok=True)
+            return None
+        path.write_text(trimmed, encoding="utf-8")
+        return path
+    except OSError:
+        return path
+
+
 def _download_subtitle_sidecar(
     url, folder, media_path, video_id, sub_lang, subtitle_auto, info, reporter, cancel,
-    auto_suffix=False, convert_vtt=True,
+    auto_suffix=False, convert_vtt=True, clip=None,
 ):
     """Download one subtitle sidecar next to media_path without affecting the video.
 
@@ -2297,6 +2333,10 @@ def _download_subtitle_sidecar(
                     found = find_existing_subtitle(media_path, sub_lang, auto_suffix=False)
                 if found is not None:
                     found = _ensure_srt_sidecar(found, convert_vtt=convert_vtt)
+                    if clip is not None:
+                        found = _trim_subtitle_sidecar(found, clip)
+                        if found is None:
+                            return None, f"No {sub_lang} subtitle cues in selected time range."
                     dest = Path(media_path).parent / f"{stem}.{sub_lang}.auto{found.suffix}"
                     os.replace(str(found), str(dest))
                     return dest, None
@@ -2305,6 +2345,10 @@ def _download_subtitle_sidecar(
             sub_path = find_existing_subtitle(media_path, sub_lang, auto_suffix=False)
             if sub_path is not None:
                 sub_path = _ensure_srt_sidecar(sub_path, convert_vtt=convert_vtt)
+                if clip is not None:
+                    sub_path = _trim_subtitle_sidecar(sub_path, clip)
+                    if sub_path is None:
+                        return None, f"No {sub_lang} subtitle cues in selected time range."
                 return sub_path, None
     except (DownloadCancelled, KeyboardInterrupt):
         cleanup_incomplete_files(folder, video_id)
@@ -2340,6 +2384,7 @@ def _download_subtitle_tracks(
     cancel,
     allow_existing=True,
     convert_vtt=True,
+    clip=None,
 ):
     """Download multiple subtitle tracks while preserving successes on partial failure.
 
@@ -2384,6 +2429,7 @@ def _download_subtitle_tracks(
                 cancel,
                 auto_suffix=auto_suffix,
                 convert_vtt=convert_vtt,
+                clip=clip,
             )
         except (DownloadCancelled, KeyboardInterrupt):
             return track_pairs, errors, existing_count, downloaded_count, True
@@ -2477,6 +2523,7 @@ def _process_subtitles_for_video(
     info,
     reporter,
     cancel,
+    clip=None,
 ):
     """Download and optionally embed selected subtitles for a video file.
 
@@ -2504,6 +2551,7 @@ def _process_subtitles_for_video(
                 cancel,
                 allow_existing=False,
                 convert_vtt=True,
+                clip=clip,
             )
             if cancelled:
                 return [], errors, [], None, existing_count, downloaded_count, True
@@ -2523,6 +2571,7 @@ def _process_subtitles_for_video(
         cancel,
         allow_existing=True,
         convert_vtt=True,
+        clip=clip,
     )
     saved_paths = [p for _, p in track_pairs]
     if cancelled:
@@ -2538,10 +2587,329 @@ def _process_subtitles_for_video(
     return saved_paths, errors, embedded_labels, embed_error, existing_count, downloaded_count, False
 
 
+def _subprocess_creation_flags():
+    return {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+
+
+def _run_ffmpeg_cancellable(cmd, cancel):
+    """Run an FFmpeg command while honouring cancel requests cleanly."""
+
+    if _is_cancelled(cancel):
+        raise DownloadCancelled()
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        **_subprocess_creation_flags(),
+    )
+    try:
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                _, stderr = proc.communicate()
+                return rc, stderr or ""
+            if _is_cancelled(cancel):
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                raise DownloadCancelled()
+            time.sleep(0.15)
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        raise
+
+
+def _ffprobe_media_details(media_path):
+    """Inspect duration and stream presence via ffprobe, or None if unavailable."""
+
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not Path(media_path).is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin, "-v", "error",
+                "-show_entries", "format=duration:stream=codec_type,codec_name,duration",
+                "-of", "json", str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            **_subprocess_creation_flags(),
+        )
+        if proc.returncode != 0:
+            return None
+        payload = json.loads(proc.stdout or "{}")
+    except Exception:
+        return None
+
+    streams = payload.get("streams") or []
+    fmt = payload.get("format") or {}
+    has_video = any(s.get("codec_type") == "video" for s in streams)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+
+    dur = None
+    raw_dur = fmt.get("duration")
+    try:
+        if raw_dur is not None:
+            parsed = float(raw_dur)
+            if parsed > 0:
+                dur = parsed
+    except (TypeError, ValueError):
+        dur = None
+
+    if dur is None:
+        stream_durs = []
+        for s in streams:
+            try:
+                val = float(s.get("duration"))
+                if val > 0:
+                    stream_durs.append(val)
+            except (TypeError, ValueError):
+                continue
+        if stream_durs:
+            dur = max(stream_durs)
+
+    return {
+        "duration": dur,
+        "has_video": has_video,
+        "has_audio": has_audio,
+    }
+
+
+def _ffprobe_nearest_keyframe_before(video_path, target_sec):
+    """Return the latest video keyframe PTS <= target_sec + 0.05s near target_sec, or None."""
+
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not Path(video_path).is_file():
+        return None
+    window_start = max(0.0, float(target_sec) - 20.0)
+    window_end = float(target_sec) + 1.0
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin, "-v", "error",
+                "-read_intervals", f"{window_start:.3f}%{window_end:.3f}",
+                "-select_streams", "v:0",
+                "-show_entries", "packet=pts_time,flags",
+                "-of", "csv=p=0", str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            **_subprocess_creation_flags(),
+        )
+        if proc.returncode != 0:
+            return None
+        keyframes = []
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split(",")
+            if len(parts) < 2 or "K" not in parts[1]:
+                continue
+            try:
+                pts = float(parts[0])
+            except ValueError:
+                continue
+            if pts <= float(target_sec) + 0.05:
+                keyframes.append(pts)
+        return max(keyframes) if keyframes else None
+    except Exception:
+        return None
+
+
+def _verify_clipped_output(out_path, kind, expected_dur, expect_audio=None):
+    """Verify clipped output file exists, is non-trivial, and has valid streams/duration."""
+
+    path = Path(out_path)
+    min_bytes = 1024 if kind == "video" else 256
+    if not path.is_file() or path.stat().st_size <= min_bytes:
+        return False
+
+    details = _ffprobe_media_details(path)
+    if details is None:
+        return True
+
+    if kind == "video":
+        if not details["has_video"]:
+            return False
+        if expect_audio is True and not details["has_audio"]:
+            return False
+    elif kind == "audio":
+        if not details["has_audio"]:
+            return False
+
+    actual_dur = details["duration"]
+    if actual_dur is None or actual_dur < min(0.25, expected_dur * 0.4):
+        return False
+    return True
+
+
+def _trim_media_with_ffmpeg(
+    src_path, dest_path, clip, kind, setting, reporter, cancel
+):
+    """Trim src_path to [clip.start_seconds, clip.end_seconds] into dest_path.
+
+    Uses lossless stream copy when accurate (audio streams, start == 0, or
+    keyframe-aligned video start within 0.25s) and re-encodes video only when
+    mid-GOP trimming requires frame accuracy. Never overwrites an existing
+    valid dest_path.
+    """
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise DownloadError("FFmpeg is required to trim media clips.")
+    if _is_cancelled(cancel):
+        raise DownloadCancelled()
+
+    src = Path(src_path)
+    dest = Path(dest_path)
+    if not src.is_file() or src.stat().st_size == 0:
+        raise DownloadError("Downloaded media file is missing or empty.")
+
+    details = _ffprobe_media_details(src)
+    if details and details["duration"] is not None:
+        actual_dur = details["duration"]
+        if clip.start_seconds >= actual_dur:
+            raise DownloadError(
+                f"Start time ({clip.start_label}) exceeds media duration "
+                f"({format_clip_timestamp(int(actual_dur))})."
+            )
+        if clip.end_seconds > actual_dur + 1.0:
+            raise DownloadError(
+                f"End time ({clip.end_label}) exceeds media duration "
+                f"({format_clip_timestamp(int(actual_dur))})."
+            )
+
+    clip_dur = clip.duration_seconds
+    expect_audio = details["has_audio"] if details else None
+    tmp_out = dest.with_name(f"{dest.stem}.zardit_clip.tmp{dest.suffix}")
+    tmp_out.unlink(missing_ok=True)
+
+    try:
+        if kind == "audio":
+            reporter.stage(f"Clipping audio ({clip.start_label} → {clip.end_label})...")
+            copy_cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", str(clip.start_seconds),
+                "-i", str(src),
+                "-t", str(clip_dur),
+                "-map", "0:a", "-map", "0:v?",
+                "-c", "copy",
+            ]
+            if dest.suffix.lower() == ".mp3":
+                copy_cmd.extend(["-id3v2_version", "3"])
+            else:
+                copy_cmd.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
+            copy_cmd.append(str(tmp_out))
+
+            rc, err = _run_ffmpeg_cancellable(copy_cmd, cancel)
+            if rc != 0 or not _verify_clipped_output(tmp_out, "audio", clip_dur):
+                tmp_out.unlink(missing_ok=True)
+                reenc_cmd = [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-ss", str(clip.start_seconds),
+                    "-i", str(src),
+                    "-t", str(clip_dur),
+                    "-map", "0:a", "-map", "0:v?",
+                ]
+                if dest.suffix.lower() == ".mp3":
+                    bitrate = setting if isinstance(setting, int) else 192
+                    reenc_cmd.extend(["-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-c:v", "copy", "-id3v2_version", "3"])
+                else:
+                    reenc_cmd.extend(["-c:a", "aac", "-b:a", "192k", "-vn", "-movflags", "+faststart"])
+                reenc_cmd.append(str(tmp_out))
+                rc, err = _run_ffmpeg_cancellable(reenc_cmd, cancel)
+                if rc != 0 or not _verify_clipped_output(tmp_out, "audio", clip_dur):
+                    tmp_out.unlink(missing_ok=True)
+                    detail = err.strip().splitlines()[-1][:180] if err.strip() else f"FFmpeg exited with code {rc}."
+                    raise DownloadError(f"Failed to trim audio clip: {detail}")
+        else:
+            if clip.start_seconds == 0:
+                can_stream_copy = True
+            else:
+                nearest_kf = _ffprobe_nearest_keyframe_before(src, float(clip.start_seconds))
+                can_stream_copy = (
+                    nearest_kf is not None
+                    and (float(clip.start_seconds) - nearest_kf) <= 0.25
+                )
+
+            copied_ok = False
+            if can_stream_copy:
+                reporter.stage(f"Clipping video ({clip.start_label} → {clip.end_label}, stream copy)...")
+                copy_cmd = [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-ss", str(clip.start_seconds),
+                    "-i", str(src),
+                    "-t", str(clip_dur),
+                    "-map", "0:v:0", "-map", "0:a?",
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    "-movflags", "+faststart",
+                    str(tmp_out),
+                ]
+                rc, _ = _run_ffmpeg_cancellable(copy_cmd, cancel)
+                if rc == 0 and _verify_clipped_output(tmp_out, "video", clip_dur, expect_audio=expect_audio):
+                    copied_ok = True
+                else:
+                    tmp_out.unlink(missing_ok=True)
+
+            if not copied_ok:
+                reporter.stage(f"Clipping video ({clip.start_label} → {clip.end_label}, accurate re-encode)...")
+                encoders = [
+                    ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
+                    ["-c:v", "libopenh264", "-b:v", "4M", "-pix_fmt", "yuv420p"],
+                    ["-c:v", "mpeg4", "-q:v", "3"],
+                ]
+                encoded_ok = False
+                last_err = ""
+                for vcodec_args in encoders:
+                    tmp_out.unlink(missing_ok=True)
+                    reenc_cmd = [
+                        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", str(clip.start_seconds),
+                        "-i", str(src),
+                        "-t", str(clip_dur),
+                        "-map", "0:v:0", "-map", "0:a?",
+                        *vcodec_args,
+                        "-c:a", "aac", "-b:a", "192k",
+                        "-movflags", "+faststart",
+                        str(tmp_out),
+                    ]
+                    rc, err = _run_ffmpeg_cancellable(reenc_cmd, cancel)
+                    last_err = err
+                    if rc == 0 and _verify_clipped_output(tmp_out, "video", clip_dur, expect_audio=expect_audio):
+                        encoded_ok = True
+                        break
+                    tmp_out.unlink(missing_ok=True)
+                    low_err = err.lower()
+                    if "unknown encoder" not in low_err and "encoder not found" not in low_err and "not found" not in low_err:
+                        break
+
+                if not encoded_ok:
+                    detail = last_err.strip().splitlines()[-1][:180] if last_err.strip() else "FFmpeg clipping failed."
+                    raise DownloadError(f"Failed to trim video clip: {detail}")
+
+        if dest.exists():
+            raise DownloadError(f"Destination file already exists: {dest.name}")
+        os.replace(str(tmp_out), str(dest))
+        return dest
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
+
+
 def _download(
     url, kind, setting, output_dir, info, ceiling, reporter, cancel,
     video_id=None, subtitle_lang=None, subtitle_auto=None,
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
+    start_time=None, end_time=None,
 ):
     """Download one video ("video") or audio track ("audio").
 
@@ -2549,6 +2917,8 @@ def _download(
     request. When kind == "video" and subtitles are selected, subtitles are
     processed in an isolated step so individual subtitle failures never
     invalidate a completed video download or other successful subtitle tracks.
+    When start_time/end_time are supplied, trims the downloaded media to that
+    range into a clip-tagged output file without touching any full download.
     """
 
     reporter = reporter or Reporter()
@@ -2559,9 +2929,24 @@ def _download(
     )
     delivery = subtitle_delivery or SUBTITLE_DELIVERY_SEPARATE
 
-    _check_request(url, kind, setting, subtitle_delivery=delivery if selections else SUBTITLE_DELIVERY_SEPARATE)
+    try:
+        clip = parse_clip_range(
+            start_time,
+            end_time,
+            duration_seconds=(info or {}).get("duration") if isinstance(info, dict) else None,
+        )
+    except ValueError as err:
+        raise DownloadError(str(err)) from err
 
-    plan = _plan(kind, setting, ceiling)
+    _check_request(
+        url,
+        kind,
+        setting,
+        subtitle_delivery=delivery if selections else SUBTITLE_DELIVERY_SEPARATE,
+        clip=clip,
+    )
+
+    plan = _plan(kind, setting, ceiling, clip=clip)
     folder = None
     saved_file = None
 
@@ -2596,6 +2981,7 @@ def _download(
                 info,
                 reporter,
                 cancel,
+                clip=clip,
             )
             combined_err = _format_subtitle_errors(sub_errors)
             if embed_error:
@@ -2639,6 +3025,16 @@ def _download(
             video_id = info.get("id")
             alt_ids = info.get("_alt_ids")
 
+            if clip is not None:
+                try:
+                    clip = parse_clip_range(
+                        start_time,
+                        end_time,
+                        duration_seconds=info.get("duration") if isinstance(info, dict) else None,
+                    )
+                except ValueError as err:
+                    raise DownloadError(str(err)) from err
+
             found = _existing_result(folder, video_id, plan, alt_ids=alt_ids)
 
             if found:
@@ -2678,38 +3074,90 @@ def _download(
         expected = _streams_size(selected) if selected else None
         _check_disk_space(folder, expected, kind)
 
-        tag = plan["tag"] or _video_tag(selected, setting)
+        tag = plan["tag"] or _video_tag(selected, setting, clip=clip)
+        if clip is not None and ceiling:
+            existing_clip = find_existing_download(
+                folder, video_id, plan["extension"], tag.strip("[]"), alt_ids=alt_ids
+            )
+            if existing_clip:
+                return _handle_existing(
+                    DownloadResult("exists", folder, existing_clip.name, existing_clip)
+                )
+
         tracker = ProgressTracker(reporter, expected, cancel)
-
-        options = {
-            **active_selection,
-            "paths": {"home": str(folder)},
-            "outtmpl": build_outtmpl(folder, info.get("title"), video_id, tag),
-            "windowsfilenames": True,
-            "noplaylist": True,
-            "noprogress": True,
-            "nooverwrites": True,
-            "continuedl": True,
-            "retries": 5,
-            "fragment_retries": 10,
-            "extractor_retries": 3,
-            "socket_timeout": 30,
-            "progress_hooks": [tracker],
-            "postprocessor_hooks": [_postprocessor_hook(reporter)],
-        }
-        options.update(active_options)
-        options.update(_ig_cookie_options(url))
-
         started = time.monotonic()
 
-        try:
-            _run_with_retries(options, url, reporter, cancel, info)
-        finally:
-            reporter.progress_done()
+        if clip is not None:
+            with tempfile.TemporaryDirectory(dir=str(folder), prefix=".zardit_clip_") as tmp_name:
+                tmp_dir = Path(tmp_name)
+                options = {
+                    **active_selection,
+                    "paths": {"home": str(tmp_dir)},
+                    "outtmpl": build_outtmpl(tmp_dir, info.get("title"), video_id, tag),
+                    "windowsfilenames": True,
+                    "noplaylist": True,
+                    "noprogress": True,
+                    "nooverwrites": True,
+                    "continuedl": True,
+                    "retries": 5,
+                    "fragment_retries": 10,
+                    "extractor_retries": 3,
+                    "socket_timeout": 30,
+                    "progress_hooks": [tracker],
+                    "postprocessor_hooks": [_postprocessor_hook(reporter)],
+                }
+                options.update(active_options)
+                options.update(_ig_cookie_options(url))
 
-        saved_file = find_existing_download(
-            folder, video_id, plan["extension"], tag.strip("[]")
-        ) or find_existing_download(folder, video_id, plan["extension"])
+                try:
+                    _run_with_retries(options, url, reporter, cancel, info)
+                finally:
+                    reporter.progress_done()
+
+                raw_file = find_existing_download(
+                    tmp_dir, video_id, plan["extension"], tag.strip("[]")
+                ) or find_existing_download(tmp_dir, video_id, plan["extension"])
+                if raw_file is None:
+                    candidates = [
+                        p for p in tmp_dir.iterdir()
+                        if p.is_file() and p.suffix.lower() == f".{plan['extension']}"
+                    ]
+                    raw_file = candidates[0] if candidates else None
+                if raw_file is None or not raw_file.is_file() or raw_file.stat().st_size == 0:
+                    raise DownloadError("Download finished, but the downloaded media file is missing or empty.")
+
+                dest_path = folder / raw_file.name
+                saved_file = _trim_media_with_ffmpeg(
+                    raw_file, dest_path, clip, kind, setting, reporter, cancel
+                )
+        else:
+            options = {
+                **active_selection,
+                "paths": {"home": str(folder)},
+                "outtmpl": build_outtmpl(folder, info.get("title"), video_id, tag),
+                "windowsfilenames": True,
+                "noplaylist": True,
+                "noprogress": True,
+                "nooverwrites": True,
+                "continuedl": True,
+                "retries": 5,
+                "fragment_retries": 10,
+                "extractor_retries": 3,
+                "socket_timeout": 30,
+                "progress_hooks": [tracker],
+                "postprocessor_hooks": [_postprocessor_hook(reporter)],
+            }
+            options.update(active_options)
+            options.update(_ig_cookie_options(url))
+
+            try:
+                _run_with_retries(options, url, reporter, cancel, info)
+            finally:
+                reporter.progress_done()
+
+            saved_file = find_existing_download(
+                folder, video_id, plan["extension"], tag.strip("[]")
+            ) or find_existing_download(folder, video_id, plan["extension"])
 
         saved_paths = []
         sub_errors = []
@@ -2734,6 +3182,7 @@ def _download(
                 info,
                 reporter,
                 cancel,
+                clip=clip,
             )
             if sub_cancelled:
                 combined_err = _format_subtitle_errors(sub_errors)
@@ -2801,12 +3250,15 @@ def download_video(
     url, quality, output_dir=None, info=None, ceiling=False,
     reporter=None, cancel=None, subtitle_lang=None, subtitle_auto=None,
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
+    start_time=None, end_time=None,
 ):
     """Download and merge video and audio into an MP4 file.
 
     With ceiling=True, quality is a maximum height rather than an exact one.
     When subtitles (or subtitle_lang) are provided, downloads and/or embeds
     those tracks according to subtitle_delivery ('separate', 'embed', or 'both').
+    When start_time and end_time are provided, clips the downloaded media to
+    that range without touching full downloads.
     Returns a DownloadResult, or raises DownloadError.
     """
 
@@ -2814,6 +3266,7 @@ def download_video(
         url, "video", quality, output_dir, info, ceiling, reporter, cancel,
         subtitle_lang=subtitle_lang, subtitle_auto=subtitle_auto,
         subtitles=subtitles, subtitle_delivery=subtitle_delivery,
+        start_time=start_time, end_time=end_time,
     )
 
 
@@ -2914,16 +3367,20 @@ def download_subtitles(
 
 def download_audio(
     url, bitrate, output_dir=None, info=None, reporter=None, cancel=None,
+    start_time=None, end_time=None,
 ):
     """Download audio with cover art and tags.
 
     bitrate is an MP3 bitrate (such as 192), or ORIGINAL_AUDIO to save
     source audio as it is, without converting it.
+    When start_time and end_time are provided, clips the downloaded audio to
+    that range.
     Returns a DownloadResult, or raises DownloadError.
     """
 
     return _download(
-        url, "audio", bitrate, output_dir, info, False, reporter, cancel
+        url, "audio", bitrate, output_dir, info, False, reporter, cancel,
+        start_time=start_time, end_time=end_time,
     )
 
 

@@ -101,6 +101,31 @@ data class CarouselItem(
     val directAudioUrl: String? = null,
 )
 
+data class ClipRange(
+    val startSeconds: Int,
+    val endSeconds: Int,
+) {
+    val durationSeconds: Int
+        get() = (endSeconds - startSeconds).coerceAtLeast(0)
+
+    val startLabel: String
+        get() = ZarditParser.formatClipTimestamp(startSeconds)
+
+    val endLabel: String
+        get() = ZarditParser.formatClipTimestamp(endSeconds)
+
+    val durationLabel: String
+        get() = ZarditParser.formatClipTimestamp(durationSeconds)
+
+    val fileTag: String
+        get() = ZarditParser.formatClipFileTag(startSeconds, endSeconds)
+}
+
+data class ClipValidationResult(
+    val range: ClipRange? = null,
+    val error: String? = null,
+)
+
 data class MediaPreview(
     val mediaId: String,
     val url: String,
@@ -120,6 +145,7 @@ data class MediaPreview(
     val usedInstagramAuth: Boolean = false,
     val sanitizedTitle: String = title,
     val subtitleTracks: List<SubtitleTrack> = emptyList(),
+    val durationSeconds: Int? = null,
 ) {
     val hasMixedMedia: Boolean
         get() = carouselItems.any { it.isImage } && carouselItems.any { !it.isImage }

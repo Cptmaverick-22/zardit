@@ -17,6 +17,7 @@ import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.data.HistoryStore
 import io.github.cptmaverick_22.zardit.data.ZarditPrefs
 import io.github.cptmaverick_22.zardit.downloader.AudioOption
+import io.github.cptmaverick_22.zardit.downloader.ClipRange
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
@@ -145,6 +146,10 @@ class DownloadService : Service() {
                 val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS).orEmpty()
                 val subtitleExts = intent.getStringArrayListExtra(EXTRA_SUBTITLE_EXTS).orEmpty()
                 val subtitleTitles = intent.getStringArrayListExtra(EXTRA_SUBTITLE_TITLES).orEmpty()
+                val rawClipStart = intent.getIntExtra(EXTRA_CLIP_START_SEC, -1)
+                val rawClipEnd = intent.getIntExtra(EXTRA_CLIP_END_SEC, -1)
+                val clipStartSec = rawClipStart.takeIf { it >= 0 && rawClipEnd > it }
+                val clipEndSec = rawClipEnd.takeIf { clipStartSec != null && it > clipStartSec }
 
                 if (!isResume) {
                     pausedWorkDir?.deleteRecursively()
@@ -189,6 +194,8 @@ class DownloadService : Service() {
                     subtitleUrls = subtitleUrls,
                     subtitleExts = subtitleExts,
                     subtitleTitles = subtitleTitles,
+                    clipStartSec = clipStartSec,
+                    clipEndSec = clipEndSec,
                     resumeWorkDir = if (isResume) pausedWorkDir else null,
                 )
             }
@@ -233,6 +240,8 @@ class DownloadService : Service() {
         subtitleUrls: List<String> = emptyList(),
         subtitleExts: List<String> = emptyList(),
         subtitleTitles: List<String> = emptyList(),
+        clipStartSec: Int? = null,
+        clipEndSec: Int? = null,
         resumeWorkDir: File? = null,
     ) {
         ensureNotificationChannel()
@@ -610,7 +619,12 @@ class DownloadService : Service() {
                 }
 
                 // Single Video or Audio item
-                val qTag = ZarditEngine.qualityTag(mode, videoHeight, audioOption)
+                val clipRange = if (clipStartSec != null && clipEndSec != null && clipStartSec >= 0 && clipEndSec > clipStartSec) {
+                    ClipRange(clipStartSec, clipEndSec)
+                } else {
+                    null
+                }
+                val qTag = ZarditEngine.qualityTag(mode, videoHeight, audioOption, clipRange = clipRange)
                 val ext = ZarditEngine.targetExtension(mode, audioOption)
                 val existing = ZarditEngine.findExistingDownload(
                     context = applicationContext,
@@ -699,6 +713,8 @@ class DownloadService : Service() {
                     artistName = platform.substringBefore(" ·").takeIf { it.isNotBlank() },
                     subtitles = activeSubs,
                     subtitleDelivery = subtitleDelivery,
+                    clipStartSec = clipRange?.startSeconds,
+                    clipEndSec = clipRange?.endSeconds,
                 ) { pct, statusLine ->
                     updateProgress(title, pct, statusLine)
                 }
@@ -928,6 +944,8 @@ class DownloadService : Service() {
         private const val EXTRA_SUBTITLE_URLS = "extra_subtitle_urls"
         private const val EXTRA_SUBTITLE_EXTS = "extra_subtitle_exts"
         private const val EXTRA_SUBTITLE_TITLES = "extra_subtitle_titles"
+        private const val EXTRA_CLIP_START_SEC = "extra_clip_start_sec"
+        private const val EXTRA_CLIP_END_SEC = "extra_clip_end_sec"
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state.asStateFlow()
@@ -978,6 +996,8 @@ class DownloadService : Service() {
             subtitleWorkflow: SubtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
             subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
             subtitleTracks: List<ZarditEngine.SubtitleTrackRequest> = emptyList(),
+            clipStartSec: Int? = null,
+            clipEndSec: Int? = null,
         ) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START
@@ -1017,6 +1037,10 @@ class DownloadService : Service() {
                 putStringArrayListExtra(EXTRA_SUBTITLE_URLS, ArrayList(subtitleTracks.map { it.url.orEmpty() }))
                 putStringArrayListExtra(EXTRA_SUBTITLE_EXTS, ArrayList(subtitleTracks.map { it.ext }))
                 putStringArrayListExtra(EXTRA_SUBTITLE_TITLES, ArrayList(subtitleTracks.map { it.displayTitle }))
+                if (clipStartSec != null && clipEndSec != null && clipStartSec >= 0 && clipEndSec > clipStartSec) {
+                    putExtra(EXTRA_CLIP_START_SEC, clipStartSec)
+                    putExtra(EXTRA_CLIP_END_SEC, clipEndSec)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

@@ -17,6 +17,7 @@ import io.github.cptmaverick_22.zardit.downloader.AppTab
 import io.github.cptmaverick_22.zardit.downloader.AppUpdateInfo
 import io.github.cptmaverick_22.zardit.downloader.AppUpdater
 import io.github.cptmaverick_22.zardit.downloader.AudioOption
+import io.github.cptmaverick_22.zardit.downloader.ClipRange
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
@@ -64,6 +65,10 @@ data class MainUiState(
     val subtitleWorkflowMode: SubtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
     val selectedSubtitles: Set<SubtitleSelection> = emptySet(),
     val subtitleDelivery: SubtitleDelivery = SubtitleDelivery.SEPARATE,
+    val clipStartText: String = "",
+    val clipEndText: String = "",
+    val clipValidationError: String? = null,
+    val validClipRange: ClipRange? = null,
     val selectedImageIndices: Set<Int> = emptySet(),
     val selectedPlaylistIndices: Set<Int> = emptySet(),
     val playlistRangeText: String = "",
@@ -198,6 +203,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     fetchError = null,
                     preview = null,
                     existingDownloadPath = null,
+                    clipStartText = "",
+                    clipEndText = "",
+                    clipValidationError = null,
+                    validClipRange = null,
                     selectedPlaylistIndices = emptySet(),
                     selectedImageIndices = emptySet(),
                     playlistRangeText = "",
@@ -365,6 +374,35 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         checkDuplicateSelection()
     }
 
+    fun onClipStartChanged(value: String) {
+        updateClipRange(startText = value, endText = _uiState.value.clipEndText)
+    }
+
+    fun onClipEndChanged(value: String) {
+        updateClipRange(startText = _uiState.value.clipStartText, endText = value)
+    }
+
+    fun onClearClipRange() {
+        updateClipRange(startText = "", endText = "")
+    }
+
+    private fun updateClipRange(startText: String, endText: String) {
+        DownloadService.resetState()
+        _uiState.update { state ->
+            val preview = state.preview
+            val durSec = preview?.durationSeconds
+                ?: preview?.durationText?.let { parseDurationSeconds(it).takeIf { s -> s > 0 } }
+            val result = ZarditParser.validateClipRange(startText, endText, durSec)
+            state.copy(
+                clipStartText = startText,
+                clipEndText = endText,
+                clipValidationError = result.error,
+                validClipRange = result.range,
+            )
+        }
+        checkDuplicateSelection()
+    }
+
     fun toggleImageIndex(index: Int) {
         DownloadService.resetState()
         _uiState.update { state ->
@@ -522,6 +560,10 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             subtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
                             selectedSubtitles = emptySet(),
                             subtitleDelivery = SubtitleDelivery.SEPARATE,
+                            clipStartText = "",
+                            clipEndText = "",
+                            clipValidationError = null,
+                            validClipRange = null,
                             selectedImageIndices = initialItemSelection,
                             selectedPlaylistIndices = allPlaylistIndices,
                             playlistRangeText = "",
@@ -594,11 +636,25 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
+        val activeClip = if (
+            current.downloadMode in setOf(DownloadMode.VIDEO, DownloadMode.AUDIO) &&
+            !(current.downloadMode == DownloadMode.VIDEO && current.subtitleWorkflowMode == SubtitleWorkflowMode.SUBTITLES_ONLY)
+        ) {
+            if (current.clipValidationError != null) {
+                duplicateCheckJob?.cancel()
+                _uiState.update { it.copy(existingDownloadPath = null) }
+                return
+            }
+            current.validClipRange
+        } else {
+            null
+        }
         val qTag = ZarditEngine.qualityTag(
             current.downloadMode,
             current.selectedVideoHeight,
             audioOpt,
             current.selectedImageFormat,
+            clipRange = activeClip,
         )
         val ext = ZarditEngine.targetExtension(
             current.downloadMode,
@@ -858,6 +914,29 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
         val selectedVidOpt = preview.videoOptions.firstOrNull { it.height == current.selectedVideoHeight }
         val isSingleVideo = current.downloadMode == DownloadMode.VIDEO && !preview.isPlaylist && preview.carouselItems.isEmpty()
+        val isSingleClipSupported = !preview.isPlaylist &&
+            preview.carouselItems.isEmpty() &&
+            (current.downloadMode == DownloadMode.AUDIO ||
+                (current.downloadMode == DownloadMode.VIDEO && current.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY))
+        var activeClip: ClipRange? = null
+        if (isSingleClipSupported) {
+            val durSec = preview.durationSeconds ?: parseDurationSeconds(preview.durationText).takeIf { it > 0 }
+            val clipValidation = ZarditParser.validateClipRange(
+                current.clipStartText,
+                current.clipEndText,
+                durSec,
+            )
+            if (clipValidation.error != null) {
+                _uiState.update {
+                    it.copy(
+                        clipValidationError = clipValidation.error,
+                        validClipRange = null,
+                    )
+                }
+                return
+            }
+            activeClip = clipValidation.range
+        }
         val effectiveWorkflow = if (isSingleVideo) current.subtitleWorkflowMode else SubtitleWorkflowMode.VIDEO_ONLY
         val selectedSubRequests = if (isSingleVideo && effectiveWorkflow != SubtitleWorkflowMode.VIDEO_ONLY) {
             preview.subtitleTracks.filter { track ->
@@ -916,6 +995,8 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             subtitleWorkflow = effectiveWorkflow,
             subtitleDelivery = current.subtitleDelivery,
             subtitleTracks = selectedSubRequests,
+            clipStartSec = activeClip?.startSeconds,
+            clipEndSec = activeClip?.endSeconds,
         )
     }
 

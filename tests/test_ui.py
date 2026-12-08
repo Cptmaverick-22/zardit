@@ -2002,6 +2002,341 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertEqual(run_dl.call_args.kwargs["kind"], "subtitles")
         self.assertEqual(run_dl.call_args.kwargs["subtitles"], [("en", False)])
 
+    def test_c2_clip_downloads_ffmpeg_verification_gui_and_cancellation(self):
+        import json
+        import shutil
+        import subprocess
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        ffprobe_bin = shutil.which("ffprobe")
+        self.assertIsNotNone(ffmpeg_bin, "FFmpeg is required for C2 fixture verification")
+        self.assertIsNotNone(ffprobe_bin, "ffprobe is required for C2 fixture verification")
+
+        work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: shutil.rmtree(work, ignore_errors=True))
+        dl_dir = work / "downloads"
+        dl_dir.mkdir()
+        fixtures = work / "fixtures"
+        fixtures.mkdir()
+
+        # 12s MP4 with keyframes every 5s (t=0, 5, 10) + 440Hz AAC audio
+        src_mp4 = fixtures / "source.mp4"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=12",
+                "-c:v", "libx264", "-g", "150", "-keyint_min", "150", "-sc_threshold", "0",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                str(src_mp4),
+            ],
+            check=True,
+        )
+
+        # 10s MP3 with attached cover art + 10s M4A
+        cover_jpg = fixtures / "cover.jpg"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1",
+                str(cover_jpg),
+            ],
+            check=True,
+        )
+        src_mp3 = fixtures / "source.mp3"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=10",
+                "-i", str(cover_jpg), "-map", "0:a", "-map", "1:v",
+                "-c:a", "libmp3lame", "-b:a", "192k", "-c:v", "mjpeg",
+                "-id3v2_version", "3", "-disposition:v", "attached_pic",
+                str(src_mp3),
+            ],
+            check=True,
+        )
+        src_m4a = fixtures / "source.m4a"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=10",
+                "-c:a", "aac", "-b:a", "128k",
+                str(src_m4a),
+            ],
+            check=True,
+        )
+
+        info = {
+            "id": "c2Vid12",
+            "title": "Clip Fixture Video",
+            "uploader": "Creator",
+            "duration": 12,
+            "subtitles": {"en": [{"ext": "srt", "name": "English"}]},
+            "formats": [
+                {
+                    "format_id": "18",
+                    "ext": "mp4",
+                    "height": 360,
+                    "vcodec": "avc1.42001E",
+                    "acodec": "mp4a.40.2",
+                    "filesize": src_mp4.stat().st_size,
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "filesize": src_m4a.stat().st_size,
+                },
+            ],
+        }
+
+        class StageRecorder(downloader.Reporter):
+            def __init__(self):
+                self.stages = []
+
+            def stage(self, text):
+                self.stages.append(text)
+
+        def fake_dl(options, url, passed_info):
+            out_dir = Path(options["paths"]["home"])
+            if options.get("skip_download"):
+                stem = options["outtmpl"].removesuffix(".%(ext)s")
+                (out_dir / f"{stem}.en.srt").write_text(
+                    "1\n00:00:01,000 --> 00:00:02,000\nBefore\n\n"
+                    "2\n00:00:04,000 --> 00:00:06,500\nInside\n",
+                    encoding="utf-8",
+                )
+                return
+            out_tmpl = options["outtmpl"]
+            fmt = options.get("format", "")
+            is_audio = options.get("merge_output_format") != "mp4" and "bestaudio" in fmt
+            if is_audio:
+                ext = "m4a" if "ext=m4a" in fmt else "mp3"
+                target = out_dir / out_tmpl.replace("%(ext)s", ext)
+                shutil.copy2(src_m4a if ext == "m4a" else src_mp3, target)
+            else:
+                target = out_dir / out_tmpl.replace("%(ext)s", "mp4")
+                shutil.copy2(src_mp4, target)
+
+        def probe_json(path):
+            proc = subprocess.run(
+                [
+                    ffprobe_bin, "-v", "error",
+                    "-show_entries", "format=duration:stream=codec_type,codec_name,duration,start_time",
+                    "-of", "json", str(path),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            return json.loads(proc.stdout)
+
+        # 1. Backward-compatible full download + isolation from clipped outputs
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            full_res = downloader.download_video(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                360,
+                output_dir=dl_dir,
+                info=info,
+            )
+        self.assertEqual(full_res.status, "completed")
+        full_bytes = full_res.file_path.read_bytes()
+
+        # 2. Keyframe-aligned stream copy (00:05 -> 00:09, keyframe at 5.0s)
+        rec_copy = StageRecorder()
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            copy_res = downloader.download_video(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                360,
+                output_dir=dl_dir,
+                info=info,
+                reporter=rec_copy,
+                start_time="00:05",
+                end_time="00:09",
+            )
+        self.assertEqual(copy_res.status, "completed")
+        self.assertIn("00m05s-00m09s", copy_res.filename)
+        self.assertTrue(any("stream copy" in s for s in rec_copy.stages))
+        self.assertEqual(full_res.file_path.read_bytes(), full_bytes)
+        p_copy = probe_json(copy_res.file_path)
+        self.assertAlmostEqual(float(p_copy["format"]["duration"]), 4.0, delta=0.35)
+        copy_streams = {s["codec_type"]: s for s in p_copy["streams"]}
+        self.assertIn("video", copy_streams)
+        self.assertIn("audio", copy_streams)
+        self.assertLess(
+            abs(float(copy_streams["video"]["duration"]) - float(copy_streams["audio"]["duration"])),
+            0.25,
+        )
+
+        # 3. Mid-GOP accurate re-encode (00:03 -> 00:07, keyframe at 0.0s -> must re-encode to ~4.0s)
+        rec_reenc = StageRecorder()
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            reenc_res = downloader.download_video(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                360,
+                output_dir=dl_dir,
+                info=info,
+                reporter=rec_reenc,
+                start_time="00:03",
+                end_time="00:07",
+            )
+        self.assertEqual(reenc_res.status, "completed")
+        self.assertTrue(any("accurate re-encode" in s for s in rec_reenc.stages))
+        p_reenc = probe_json(reenc_res.file_path)
+        self.assertAlmostEqual(float(p_reenc["format"]["duration"]), 4.0, delta=0.25)
+        reenc_streams = {s["codec_type"]: s for s in p_reenc["streams"]}
+        self.assertAlmostEqual(float(reenc_streams["video"]["duration"]), 4.0, delta=0.25)
+        self.assertAlmostEqual(float(reenc_streams["audio"]["duration"]), 4.0, delta=0.25)
+
+        # Repeating same clip detects existing clip without overwriting
+        with mock.patch("downloader._run_once") as no_dl:
+            dup_res = downloader.download_video(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                360,
+                output_dir=dl_dir,
+                info=info,
+                start_time="00:03",
+                end_time="00:07",
+            )
+        self.assertEqual(dup_res.status, "exists")
+        no_dl.assert_not_called()
+
+        # 4. Audio clipping (MP3 with cover art & Original M4A)
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            mp3_clip = downloader.download_audio(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                192,
+                output_dir=dl_dir,
+                info=info,
+                start_time="00:02",
+                end_time="00:06",
+            )
+            m4a_clip = downloader.download_audio(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                "original",
+                output_dir=dl_dir,
+                info=info,
+                start_time="00:02",
+                end_time="00:06",
+            )
+        self.assertEqual(mp3_clip.status, "completed")
+        self.assertEqual(m4a_clip.status, "completed")
+        p_mp3 = probe_json(mp3_clip.file_path)
+        self.assertAlmostEqual(float(p_mp3["format"]["duration"]), 4.0, delta=0.25)
+        self.assertTrue(any(s["codec_type"] == "audio" for s in p_mp3["streams"]))
+        p_m4a = probe_json(m4a_clip.file_path)
+        self.assertAlmostEqual(float(p_m4a["format"]["duration"]), 4.0, delta=0.25)
+
+        # 5. Video + Subtitles clipping trims & embeds SRT cues aligned to clip
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            sub_clip = downloader.download_video(
+                "https://www.youtube.com/watch?v=c2Vid12",
+                360,
+                output_dir=dl_dir,
+                info=info,
+                subtitles=[("en", False)],
+                subtitle_delivery="both",
+                start_time="00:03",
+                end_time="00:08",
+            )
+        self.assertEqual(sub_clip.status, "completed")
+        self.assertEqual(len(sub_clip.subtitle_paths), 1)
+        srt_text = sub_clip.subtitle_paths[0].read_text(encoding="utf-8")
+        self.assertNotIn("Before", srt_text)
+        self.assertIn("00:00:01,000 --> 00:00:03,500\nInside", srt_text)
+        p_sub_clip = probe_json(sub_clip.file_path)
+        self.assertTrue(any(s.get("codec_name") == "mov_text" for s in p_sub_clip["streams"]))
+
+        # 6. Unknown source duration at request time + actual source shorter than range fails safely
+        unknown_dur_info = {k: v for k, v in info.items() if k != "duration"}
+        with mock.patch("downloader._run_once", side_effect=fake_dl):
+            with self.assertRaises(downloader.DownloadError) as ctx:
+                downloader.download_video(
+                    "https://www.youtube.com/watch?v=c2Vid12",
+                    360,
+                    output_dir=dl_dir,
+                    info=unknown_dur_info,
+                    start_time="00:20",
+                    end_time="00:25",
+                )
+        self.assertIn("duration", str(ctx.exception).lower())
+        self.assertFalse(any("00m20s" in p.name or ".zardit_clip_" in p.name for p in dl_dir.iterdir()))
+
+        # 7. Cancellation cleans up temp files
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        res_pre_cancel = downloader.download_video(
+            "https://www.youtube.com/watch?v=c2Vid12",
+            360,
+            output_dir=dl_dir,
+            info=info,
+            cancel=cancel_ev,
+            start_time="00:01",
+            end_time="00:04",
+        )
+        self.assertEqual(res_pre_cancel.status, "cancelled")
+
+        # 8. Desktop GUI clip inputs, validation, visibility, and download invocation
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+        self.window.url = "https://www.youtube.com/watch?v=c2Vid12"
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.assertFalse(self.window.clip_section.isHidden())
+        self.assertEqual(self.window.clip_summary_label.text(), "Full length")
+        self.assertTrue(self.window.download_button.isEnabled())
+
+        # Invalid range disables download & shows inline error
+        self.window.clip_start_input.setText("00:10")
+        self.window.clip_end_input.setText("00:05")
+        self.assertEqual(self.window.clip_summary_label.text(), "Invalid range")
+        self.assertFalse(self.window.clip_error_label.isHidden())
+        self.assertFalse(self.window.download_button.isEnabled())
+
+        # Out-of-duration end time rejected
+        self.window.clip_start_input.setText("00:02")
+        self.window.clip_end_input.setText("00:20")
+        self.assertFalse(self.window.download_button.isEnabled())
+
+        # Valid range enables download & shows clip duration
+        self.window.clip_start_input.setText("00:03")
+        self.window.clip_end_input.setText("00:07")
+        self.assertEqual(self.window.clip_summary_label.text(), "Clip: 00:04 (00:03 → 00:07)")
+        self.assertTrue(self.window.clip_error_label.isHidden())
+        self.assertTrue(self.window.download_button.isEnabled())
+
+        # Subtitles Only hides clip section; Audio shows it; Image hides it
+        self.window._set_subtitle_workflow_mode("subtitles_only")
+        self.assertTrue(self.window.clip_section.isHidden())
+        self.window._set_subtitle_workflow_mode("video_only")
+        self.assertFalse(self.window.clip_section.isHidden())
+        self.window.audio_radio.setChecked(True)
+        self.assertFalse(self.window.clip_section.isHidden())
+        self.window.image_radio.setChecked(True)
+        self.assertTrue(self.window.clip_section.isHidden())
+        self.window.video_radio.setChecked(True)
+
+        # start_download forwards clip start/end to download_video
+        with mock.patch("gui.download_video", return_value=downloader.DownloadResult("cancelled", dl_dir)) as dv_mock:
+            self.window.start_task = lambda fn: SimpleNamespace(
+                message=SimpleNamespace(connect=lambda *_: None),
+                stage=SimpleNamespace(connect=lambda *_: None),
+                playlist_item=SimpleNamespace(connect=lambda *_: None),
+                progress=SimpleNamespace(connect=lambda *_: None),
+                progress_done=SimpleNamespace(connect=lambda *_: None),
+                done=SimpleNamespace(connect=lambda *_: None),
+                failed=SimpleNamespace(connect=lambda *_: None),
+                start=lambda: fn(SimpleNamespace()),
+            )
+            self.window.start_download()
+        dv_mock.assert_called_once()
+        self.assertEqual(dv_mock.call_args.kwargs["start_time"], "00:03")
+        self.assertEqual(dv_mock.call_args.kwargs["end_time"], "00:07")
+
+        # Clear resets inputs
+        self.window._clear_clip_range()
+        self.assertEqual(self.window.clip_start_input.text(), "")
+        self.assertEqual(self.window.clip_end_input.text(), "")
+        self.assertEqual(self.window.clip_summary_label.text(), "Full length")
+
 
 class TerminalUiTests(unittest.TestCase):
     def setUp(self):
@@ -2138,6 +2473,72 @@ class TerminalUiTests(unittest.TestCase):
         self.assertFalse(second.exists())
         self.assertEqual(history.load_history(), [])
         self.assertEqual(e2["kind"], "audio")
+
+    def test_c2_cli_clip_args_help_validation_and_interactive_prompt(self):
+        parser = main.build_cli_parser()
+        help_text = parser.format_help()
+        self.assertIn("--start", help_text)
+        self.assertIn("--end", help_text)
+        self.assertIn("MM:SS", help_text)
+        self.assertIn("HH:MM:SS", help_text)
+
+        # Invalid --start / --end returns exit code 2 before fetching
+        buf = io.StringIO()
+        c = Console(file=buf, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", c):
+            rc = main.run(["--url", "https://youtu.be/abc123", "--start", "00:30", "--end", "00:10"])
+        self.assertEqual(rc, 2)
+        self.assertIn("greater than", buf.getvalue())
+
+        # Direct CLI validates against duration and forwards clip range to download_video
+        info = {
+            "id": "cliClip1",
+            "title": "CLI Clip Test",
+            "uploader": "Channel",
+            "duration": 60,
+            "formats": [
+                {"format_id": "22", "ext": "mp4", "height": 720, "vcodec": "avc1", "acodec": "mp4a"}
+            ],
+        }
+        buf2 = io.StringIO()
+        c2 = Console(file=buf2, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "fetch_video_info", return_value=info):
+            rc_oob = main.run(["--url", "https://youtu.be/cliClip1", "--start", "00:10", "--end", "01:30"])
+        self.assertEqual(rc_oob, 2)
+        self.assertIn("exceeds duration", buf2.getvalue())
+
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "fetch_video_info", return_value=info), \
+                mock.patch.object(main, "run_download", return_value=True) as run_dl:
+            rc_ok = main.run(["--url", "https://youtu.be/cliClip1", "--quality", "720", "--start", "00:10", "--end", "00:25"])
+        self.assertEqual(rc_ok, 0)
+        run_dl.assert_called_once()
+        self.assertEqual(run_dl.call_args.kwargs["start_time"], "00:10")
+        self.assertEqual(run_dl.call_args.kwargs["end_time"], "00:25")
+
+        # Omitting clip args preserves normal full download
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "fetch_video_info", return_value=info), \
+                mock.patch.object(main, "run_download", return_value=True) as run_full:
+            rc_full = main.run(["--url", "https://youtu.be/cliClip1", "--quality", "720"])
+        self.assertEqual(rc_full, 0)
+        self.assertIsNone(run_full.call_args.kwargs["start_time"])
+        self.assertIsNone(run_full.call_args.kwargs["end_time"])
+
+        # Interactive select_clip_range supports blank, retry on invalid, valid range, and Q cancel
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "prompt_line", return_value=""):
+            self.assertEqual(main.select_clip_range(duration_seconds=60), (None, None))
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "prompt_line", return_value="q"):
+            self.assertIs(main.select_clip_range(duration_seconds=60), main._CLIP_CANCEL)
+        with mock.patch.object(main, "console", c2), \
+                mock.patch.object(main, "prompt_line", side_effect=["bad", "00:10", "00:05", "00:10", "00:30"]):
+            self.assertEqual(main.select_clip_range(duration_seconds=60), ("00:10", "00:30"))
 
 
 class LauncherAndPackagingTests(unittest.TestCase):
