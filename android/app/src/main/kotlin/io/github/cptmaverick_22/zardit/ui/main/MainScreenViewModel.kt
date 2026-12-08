@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 
 data class MainUiState(
     val activeTab: AppTab = AppTab.DOWNLOADER,
+    val tabBackStack: List<AppTab> = listOf(AppTab.DOWNLOADER),
     val url: String = "",
     val themeMode: ThemeMode = ThemeMode.AUTO,
     val dockStyle: DockStyle = DockStyle.FROSTED,
@@ -88,7 +89,9 @@ data class MainUiState(
     val isFacebookConnected: Boolean = false,
     val history: List<HistoryItem> = emptyList(),
     val unseenHistoryCount: Int = 0,
-)
+) {
+    val canNavigateBack: Boolean get() = tabBackStack.size > 1
+}
 
 class MainScreenViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZarditApp
@@ -160,14 +163,29 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onTabSelected(tab: AppTab) {
-        if (tab == AppTab.HISTORY) {
-            _uiState.update { it.copy(activeTab = tab, unseenHistoryCount = 0) }
+        val nextStack = pushTabBackStack(_uiState.value.tabBackStack, tab)
+        if (nextStack == _uiState.value.tabBackStack) return
+        selectTabWithStack(nextStack)
+    }
+
+    fun onNavigateBack(): Boolean {
+        val curStack = _uiState.value.tabBackStack
+        if (curStack.size <= 1) return false
+        val nextStack = popTabBackStack(curStack)
+        selectTabWithStack(nextStack)
+        return true
+    }
+
+    private fun selectTabWithStack(nextStack: List<AppTab>) {
+        val nextTab = nextStack.lastOrNull() ?: AppTab.DOWNLOADER
+        if (nextTab == AppTab.HISTORY) {
+            _uiState.update { it.copy(activeTab = nextTab, tabBackStack = nextStack, unseenHistoryCount = 0) }
             viewModelScope.launch(Dispatchers.IO) {
                 val loaded = historyStore.loadAll()
                 _uiState.update { it.copy(history = loaded, unseenHistoryCount = 0) }
             }
         } else {
-            _uiState.update { it.copy(activeTab = tab) }
+            _uiState.update { it.copy(activeTab = nextTab, tabBackStack = nextStack) }
         }
     }
 
@@ -414,7 +432,14 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun handleSharedUrl(sharedText: String) {
         val extracted = extractFirstUrl(sharedText) ?: return
-        _uiState.update { it.copy(activeTab = AppTab.DOWNLOADER, url = extracted, fetchError = null) }
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.DOWNLOADER,
+                tabBackStack = listOf(AppTab.DOWNLOADER),
+                url = extracted,
+                fetchError = null,
+            )
+        }
         if (app.initResult.value == null) {
             shareWaitJob?.cancel()
             _uiState.update {
@@ -1271,6 +1296,23 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        fun pushTabBackStack(stack: List<AppTab>, target: AppTab): List<AppTab> {
+            val normalized = stack.ifEmpty { listOf(AppTab.DOWNLOADER) }
+            if (target == AppTab.DOWNLOADER) {
+                return listOf(AppTab.DOWNLOADER)
+            }
+            val existingIndex = normalized.indexOf(target)
+            if (existingIndex >= 0) {
+                return normalized.subList(0, existingIndex + 1).toList()
+            }
+            return normalized + target
+        }
+
+        fun popTabBackStack(stack: List<AppTab>): List<AppTab> {
+            if (stack.size <= 1) return listOf(AppTab.DOWNLOADER)
+            return stack.dropLast(1)
+        }
+
         fun computeNextUnseenCount(
             activeTab: AppTab,
             currentUnseen: Int,

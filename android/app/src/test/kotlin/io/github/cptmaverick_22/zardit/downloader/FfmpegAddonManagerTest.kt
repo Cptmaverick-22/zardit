@@ -107,9 +107,36 @@ class FfmpegAddonManagerTest {
     }
 
     @Test
-    fun `dock style excludes liquid glass and defaults to frosted`() {
-        assertEquals(listOf("Solid", "Frosted"), DockStyle.entries.map { it.label })
+    fun `dock style includes solid frosted and liquid glass and defaults to frosted`() {
+        assertEquals(listOf("Solid", "Frosted", "Liquid Glass"), DockStyle.entries.map { it.label })
         assertEquals(DockStyle.FROSTED, MainUiState().dockStyle)
+    }
+
+    @Test
+    fun `tab backstack navigates home to history to settings and pops in reverse order`() {
+        var stack = listOf(AppTab.DOWNLOADER)
+        stack = MainScreenViewModel.pushTabBackStack(stack, AppTab.HISTORY)
+        assertEquals(listOf(AppTab.DOWNLOADER, AppTab.HISTORY), stack)
+        stack = MainScreenViewModel.pushTabBackStack(stack, AppTab.SETTINGS)
+        assertEquals(listOf(AppTab.DOWNLOADER, AppTab.HISTORY, AppTab.SETTINGS), stack)
+
+        stack = MainScreenViewModel.popTabBackStack(stack)
+        assertEquals(listOf(AppTab.DOWNLOADER, AppTab.HISTORY), stack)
+        stack = MainScreenViewModel.popTabBackStack(stack)
+        assertEquals(listOf(AppTab.DOWNLOADER), stack)
+        stack = MainScreenViewModel.popTabBackStack(stack)
+        assertEquals(listOf(AppTab.DOWNLOADER), stack)
+    }
+
+    @Test
+    fun `tab backstack prevents loops and resets when returning to home`() {
+        var stack = listOf(AppTab.DOWNLOADER, AppTab.HISTORY, AppTab.SETTINGS)
+        stack = MainScreenViewModel.pushTabBackStack(stack, AppTab.HISTORY)
+        assertEquals(listOf(AppTab.DOWNLOADER, AppTab.HISTORY), stack)
+
+        stack = MainScreenViewModel.pushTabBackStack(stack, AppTab.SETTINGS)
+        stack = MainScreenViewModel.pushTabBackStack(stack, AppTab.DOWNLOADER)
+        assertEquals(listOf(AppTab.DOWNLOADER), stack)
     }
 
     @Test

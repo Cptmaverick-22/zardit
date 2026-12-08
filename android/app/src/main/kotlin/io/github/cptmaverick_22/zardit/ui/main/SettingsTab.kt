@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +54,7 @@ import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 
 private val DEFAULT_QUALITY_CHOICES = listOf(2160, 1440, 1080, 720, 480)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsTab(
     ui: MainUiState,
@@ -244,23 +247,30 @@ internal fun SettingsTab(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         DockStyle.entries.forEach { style ->
                             FilterChip(
                                 selected = ui.dockStyle == style,
                                 onClick = { onDockStyleSelected(style) },
-                                label = { Text(style.label) },
-                                modifier = Modifier.weight(1f),
+                                label = {
+                                    Text(
+                                        text = style.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
                             )
                         }
                     }
                     Text(
                         text = when (ui.dockStyle) {
                             DockStyle.SOLID -> "Opaque dock, matching the app cards."
-                            DockStyle.FROSTED -> "Dynamic frosted glass that blurs and adapts to content underneath."
+                            DockStyle.FROSTED -> "Smoked frosted glass with deep diffused backdrop blur."
+                            DockStyle.LIQUID_GLASS -> "Crystal-clear translucent glass with specular rims and vivid dynamic blur."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

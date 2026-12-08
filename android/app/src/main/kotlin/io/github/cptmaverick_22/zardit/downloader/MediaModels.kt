@@ -9,6 +9,7 @@ enum class ThemeMode(val label: String) {
 enum class DockStyle(val label: String) {
     SOLID("Solid"),
     FROSTED("Frosted"),
+    LIQUID_GLASS("Liquid Glass"),
 }
 
 enum class AppTab(val label: String) {

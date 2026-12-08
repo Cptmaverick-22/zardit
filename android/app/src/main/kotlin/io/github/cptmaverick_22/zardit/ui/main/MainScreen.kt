@@ -229,9 +229,9 @@ fun MainScreen(
         dockMinimized = false
     }
 
-    // Return to Home tab on Back from History or Settings before letting Back exit the app.
-    BackHandler(enabled = ui.activeTab != AppTab.DOWNLOADER) {
-        viewModel.onTabSelected(AppTab.DOWNLOADER)
+    // Pop through the visited tab backstack (e.g., Settings -> History -> Home) before exiting.
+    BackHandler(enabled = ui.canNavigateBack) {
+        viewModel.onNavigateBack()
     }
     val nestedScrollConnection = remember {
         var accumulatedY = 0f
@@ -1995,8 +1995,12 @@ private fun HomeTab(
 private data class DockVisuals(
     val solidContainerColor: Color,
     val solidBorderColor: Color,
-    val frostBorderBrush: Brush,
-    val sheen: Brush?,
+    val rimBrush: Brush,
+    val innerSheen: Brush?,
+    val activePillColor: Color,
+    val activePillBorder: Brush?,
+    val activeContentColor: Color,
+    val inactiveContentColor: Color,
     val hazeStyle: HazeStyle?,
     val shadowElevation: Dp,
 )
@@ -2005,51 +2009,131 @@ private data class DockVisuals(
 private fun dockVisuals(style: DockStyle): DockVisuals {
     val scheme = MaterialTheme.colorScheme
     val isLight = scheme.background.luminance() > 0.5f
-    val borderBrush = Brush.verticalGradient(
-        listOf(
-            if (isLight) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
-            scheme.outline.copy(alpha = if (isLight) 0.42f else 0.44f),
-        ),
+    val frostedRimBrush = Brush.verticalGradient(
+        0.0f to if (isLight) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.18f),
+        0.5f to if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f),
+        1.0f to if (isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f),
     )
     return when (style) {
         DockStyle.SOLID -> DockVisuals(
             solidContainerColor = scheme.surface,
             solidBorderColor = scheme.outline.copy(alpha = 0.95f),
-            frostBorderBrush = borderBrush,
-            sheen = null,
+            rimBrush = frostedRimBrush,
+            innerSheen = null,
+            activePillColor = scheme.onSurface.copy(alpha = 0.14f),
+            activePillBorder = null,
+            activeContentColor = scheme.onSurface,
+            inactiveContentColor = scheme.onSurfaceVariant,
             hazeStyle = null,
             shadowElevation = 14.dp,
         )
         DockStyle.FROSTED -> DockVisuals(
             solidContainerColor = Color.Transparent,
             solidBorderColor = Color.Transparent,
-            frostBorderBrush = borderBrush,
-            sheen = Brush.verticalGradient(
+            rimBrush = frostedRimBrush,
+            innerSheen = Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (isLight) 0.22f else 0.11f),
-                    Color.White.copy(alpha = if (isLight) 0.05f else 0.02f),
+                    Color.White.copy(alpha = if (isLight) 0.24f else 0.07f),
+                    Color.White.copy(alpha = if (isLight) 0.06f else 0.015f),
                     Color.Transparent,
                 ),
             ),
+            activePillColor = if (isLight) {
+                Color.Black.copy(alpha = 0.08f)
+            } else {
+                Color.White.copy(alpha = 0.13f)
+            },
+            activePillBorder = null,
+            activeContentColor = if (isLight) Color(0xFF111827) else Color.White,
+            inactiveContentColor = if (isLight) Color(0xFF4B5563) else Color.White.copy(alpha = 0.64f),
             hazeStyle = HazeStyle(
                 backgroundColor = scheme.background,
-                tints = listOf(
-                    HazeTint(
-                        if (isLight) {
-                            scheme.surface.copy(alpha = 0.36f)
-                        } else {
-                            scheme.surface.copy(alpha = 0.28f)
-                        },
-                    ),
-                    HazeTint(scheme.primary.copy(alpha = if (isLight) 0.03f else 0.05f)),
-                ),
-                blurRadius = 26.dp,
-                noiseFactor = 0.045f,
+                tints = if (isLight) {
+                    listOf(HazeTint(Color(0xFFF3F5F9).copy(alpha = 0.56f)))
+                } else {
+                    listOf(
+                        HazeTint(Color(0xFF12141A).copy(alpha = 0.46f)),
+                        HazeTint(Color.White.copy(alpha = 0.04f)),
+                    )
+                },
+                blurRadius = 30.dp,
+                noiseFactor = 0.055f,
                 fallbackTint = HazeTint(
                     if (isLight) {
-                        scheme.surfaceVariant.copy(alpha = 0.86f)
+                        Color(0xFFEDEFF5).copy(alpha = 0.92f)
                     } else {
-                        scheme.surface.copy(alpha = 0.86f)
+                        Color(0xFF171A21).copy(alpha = 0.90f)
+                    },
+                ),
+            ),
+            shadowElevation = 0.dp,
+        )
+        DockStyle.LIQUID_GLASS -> DockVisuals(
+            solidContainerColor = Color.Transparent,
+            solidBorderColor = Color.Transparent,
+            rimBrush = if (isLight) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.94f),
+                    0.40f to Color.White.copy(alpha = 0.28f),
+                    0.70f to Color.Black.copy(alpha = 0.06f),
+                    1.0f to Color.White.copy(alpha = 0.60f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.62f),
+                    0.38f to Color.White.copy(alpha = 0.08f),
+                    0.65f to Color.White.copy(alpha = 0.07f),
+                    1.0f to Color.White.copy(alpha = 0.30f),
+                )
+            },
+            innerSheen = if (isLight) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.38f),
+                    0.30f to Color.White.copy(alpha = 0.10f),
+                    0.75f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = 0.16f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.16f),
+                    0.28f to Color.White.copy(alpha = 0.03f),
+                    0.72f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = 0.05f),
+                )
+            },
+            activePillColor = if (isLight) {
+                Color.Black.copy(alpha = 0.08f)
+            } else {
+                Color.White.copy(alpha = 0.16f)
+            },
+            activePillBorder = if (isLight) {
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.08f)),
+                )
+            } else {
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f)),
+                )
+            },
+            activeContentColor = if (isLight) Color(0xFF0F172A) else Color.White,
+            inactiveContentColor = if (isLight) Color(0xFF475569) else Color.White.copy(alpha = 0.68f),
+            hazeStyle = HazeStyle(
+                backgroundColor = scheme.background,
+                tints = if (isLight) {
+                    listOf(HazeTint(Color.White.copy(alpha = 0.34f)))
+                } else {
+                    listOf(
+                        HazeTint(Color(0xFF0A0C10).copy(alpha = 0.20f)),
+                        HazeTint(Color.White.copy(alpha = 0.03f)),
+                    )
+                },
+                blurRadius = 16.dp,
+                noiseFactor = 0f,
+                fallbackTint = HazeTint(
+                    if (isLight) {
+                        Color.White.copy(alpha = 0.88f)
+                    } else {
+                        Color(0xFF11141B).copy(alpha = 0.84f)
                     },
                 ),
             ),
@@ -2082,23 +2166,23 @@ private fun DockSurface(
             }
         }
     } else {
-        // Clip before hazeEffect and avoid Surface elevation fills so translucent frosted glass
-        // blurs smoothly inside the pill/circle shape with a dynamic top highlight rim.
+        // Clip before hazeEffect and use Unbounded blurredEdgeTreatment so backdrop sampling
+        // reads smoothly around the capsule contour without edge-clamp artifacts.
         Box(
             modifier = modifier
                 .clip(shape)
                 .hazeEffect(state = hazeState, style = hazeStyle) {
                     inputScale = HazeInputScale.Auto
-                    blurredEdgeTreatment = BlurredEdgeTreatment(shape)
+                    blurredEdgeTreatment = BlurredEdgeTreatment.Unbounded
                 }
                 .then(
-                    if (visuals.sheen != null) {
-                        Modifier.background(visuals.sheen, shape)
+                    if (visuals.innerSheen != null) {
+                        Modifier.background(visuals.innerSheen, shape)
                     } else {
                         Modifier
                     },
                 )
-                .border(1.dp, visuals.frostBorderBrush, shape),
+                .border(1.dp, visuals.rimBrush, shape),
         ) {
             content()
         }
@@ -2212,6 +2296,7 @@ private fun FloatingBottomDock(
                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
             ) + fadeOut(tween(160)),
         ) {
+            val visuals = dockVisuals(dockStyle)
             DockSurface(
                 style = dockStyle,
                 hazeState = hazeState,
@@ -2236,28 +2321,36 @@ private fun FloatingBottomDock(
                         }
                         val contentColor by animateColorAsState(
                             targetValue = if (selected) {
-                                MaterialTheme.colorScheme.onSurface
+                                visuals.activeContentColor
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                visuals.inactiveContentColor
                             },
                             animationSpec = tween(200, easing = FastOutSlowInEasing),
                             label = "dockTabColor",
                         )
                         val pillBackground by animateColorAsState(
                             targetValue = if (selected) {
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                visuals.activePillColor
                             } else {
                                 Color.Transparent
                             },
                             animationSpec = tween(220, easing = FastOutSlowInEasing),
                             label = "dockTabBg",
                         )
+                        val pillShape = RoundedCornerShape(27.dp)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(27.dp))
+                                .clip(pillShape)
                                 .background(pillBackground)
+                                .then(
+                                    if (selected && visuals.activePillBorder != null) {
+                                        Modifier.border(0.75.dp, visuals.activePillBorder, pillShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable { onTabSelected(tab) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2316,10 +2409,11 @@ private fun DockCircleButton(
     hazeState: HazeState,
     onClick: () -> Unit,
 ) {
-            DockSurface(
-            style = dockStyle,
-            hazeState = hazeState,
-            shape = CircleShape,
+    val visuals = dockVisuals(dockStyle)
+    DockSurface(
+        style = dockStyle,
+        hazeState = hazeState,
+        shape = CircleShape,
         modifier = Modifier
             .size(58.dp)
             .clip(CircleShape)
@@ -2332,9 +2426,16 @@ private fun DockCircleButton(
                 .clip(CircleShape)
                 .background(
                     if (selected) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
+                        visuals.activePillColor
                     } else {
                         Color.Transparent
+                    },
+                )
+                .then(
+                    if (selected && visuals.activePillBorder != null) {
+                        Modifier.border(0.75.dp, visuals.activePillBorder, CircleShape)
+                    } else {
+                        Modifier
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -2343,9 +2444,9 @@ private fun DockCircleButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (selected) {
-                    MaterialTheme.colorScheme.onSurface
+                    visuals.activeContentColor
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    visuals.inactiveContentColor
                 },
                 modifier = Modifier.size(24.dp),
             )
@@ -2382,6 +2483,7 @@ private fun ActiveTransferPill(
         else -> ""
     }
     val isPausedState = downloadState is DownloadState.Paused
+    val visuals = dockVisuals(dockStyle)
 
     DockSurface(
         style = dockStyle,
@@ -2413,13 +2515,13 @@ private fun ActiveTransferPill(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
+                        .background(visuals.activePillColor),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = visuals.activeContentColor,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -2433,14 +2535,14 @@ private fun ActiveTransferPill(
                     text = title.ifBlank { "Zardit Download" },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = visuals.activeContentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = visuals.inactiveContentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2477,7 +2579,7 @@ private fun ActiveTransferPill(
                     Icon(
                         imageVector = if (isPausedState) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         contentDescription = if (isPausedState) "Resume download" else "Pause download",
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = visuals.activeContentColor,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -2493,7 +2595,7 @@ private fun ActiveTransferPill(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cancel download",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = visuals.inactiveContentColor,
                             modifier = Modifier.size(20.dp),
                         )
                     }
