@@ -155,7 +155,8 @@ pushd "$SRC_DIR/FFmpeg-${FFMPEG_VERSION}" >/dev/null
   --extra-cflags="-Os -fPIE -I${LAME_PREFIX}/include" \
   --extra-ldflags="-pie -L${LAME_PREFIX}/lib"
 
-grep -q "^#define CONFIG_MOVTEXT_ENCODER 1$" config.h || {
+grep -q "^#define CONFIG_MOVTEXT_ENCODER 1$" config_components.h &&
+  grep -q "ff_movtext_encoder" libavcodec/codec_list.c || {
   echo "ERROR: CONFIG_MOVTEXT_ENCODER was not enabled by FFmpeg configure." >&2
   exit 1
 }
