@@ -2126,7 +2126,7 @@ class GuiInterfaceTests(unittest.TestCase):
                     "-show_entries", "format=duration:stream=codec_type,codec_name,duration,start_time",
                     "-of", "json", str(path),
                 ],
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
             )
             return json.loads(proc.stdout)
 

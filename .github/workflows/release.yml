@@ -82,6 +82,16 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
+      - name: Cache FFmpeg and ffprobe tools
+        uses: actions/cache@v4
+        with:
+          path: ~/zardit-ci-ffmpeg
+          key: win64-ffmpeg-ffprobe-${{ hashFiles('packaging/windows/install_ffmpeg_ci.ps1') }}
+
+      - name: Install FFmpeg and ffprobe for tests
+        shell: pwsh
+        run: ./packaging/windows/install_ffmpeg_ci.ps1
+
       - name: Install Python build and test dependencies
         run: pip install -r requirements.txt pyinstaller
 

@@ -2489,7 +2489,15 @@ def _embed_subtitles_in_mp4(video_path, track_pairs, reporter, cancel):
     cmd.append(str(tmp_out))
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            **_subprocess_creation_flags(),
+        )
         if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
             detail = (proc.stderr or proc.stdout or "").strip().splitlines()
             msg = detail[-1][:180] if detail else f"FFmpeg exited with code {proc.returncode}."
@@ -2602,6 +2610,8 @@ def _run_ffmpeg_cancellable(cmd, cancel):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         **_subprocess_creation_flags(),
     )
     try:
@@ -2641,6 +2651,8 @@ def _ffprobe_media_details(media_path):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             **_subprocess_creation_flags(),
         )
@@ -2703,6 +2715,8 @@ def _ffprobe_nearest_keyframe_before(video_path, target_sec):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             **_subprocess_creation_flags(),
         )
@@ -3506,7 +3520,6 @@ def download_image(
             temp_path.replace(final_path)
         else:
             reporter.stage(f"Converting to {target_ext.upper()}...")
-            options = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
             proc = subprocess.run(
                 [
                     "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -3514,7 +3527,9 @@ def download_image(
                 ],
                 capture_output=True,
                 text=True,
-                **options,
+                encoding="utf-8",
+                errors="replace",
+                **_subprocess_creation_flags(),
             )
             try:
                 temp_path.unlink()
