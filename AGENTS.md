@@ -1,414 +1,167 @@
+# AGENTS.md — Zardit Development Guide
 
-# AGENTS.md — Zardit Development Rules
+## 1. Project Overview
 
-## 1. Project Mission
+Zardit (`GPL-3.0-or-later`) is a privacy-conscious, cross-platform media downloader built on `yt-dlp`, Python, Kotlin, and Jetpack Compose across three interfaces:
 
-Zardit is a privacy-conscious, cross-platform media downloader built with Python, yt-dlp, Kotlin, and Jetpack Compose.
+- **Desktop GUI (`gui.py`, `theme.py`, `desktop.py`):** PySide6 application launched via `zardit_app.py`.
+- **Terminal CLI (`main.py`):** Rich interactive and flag-driven CLI sharing Desktop configuration, history, downloader, updater, and core modules (also launchable via `zardit_app.py --cli`).
+- **Android (`android/`):** Kotlin, Jetpack Compose, Material 3 app (`arm64-v8a`) built around `ZarditEngine`, `ZarditParser`, `NativeMuxer`, `DownloadService`, encrypted local cookie storage, and an optional standalone `ffmpeg-addon` module.
 
-It has three interfaces:
+Desktop and CLI share core logic in `zardit_core/`, `downloader.py`, `config.py`, `history.py`, `logs.py`, and `updater.py`. On desktop entry points, `updater.activate()` must run before anything imports `yt_dlp`.
 
-- **Desktop:** Python, PySide6 (`gui.py`, `zardit_app.py`)
-- **CLI:** Python, Rich (`main.py`)
-- **Android:** Kotlin, Jetpack Compose, Material 3 (`android/`)
-
-The goal is to build reliable, secure, maintainable software while keeping all three interfaces consistent.
-
-Prioritize correctness, stability, user experience, privacy, and long-term maintainability over implementation speed.
+Prioritize correctness, stability, user data safety, privacy, cross-platform consistency, and long-term maintainability over speed.
 
 ---
 
-## 2. Mandatory Files and Documentation
+## 2. Mandatory Instructions and Documentation
 
-Before making changes:
+Follow these document roles and boundaries:
 
-1. Read this `AGENTS.md`.
-2. Read `development.txt` completely.
-3. Read the relevant sections of `README.md`.
-4. Inspect the actual source code and tests involved.
-5. Check Git status, current branch, HEAD, and recent commits.
+- **`AGENTS.md`:** Permanent repository engineering rules and workflow policy for human contributors and AI agents. Do not turn this file into a roadmap or feature log.
+- **`README.md`:** Public-facing documentation covering features, installation, developer layout, and troubleshooting.
+- **`development.txt` *(optional, local-only, git-ignored)*:** Internal engineering tracker for roadmap items, technical decisions, limitations, and verification history.
+- **`docs/release-notes/`:** Curated per-version release notes created or updated only when a release is explicitly requested.
 
-### Documentation responsibilities
+Rules for `development.txt`:
 
-- `AGENTS.md`: Permanent development rules and coding standards.
-- `development.txt`: Internal roadmap, technical decisions, implementation history, progress, and verification results.
-- `README.md`: Public-facing project documentation.
-- `docs/release-notes/`: Public release notes when a release is explicitly requested.
-
-**Strict `development.txt` policy:**
-
-- It is local-only and listed in `.gitignore`.
-- Update it when implementation status, technical decisions, or verification results change.
-- Never stage, commit, or push it.
-- Never create `document.txt` or separate per-feature progress files.
-
-Do not duplicate the entire development history in other documentation files.
+- Read `development.txt` **only when it exists** in the working tree. Do not assume it is present on fresh checkouts, and **never create or recreate `development.txt` (or separate progress files such as `document.txt`) without explicit permission**.
+- Update `development.txt` when it exists and implementation status, technical decisions, known limitations, or verification results change.
+- Never stage, commit, or push `development.txt`. Do not duplicate the README or internal history inside `AGENTS.md`.
 
 ---
 
-## 3. Development Workflow
+## 3. Repository Inspection
 
-Follow this workflow for every feature or bug fix.
+Before editing code or documentation:
 
-### Step 1 — Inspect
+1. Read `AGENTS.md`, relevant sections of `README.md`, and `development.txt` (if present).
+2. Check Git state (`git status --short`, current branch, `HEAD`, recent commits) so existing uncommitted work is preserved and understood.
+3. Inspect the actual source files, callers across Desktop/CLI/Android, CI workflows (`.github/workflows/`), and existing tests before making assumptions.
+4. Locate reusable helpers in `zardit_core/`, `downloader.py`, `android/.../downloader/`, and `android/.../data/` before writing new utilities.
 
-- Understand the existing architecture and implementation.
-- Identify the source files, dependencies, callers, and affected platforms.
-- Read existing tests before modifying code.
-- Check for existing utilities that can be reused.
-- Identify backward-compatibility and security implications.
-- Never assume historical documentation accurately reflects the current working tree.
-
-### Step 2 — Plan
-
-Before implementation:
-
-- Define the expected behaviour.
-- Identify affected Desktop, CLI, and Android components.
-- Consider edge cases, failure handling, cancellation, and cleanup.
-- Identify the required tests.
-- Keep the implementation focused on the requested task.
-
-For complex features, provide a concise implementation plan before editing.
-
-### Step 3 — Implement
-
-- Make small, logically grouped changes.
-- Follow existing architecture and coding conventions.
-- Reuse existing utilities and dependencies where practical.
-- Avoid unnecessary abstractions and duplicated logic.
-- Preserve existing behaviour unless the feature explicitly requires changing it.
-- Do not silently remove existing functionality.
-- Avoid unrelated refactoring.
-
-### Step 4 — Verify
-
-- Run relevant unit tests.
-- Run static analysis and lint checks.
-- Run platform builds where applicable.
-- Test important workflows and edge cases.
-- Inspect generated media with FFmpeg/ffprobe when relevant.
-- Review the final diff for accidental changes.
-
-Never claim that a test, build, or device check passed unless it was actually executed and passed.
-
-### Step 5 — Document
-
-Update `development.txt` with:
-
-- Feature or fix description.
-- Implementation status.
-- Important technical decisions.
-- Files and components changed.
-- Actual test commands and results.
-- Remaining limitations or unverified behaviour.
-
-### Step 6 — Report
-
-Provide a concise final report containing:
-
-1. What was implemented.
-2. Important files changed.
-3. Tests and builds executed.
-4. Actual verification results.
-5. Known limitations.
-6. Remaining work.
-
-Clearly distinguish completed, partially completed, and unverified tasks.
+Treat source files and actual command output as ground truth over memory or historical notes.
 
 ---
 
-## 4. Cross-Platform Consistency
+## 4. Development Workflow
 
-Desktop, CLI, and Android must provide consistent core functionality wherever technically possible.
+Follow this sequence for every change:
 
-- Keep parsing and media-selection rules aligned.
-- Keep download modes and expected output behaviour consistent.
-- Keep errors understandable and actionable.
-- Preserve equivalent cancellation and cleanup behaviour.
-- Avoid platform-specific behaviour that silently changes user expectations.
-
-When native platform differences are unavoidable, document them in `development.txt`.
-
-Do not force identical implementations when platform APIs have different capabilities. Prefer equivalent user-facing behaviour.
+1. **Plan:** Define expected behaviour, affected Desktop/CLI/Android components, failure/cancellation/cleanup edge cases, and required tests. Keep scope strictly limited to the requested task; share a brief plan before large or multi-platform changes.
+2. **Implement:** Make small, focused edits consistent with existing conventions. Preserve existing functionality unless a change explicitly modifies it, and avoid unrelated refactoring or speculative rewrites.
+3. **Verify:** Run relevant unit tests, static analysis, lint checks, and platform builds after the final edit. For media-processing changes, verify outputs using real media fixtures and `ffmpeg`/`ffprobe` where available.
+4. **Document:** If `development.txt` exists and project state changed, record what changed, key technical decisions, exact verification commands/results, and remaining limitations.
+5. **Review & Report:** Inspect `git status --short`, `git diff --check`, and `git diff --stat`. Report only files read/edited and checks actually executed; explicitly distinguish verified checks from unverified behaviour (such as physical Android device runtime tests).
 
 ---
 
-## 5. Code Quality Standards
+## 5. Architecture and Cross-Platform Guidelines
+
+### Separation of Responsibilities
+
+- Keep parsing, URL validation, format selection, downloading, muxing, and presentation separated; keep business logic out of PySide6 widgets (`gui.py`), Rich prompts (`main.py`), and Jetpack Compose screens (`ui/`).
+- Evolve large modules incrementally by moving one responsibility at a time while preserving public interfaces. Do not combine unrelated features with architectural refactoring.
+- Keep optional add-ons (such as Android `ffmpeg-addon`) genuinely optional and decoupled from core builds.
+
+### Cross-Platform Consistency
+
+- Keep Desktop GUI, CLI, and Android aligned in URL/input validation, format selection, duplicate detection, error messages, cancellation, and cleanup behaviour.
+- Prefer equivalent user-facing behaviour over forced identical APIs when native platform capabilities differ (for example, desktop FFmpeg vs. Android Media3/`MediaMuxer`), and document unavoidable platform differences in `development.txt` when present.
+- Align shared Python and Kotlin parsing/formatting rules with matching fixtures in `tests/` and `android/app/src/test/`.
+
+### Media & Subtitle Safety Invariants
+
+- Never overwrite an existing valid download unexpectedly; isolate partial/temporary files cleanly and clean leftovers on failure or cancellation without deleting valid outputs.
+- Isolate per-item and per-track failures so successful items/tracks are preserved when one fails.
+- Avoid unnecessary media re-encoding, preserve A/V sync, handle missing FFmpeg gracefully, keep Manual and Auto subtitle tracks independently selectable, exclude auto-translated `tlang=` and duplicate HLS subtitle noise consistently, keep subtitle-only flows independent of video downloads, and keep valid `.srt` sidecars if MP4 embedding fails.
+
+---
+
+## 6. Code Quality and Maintainability
 
 ### General
 
-- Write readable, maintainable, self-explanatory code.
-- Use descriptive names and focused functions.
-- Prefer explicit control flow over clever shortcuts.
-- Handle expected exceptions at appropriate boundaries.
-- Avoid broad exception handling that hides programming errors.
-- Remove unused imports, dead code, and obsolete comments.
-- Do not introduce unnecessary global state.
-- Avoid duplicate implementations of existing utilities.
+- Write clear, readable, self-explanatory code with descriptive names, small functions, and explicit control flow.
+- Handle expected exceptions at appropriate boundaries; avoid broad `except` / `catch` blocks that hide programming bugs.
+- Remove unused imports, dead code, and obsolete comments introduced by your changes; preserve unrelated existing comments and docstrings.
+- Prefer existing dependencies and platform APIs; do not add mandatory runtime dependencies without a clear technical justification and compatibility review.
 
 ### Python
 
-- Follow the existing project style.
-- Use type hints for new public functions and important interfaces.
-- Use context managers for resources.
-- Avoid blocking the GUI thread.
-- Use safe file operations and atomic writes where appropriate.
-- Keep CLI, GUI, and shared-core responsibilities separated.
+- Match existing module conventions; add type hints to new public functions and core interfaces.
+- Use context managers for files and temporary resources, and pass explicit `encoding="utf-8"` (with safe error handling where needed) for file I/O and subprocess text streams.
+- Keep PySide6 worker tasks off the GUI thread and use safe atomic writes (`os.replace`) when replacing outputs or persisted state.
 
 ### Kotlin and Android
 
-- Follow Kotlin and Jetpack Compose best practices.
-- Keep composables focused and state-driven.
-- Use appropriate coroutine dispatchers for I/O and CPU-intensive work.
-- Respect Android lifecycle and foreground-service requirements.
-- Avoid blocking the main thread.
-- Handle Activity, Service, and ViewModel cancellation correctly.
-- Preserve MediaStore and SAF compatibility.
-- Keep optional components genuinely optional.
+- Write state-driven, focused Compose components; never block the main thread (`Dispatchers.IO` / `Dispatchers.Default` for I/O and media work).
+- Respect `DownloadService` foreground-service lifecycles, `ViewModel`/coroutine cancellation, Storage Access Framework / MediaStore compatibility, responsive layouts without control overflow, theme support, and predictable system Back navigation.
 
 ---
 
-## 6. Architecture and Maintainability
+## 7. Testing and Verification
 
-- Prefer incremental improvements over large rewrites.
-- Keep shared business logic out of UI components.
-- Separate parsing, selection, networking, downloading, muxing, and presentation responsibilities.
-- Maintain stable public interfaces when reorganizing internal code.
-- Avoid circular dependencies.
-- Keep modules focused on a clear responsibility.
-- Add shared test fixtures when Python and Kotlin implementations must follow identical rules.
+Every meaningful change must include targeted regression tests covering normal flows, invalid/empty inputs, failures/timeouts, cancellation, temp-file cleanup, duplicate handling, backward compatibility, and security edge cases. Use mocks and deterministic fixtures rather than live network services, and never weaken or delete tests simply to make a build pass.
 
-For modularization work, move one responsibility at a time and verify compatibility before continuing.
-
-Do not combine unrelated features with architectural refactoring.
-
----
-
-## 7. Testing Standards
-
-Every meaningful change must include appropriate tests.
-
-### Python
-
-- Use the existing `unittest` test infrastructure.
-- Use mocks and deterministic fixtures for network-dependent behaviour.
-- Test both successful and failed execution paths.
-- Keep tests independent of live services wherever possible.
-
-Typical command:
+Verify with the repository's standard commands after final edits:
 
 ```bash
+# Python static analysis and full unit suite
+.venv/bin/python -m pyflakes \
+  config.py desktop.py downloader.py gui.py history.py logs.py \
+  main.py theme.py updater.py zardit_app.py zardit_core/*.py tests/*.py
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Run static analysis where available:
-
 ```bash
-.venv/bin/python -m pyflakes zardit_core history.py downloader.py gui.py main.py tests
-```
-
-### Android
-
-Run relevant JVM tests:
-
-```bash
+# Android JVM unit tests, debug APKs, and lint (use --offline in offline environments)
 cd android
 ./gradlew :app:testDebugUnitTest --offline
+./gradlew :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline
 ```
 
-Run builds and lint:
-
-```bash
-./gradlew :app:assembleDebug :app:lintDebug --offline
-```
-
-Also build the FFmpeg add-on when it is affected:
-
-```bash
-./gradlew :ffmpeg-addon:assembleDebug --offline
-```
-
-### Test quality
-
-Tests should cover:
-
-- Normal operation.
-- Invalid input.
-- Empty and missing data.
-- Network failures and timeouts.
-- Cancellation.
-- Partial failures.
-- File cleanup.
-- Duplicate handling.
-- Backward compatibility.
-- Security-sensitive edge cases.
-
-Never weaken or delete a test merely to make a build pass. Fix the underlying issue or document a justified change.
-
-Do not rely exclusively on mocked tests for media-processing functionality. Use real media fixtures and inspect output when practical.
+Use `--no-daemon` when mirroring CI outside offline local caches. Never report tests, lint, or builds as passing unless actually executed after the last edit with zero failures.
 
 ---
 
 ## 8. Security and Privacy
 
-Security is a core project requirement.
+Treat all remote URLs, metadata, filenames, archives, and downloaded media as untrusted input.
 
-- Never expose passwords, cookies, session tokens, or authorization headers.
-- Never log sensitive authentication data.
-- Preserve existing secret-redaction rules.
-- Validate URLs before network requests.
-- Prevent access to localhost, private networks, and unsafe redirect destinations.
-- Validate every redirect hop.
-- Prevent path traversal and unsafe archive extraction.
-- Use safe temporary files and atomic writes where appropriate.
-- Verify downloaded files before installing or processing them.
-- Keep private cookies and credentials stored locally and securely.
-- Do not introduce unnecessary telemetry, tracking, or external services.
-- Do not weaken Android backup exclusions or secure storage.
-
-Treat remote metadata, filenames, URLs, and downloaded content as untrusted input.
-
-Any security-related change requires dedicated tests.
+- Never log, commit, or expose passwords, cookie databases, session tokens, or `Cookie`, `Set-Cookie`, `Authorization`, or Bearer credentials; preserve redaction rules in `logs.py`, `DiagnosticLog.kt`, and UI diagnostics.
+- Validate URLs and every redirect hop to block localhost, private/link-local/CGNAT networks, embedded credentials, and unsafe schemes (`zardit_core/urls.py`, `ZarditParser`, `ZarditEngine`).
+- Prevent path traversal and unsafe archive extraction (e.g., Zip Slip), verify update downloads/checksums before installing (`updater.py`, `zardit_core/app_updater.py`, `AppUpdater.kt`), and preserve Android `allowBackup="false"` and `EncryptedCookieStore`.
+- Do not introduce telemetry, analytics, or unrequested external network calls. Security-related changes require dedicated tests.
 
 ---
 
-## 9. Downloading and Media Processing
+## 9. Git and Release Safety
 
-Downloading and media processing must prioritize file integrity and user data safety.
+The default task is implementation and local verification—not publishing.
 
-- Never overwrite an existing valid download unexpectedly.
-- Handle partial downloads safely.
-- Clean up temporary files without deleting successful outputs.
-- Preserve completed files when another item in a batch fails.
-- Support cancellation without leaving corrupted outputs.
-- Avoid unnecessary media re-encoding.
-- Preserve audio/video synchronization.
-- Validate output containers and codecs where practical.
-- Handle missing FFmpeg gracefully.
-- Keep optional FFmpeg features optional.
-- Report failures clearly without exposing sensitive information.
+Unless explicitly requested by the user:
 
-Subtitle rules:
+- Do not commit or push changes.
+- Do not create or move Git tags, publish GitHub releases, or trigger release workflows.
+- Do not bump `config.APP_VERSION`, Android `versionCode`/`versionName`, or modify `docs/release-notes/`.
 
-- Keep Manual and Auto tracks independently selectable.
-- Preserve existing `tlang=` exclusions and HLS duplicate filtering.
-- Preserve successful subtitle tracks when other tracks fail.
-- Keep subtitle-only downloads independent of video downloading.
-- Do not remove valid sidecars if MP4 embedding fails.
+Never stage or commit:
+
+- `development.txt`, `Diagnostics.txt`, `fixes/`
+- `downloads/`, `settings.json`, `history.json`, `.venv/`
+- Credentials, cookie files, temporary media, or build outputs (`dist/`, `build/`, `AppDir/`, `*.AppImage`, `packaging/cache/`)
+
+Never run destructive Git commands or discard existing user work without explicit authorization. Keep commit messages concise and factual without AI attribution trailers. Always inspect `git status --short`, `git diff --check`, and `git diff --stat` before concluding.
 
 ---
 
-## 10. UI and User Experience
-
-- Keep interfaces clean, compact, responsive, and consistent with existing design.
-- Prefer clear labels and predictable interactions.
-- Provide meaningful loading, progress, empty, success, and error states.
-- Avoid unnecessary dialogs and excessive confirmation steps.
-- Prevent overflowing controls on smaller screens.
-- Preserve theme support.
-- Keep Android navigation and system Back behaviour predictable.
-- Make cancellation accessible during long-running operations.
-- Never block the UI while downloading, parsing, or processing media.
-
-Do not redesign unrelated screens during feature implementation.
-
----
-
-## 11. Dependencies and Performance
-
-- Prefer existing dependencies and platform APIs.
-- Do not add mandatory dependencies without a clear technical reason.
-- Keep optional add-ons separate from the core application.
-- Avoid unnecessary background threads, workers, and network requests.
-- Reuse metadata and format information where safe.
-- Bound caches and temporary resource usage.
-- Avoid repeated parsing or downloading of identical information.
-- Measure performance before claiming an optimization.
-
-Any new dependency must have a clear purpose and compatibility justification.
-
----
-
-## 12. Git and Release Safety
-
-The default task is implementation and verification, not publishing.
-
-Unless explicitly requested:
-
-- Do not commit changes.
-- Do not push changes.
-- Do not create or move tags.
-- Do not publish GitHub releases.
-- Do not bump application versions.
-- Do not change Android `versionCode`.
-- Do not modify release assets or release notes.
-
-Never stage:
-
-- `development.txt`
-- `downloads/`
-- Test artifacts
-- Temporary media files
-- Local credentials or configuration
-- Generated binaries unless explicitly required by the task
-
-Before finishing, inspect:
-
-```bash
-git status --short
-git diff --check
-git diff --stat
-```
-
-Review staged and unstaged changes carefully.
-
-Never use destructive Git commands or discard user changes without explicit authorization.
-
----
-
-## 13. Feature Scope and Priorities
-
-Follow the roadmap in `development.txt`.
-
-- Complete the active feature before starting another.
-- Do not silently begin future roadmap items.
-- Do not combine C2, C3, and D1–D3 into one implementation.
-- Keep modularization incremental.
-- Update roadmap status only when supported by actual implementation and verification.
-
-A feature is not `[DONE]` merely because code has been written. It must meet its acceptance criteria and have its available verification completed. Clearly mark unavailable device or integration testing as unverified.
-
----
-
-## 14. Handling Uncertainty and Failures
-
-When something is unclear:
-
-- Inspect the source code and existing behaviour first.
-- Prefer evidence over assumptions.
-- Do not invent APIs, functions, test results, or repository state.
-- Do not hide incomplete implementation behind success messages.
-- If an environment limitation prevents testing, explain it accurately.
-- If a requested approach is technically unsuitable, explain why and propose the safest alternative.
-
-Do not make destructive or irreversible decisions without explicit approval.
-
----
-
-## 15. Definition of Done
+## 10. Definition of Done
 
 A task is complete only when:
 
-- The requested behaviour is implemented.
-- Existing functionality remains intact.
-- Desktop, CLI, and Android behaviour is consistent where applicable.
-- Relevant tests have been added or updated.
-- Relevant tests and builds have been run.
-- Static analysis and lint checks have been considered.
-- Security, cancellation, cleanup, and failure paths are handled.
-- `development.txt` reflects the verified state.
-- The final Git diff contains only intended changes.
-- Remaining limitations are explicitly documented.
-
-**Final principle: Build Zardit as a reliable product, not just code that compiles. Prioritize user safety, data integrity, cross-platform consistency, maintainability, and verifiable results.**
-
+- The requested behaviour is implemented accurately across applicable platforms without breaking existing functionality or adding unintended edits.
+- Appropriate tests have been added or updated, and relevant unit tests, static analysis, lint, and builds passed after the final edit.
+- Failure paths, security/privacy checks, cancellation, and temporary-file cleanup are handled cleanly.
+- `development.txt` is updated if it exists and project status changed (while remaining untracked).
+- `git status --short` and `git diff` contain only intended changes, and all unverified behaviour or environment limitations are reported honestly.
