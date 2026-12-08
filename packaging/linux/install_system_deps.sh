@@ -31,7 +31,7 @@ set_ubuntu_mirror() {
     for src in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
         if [[ -f "$src" ]]; then
             sudo sed -i -E \
-                "s|https?://([a-z0-9-]+\\.)?(ec2\\.|azure\\.)?archive\\.ubuntu\\.com/ubuntu|${primary}|g; s|https?://mirrors\\.edge\\.kernel\\.org/ubuntu|${primary}|g" \
+                "s#https?://([a-z0-9-]+\\.)?(ec2\\.|azure\\.)?archive\\.ubuntu\\.com/ubuntu#${primary}#g; s#https?://mirrors\\.edge\\.kernel\\.org/ubuntu#${primary}#g" \
                 "$src"
         fi
     done
