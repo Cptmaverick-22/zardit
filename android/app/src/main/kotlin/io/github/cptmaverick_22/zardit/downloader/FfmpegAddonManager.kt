@@ -453,13 +453,9 @@ object FfmpegAddonManager {
                 sharedOut.copyTo(outputMp4, overwrite = true)
                 FfmpegEmbedResult(true)
             } else {
-                val rawErr = res?.getString(KEY_ERROR) ?: "No response from FFmpeg addon"
-                val friendlyErr = if ("Unsupported method" in rawErr) {
-                    "Installed FFmpeg Addon does not support subtitle embedding yet. Update it in Settings."
-                } else {
-                    rawErr
-                }
-                DiagnosticLog.log("FfmpegSubEmbedErr", friendlyErr)
+                val rawErr = res?.getString(KEY_ERROR)
+                val friendlyErr = friendlyEmbedError(rawErr)
+                DiagnosticLog.log("FfmpegSubEmbedErr", rawErr ?: friendlyErr)
                 FfmpegEmbedResult(false, friendlyErr)
             }
         } catch (t: Throwable) {
@@ -476,6 +472,21 @@ object FfmpegAddonManager {
                 }
             }
             ipcDir.deleteRecursively()
+        }
+    }
+
+    internal fun friendlyEmbedError(rawErr: String?): String {
+        val text = rawErr?.trim().orEmpty()
+        if (text.isEmpty()) return "No response from FFmpeg addon"
+        val lower = text.lowercase(Locale.US)
+        return when {
+            "unsupported method" in lower ->
+                "Installed FFmpeg Addon does not support subtitle embedding yet. Update it in Settings."
+            "unknown encoder" in lower && "mov_text" in lower ->
+                "Installed FFmpeg Addon is missing MP4 subtitle support (mov_text). Update FFmpeg Addon in Settings or use Separate .srt."
+            "encoder not found" in lower ->
+                "Installed FFmpeg Addon lacks the required MP4 subtitle encoder. Update FFmpeg Addon in Settings or use Separate .srt."
+            else -> text
         }
     }
 

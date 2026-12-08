@@ -37,7 +37,12 @@ class FfmpegAddonProvider : ContentProvider() {
             METHOD_PING -> Bundle().apply {
                 putBoolean(KEY_OK, true)
                 putString(KEY_VERSION, BuildConfig.VERSION_NAME)
-                putString(KEY_CAPABILITIES, "mp3,mux,embed_subtitles")
+                val caps = buildList {
+                    add("mp3")
+                    add("mux")
+                    if (supportsMovTextEncoder(bin)) add("embed_subtitles")
+                }.joinToString(",")
+                putString(KEY_CAPABILITIES, caps)
             }
             METHOD_CONVERT_MP3 -> handleConvertMp3(ctx, bin, extras)
             METHOD_MUX_MP4 -> handleMuxMp4(ctx, bin, extras)
@@ -217,7 +222,7 @@ class FfmpegAddonProvider : ContentProvider() {
             val (exit, lastLog) = execFfmpeg(cmd)
             val ok = exit == 0 && outputFile.isFile && outputFile.length() >= 4096L
             if (!ok) {
-                return failure("FFmpeg subtitle embed failed (exit=$exit): ${lastLog.takeLast(300)}")
+                return failure("FFmpeg subtitle embed failed (exit=$exit): ${summarizeFfmpegError(lastLog)}")
             }
             copyToUri(ctx, outputFile, outputUri)
             Bundle().apply { putBoolean(KEY_OK, true) }
@@ -230,6 +235,38 @@ class FfmpegAddonProvider : ContentProvider() {
 
     private fun ffmpegBinary(ctx: Context): File =
         File(ctx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+
+    private fun supportsMovTextEncoder(bin: File): Boolean {
+        cachedSupportsMovText?.let { return it }
+        val supported = runCatching {
+            val (exit, out) = execFfmpeg(listOf(bin.absolutePath, "-hide_banner", "-encoders"))
+            exit == 0 && MOV_TEXT_ENCODER_REGEX.containsMatchIn(out)
+        }.getOrDefault(false)
+        cachedSupportsMovText = supported
+        return supported
+    }
+
+    private fun summarizeFfmpegError(rawOutput: String): String {
+        val cleaned = rawOutput.lineSequence()
+            .map { line ->
+                line.replace(FFMPEG_PTR_TAG_REGEX, "")
+                    .replace(FFMPEG_WORK_PATH_REGEX, "")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val keyLines = cleaned.filter { line ->
+            val lower = line.lowercase()
+            "unknown encoder" in lower ||
+                "encoder not found" in lower ||
+                "error" in lower ||
+                "invalid" in lower ||
+                "unsupported" in lower ||
+                "failed" in lower
+        }
+        val chosen = (if (keyLines.isNotEmpty()) keyLines else cleaned).takeLast(3)
+        return chosen.joinToString(" · ").take(240).ifBlank { "Unknown FFmpeg error" }
+    }
 
     private fun execFfmpeg(args: List<String>): Pair<Int, String> {
         val proc = ProcessBuilder(args).redirectErrorStream(true).start()
@@ -312,5 +349,11 @@ class FfmpegAddonProvider : ContentProvider() {
         const val KEY_SUBTITLE_TITLES = "subtitle_titles"
 
         private val ALLOWED_BITRATES = setOf(128, 192, 256, 320)
+        private val MOV_TEXT_ENCODER_REGEX = Regex("""(?m)^\s*S\S*\s+mov_text\b""")
+        private val FFMPEG_PTR_TAG_REGEX = Regex("""\[[^\]]*@\s*0x[0-9a-fA-F]+\]\s*""")
+        private val FFMPEG_WORK_PATH_REGEX = Regex("""/data/(?:user/\d+|data)/[^/\s]+/cache/ffmpeg_work/[^/\s]+/""")
+
+        @Volatile
+        private var cachedSupportsMovText: Boolean? = null
     }
 }

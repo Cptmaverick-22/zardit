@@ -147,13 +147,18 @@ pushd "$SRC_DIR/FFmpeg-${FFMPEG_VERSION}" >/dev/null
   --enable-protocol=file,pipe \
   --enable-demuxer=mov,matroska,ogg,aac,mp3,mpegts,flac,wav,image2,image_jpeg_pipe,image_png_pipe,image_webp_pipe,srt,webvtt,ass \
   --enable-muxer=mp3,mp4,mov,srt,webvtt \
-  --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,mjpeg,png,webp,bmp,srt,subrip,webvtt,ass,text \
-  --enable-encoder=libmp3lame,aac,mjpeg,mov_text,srt,webvtt \
+  --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,mjpeg,png,webp,bmp,srt,subrip,webvtt,ass,text,movtext \
+  --enable-encoder=libmp3lame,aac,mjpeg,movtext,srt,webvtt \
   --enable-parser=aac,aac_latm,mpegaudio,opus,vorbis,h264,hevc,vp9,av1,mjpeg,png,webp \
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,dump_extra,vp9_superframe,av1_frame_split \
   --enable-filter=aresample,aformat,anull,abuffersink,abuffer,format,scale,null,buffersink,buffer \
   --extra-cflags="-Os -fPIE -I${LAME_PREFIX}/include" \
   --extra-ldflags="-pie -L${LAME_PREFIX}/lib"
+
+grep -q "^#define CONFIG_MOVTEXT_ENCODER 1$" config.h || {
+  echo "ERROR: CONFIG_MOVTEXT_ENCODER was not enabled by FFmpeg configure." >&2
+  exit 1
+}
 
 make -j"$NPROC"
 cp ffmpeg "$OUT_BIN"

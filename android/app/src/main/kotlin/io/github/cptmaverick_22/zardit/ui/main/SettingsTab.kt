@@ -245,9 +245,7 @@ internal fun SettingsTab(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         DockStyle.entries.forEach { style ->
@@ -255,14 +253,14 @@ internal fun SettingsTab(
                                 selected = ui.dockStyle == style,
                                 onClick = { onDockStyleSelected(style) },
                                 label = { Text(style.label) },
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
                     Text(
                         text = when (ui.dockStyle) {
                             DockStyle.SOLID -> "Opaque dock, matching the app cards."
-                            DockStyle.FROSTED -> "Translucent surface with a soft, light-catching edge."
-                            DockStyle.LIQUID_GLASS -> "Most translucent, with a prismatic sheen over your content."
+                            DockStyle.FROSTED -> "Dynamic frosted glass that blurs and adapts to content underneath."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

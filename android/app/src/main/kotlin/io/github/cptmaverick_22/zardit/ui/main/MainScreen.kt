@@ -6,10 +6,18 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -20,6 +28,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +38,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +70,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -80,24 +93,28 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -210,6 +227,11 @@ fun MainScreen(
     val hasActiveTransfer = downloadState is DownloadState.Running || downloadState is DownloadState.Paused
     LaunchedEffect(ui.activeTab, hasActiveTransfer) {
         dockMinimized = false
+    }
+
+    // Return to Home tab on Back from History or Settings before letting Back exit the app.
+    BackHandler(enabled = ui.activeTab != AppTab.DOWNLOADER) {
+        viewModel.onTabSelected(AppTab.DOWNLOADER)
     }
     val nestedScrollConnection = remember {
         var accumulatedY = 0f
@@ -414,8 +436,27 @@ fun MainScreen(
                     .fillMaxWidth()
                     .nestedScroll(nestedScrollConnection),
             ) {
-                when (ui.activeTab) {
-                    AppTab.DOWNLOADER -> HomeTab(
+                AnimatedContent(
+                    targetState = ui.activeTab,
+                    transitionSpec = {
+                        val forward = targetState.ordinal >= initialState.ordinal
+                        val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 10 else -fullWidth / 10 }
+                        val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 12 else fullWidth / 12 }
+                        (slideInHorizontally(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            initialOffsetX = enterOffset,
+                        ) + fadeIn(animationSpec = tween(220)))
+                            .togetherWith(
+                                slideOutHorizontally(
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    targetOffsetX = exitOffset,
+                                ) + fadeOut(animationSpec = tween(160)),
+                            )
+                    },
+                    label = "tabTransition",
+                ) { currentTab ->
+                    when (currentTab) {
+                        AppTab.DOWNLOADER -> HomeTab(
                         ui = ui,
                         downloadState = downloadState,
                         onUrlChanged = viewModel::onUrlChanged,
@@ -498,7 +539,7 @@ fun MainScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
 
-                    AppTab.HISTORY -> HistoryTab(
+                        AppTab.HISTORY -> HistoryTab(
                         items = ui.history,
                         onOpen = { item ->
                             openHistoryMedia(context, item) { msg -> viewModel.showInfoBanner(msg) }
@@ -509,7 +550,7 @@ fun MainScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
 
-                    AppTab.SETTINGS -> SettingsTab(
+                        AppTab.SETTINGS -> SettingsTab(
                         ui = ui,
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onOpenFolder = { viewModel.openDownloadsFolder() },
@@ -532,6 +573,7 @@ fun MainScreen(
                         onClearHistory = { showClearAllConfirm = true },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    }
                 }
             }
         }
@@ -888,6 +930,7 @@ fun MainScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeTab(
     ui: MainUiState,
@@ -1504,7 +1547,14 @@ private fun HomeTab(
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier
+                        .padding(14.dp)
+                        .animateContentSize(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
@@ -1617,50 +1667,84 @@ private fun HomeTab(
                         DownloadMode.VIDEO -> {
                             val isSingleVideo = !preview.isPlaylist && preview.carouselItems.isEmpty()
                             if (isSingleVideo && preview.subtitleTracks.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    SubtitleWorkflowMode.entries.forEach { wfMode ->
-                                        FilterChip(
-                                            selected = ui.subtitleWorkflowMode == wfMode,
-                                            onClick = { onSubtitleWorkflowModeSelected(wfMode) },
-                                            label = { Text(wfMode.label) },
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SubtitleWorkflowMode.entries.forEach { wfMode ->
+                                            FilterChip(
+                                                selected = ui.subtitleWorkflowMode == wfMode,
+                                                onClick = { onSubtitleWorkflowModeSelected(wfMode) },
+                                                label = { Text(wfMode.label, maxLines = 1, softWrap = false) },
+                                            )
+                                        }
+                                    }
+                                    AnimatedVisibility(
+                                        visible = ui.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_ONLY,
+                                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                                    ) {
+                                        Text(
+                                            text = "${ZarditParser.subtitleAvailabilitySummary(preview.subtitleTracks)} available · Switch mode above to include subtitles",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
                             }
-                            if (!isSingleVideo || ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
-                                preview.videoOptions.forEach { opt ->
-                                    FormatOptionRow(
-                                        selected = ui.selectedVideoHeight == opt.height,
-                                        title = opt.label,
-                                        badge = opt.badge,
-                                        subtitle = opt.codecHint,
-                                        trailing = ZarditEngine.formatFileSize(opt.approxSizeBytes),
-                                        onClick = { onVideoHeightSelected(opt.height) },
-                                    )
+                            AnimatedVisibility(
+                                visible = !isSingleVideo || ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY,
+                                enter = fadeIn(tween(200)) + expandVertically(
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                                ),
+                                exit = fadeOut(tween(160)) + shrinkVertically(
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                                ),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    preview.videoOptions.forEach { opt ->
+                                        FormatOptionRow(
+                                            selected = ui.selectedVideoHeight == opt.height,
+                                            title = opt.label,
+                                            badge = opt.badge,
+                                            subtitle = opt.codecHint,
+                                            trailing = ZarditEngine.formatFileSize(opt.approxSizeBytes),
+                                            onClick = { onVideoHeightSelected(opt.height) },
+                                        )
+                                    }
                                 }
                             }
-                            if (isSingleVideo) {
-                                if (ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            AnimatedVisibility(
+                                visible = isSingleVideo && ui.subtitleWorkflowMode != SubtitleWorkflowMode.VIDEO_ONLY,
+                                enter = fadeIn(tween(220)) + expandVertically(
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                                ),
+                                exit = fadeOut(tween(160)) + shrinkVertically(
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                                ),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    SubtitlePickerSection(
+                                        tracks = preview.subtitleTracks,
+                                        workflowMode = ui.subtitleWorkflowMode,
+                                        selectedSubtitles = ui.selectedSubtitles,
+                                        delivery = ui.subtitleDelivery,
+                                        ffmpegInstalled = ui.ffmpegInstalled,
+                                        ffmpegSupportsEmbed = ui.ffmpegSupportsEmbed,
+                                        onToggleTrack = onToggleSubtitleTrack,
+                                        onSelectAll = onSelectAllSubtitles,
+                                        onClear = onClearSubtitles,
+                                        onDeliverySelected = onSubtitleDeliverySelected,
                                     )
                                 }
-                                SubtitlePickerSection(
-                                    tracks = preview.subtitleTracks,
-                                    workflowMode = ui.subtitleWorkflowMode,
-                                    selectedSubtitles = ui.selectedSubtitles,
-                                    delivery = ui.subtitleDelivery,
-                                    ffmpegInstalled = ui.ffmpegInstalled,
-                                    ffmpegSupportsEmbed = ui.ffmpegSupportsEmbed,
-                                    onToggleTrack = onToggleSubtitleTrack,
-                                    onSelectAll = onSelectAllSubtitles,
-                                    onClear = onClearSubtitles,
-                                    onDeliverySelected = onSubtitleDeliverySelected,
-                                )
                             }
                         }
 
@@ -1910,7 +1994,8 @@ private fun HomeTab(
 
 private data class DockVisuals(
     val solidContainerColor: Color,
-    val borderColor: Color,
+    val solidBorderColor: Color,
+    val frostBorderBrush: Brush,
     val sheen: Brush?,
     val hazeStyle: HazeStyle?,
     val shadowElevation: Dp,
@@ -1920,24 +2005,29 @@ private data class DockVisuals(
 private fun dockVisuals(style: DockStyle): DockVisuals {
     val scheme = MaterialTheme.colorScheme
     val isLight = scheme.background.luminance() > 0.5f
+    val borderBrush = Brush.verticalGradient(
+        listOf(
+            if (isLight) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
+            scheme.outline.copy(alpha = if (isLight) 0.42f else 0.44f),
+        ),
+    )
     return when (style) {
         DockStyle.SOLID -> DockVisuals(
             solidContainerColor = scheme.surface,
-            borderColor = scheme.outline.copy(alpha = 0.95f),
+            solidBorderColor = scheme.outline.copy(alpha = 0.95f),
+            frostBorderBrush = borderBrush,
             sheen = null,
             hazeStyle = null,
             shadowElevation = 14.dp,
         )
         DockStyle.FROSTED -> DockVisuals(
             solidContainerColor = Color.Transparent,
-            borderColor = if (isLight) {
-                scheme.onSurface.copy(alpha = 0.14f)
-            } else {
-                Color.White.copy(alpha = 0.24f)
-            },
+            solidBorderColor = Color.Transparent,
+            frostBorderBrush = borderBrush,
             sheen = Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (isLight) 0.18f else 0.12f),
+                    Color.White.copy(alpha = if (isLight) 0.22f else 0.11f),
+                    Color.White.copy(alpha = if (isLight) 0.05f else 0.02f),
                     Color.Transparent,
                 ),
             ),
@@ -1946,65 +2036,25 @@ private fun dockVisuals(style: DockStyle): DockVisuals {
                 tints = listOf(
                     HazeTint(
                         if (isLight) {
-                            scheme.surfaceVariant.copy(alpha = 0.42f)
+                            scheme.surface.copy(alpha = 0.36f)
                         } else {
-                            scheme.surface.copy(alpha = 0.48f)
+                            scheme.surface.copy(alpha = 0.28f)
                         },
                     ),
+                    HazeTint(scheme.primary.copy(alpha = if (isLight) 0.03f else 0.05f)),
                 ),
-                blurRadius = 22.dp,
-                noiseFactor = 0.10f,
+                blurRadius = 26.dp,
+                noiseFactor = 0.045f,
                 fallbackTint = HazeTint(
                     if (isLight) {
                         scheme.surfaceVariant.copy(alpha = 0.86f)
                     } else {
-                        scheme.surface.copy(alpha = 0.88f)
+                        scheme.surface.copy(alpha = 0.86f)
                     },
                 ),
             ),
             shadowElevation = 0.dp,
         )
-        DockStyle.LIQUID_GLASS -> {
-            val primaryGlow = scheme.primary.copy(alpha = if (isLight) 0.08f else 0.12f)
-            DockVisuals(
-                solidContainerColor = Color.Transparent,
-                borderColor = if (isLight) {
-                    scheme.primary.copy(alpha = 0.24f)
-                } else {
-                    Color.White.copy(alpha = 0.32f)
-                },
-                sheen = Brush.linearGradient(
-                    listOf(
-                        primaryGlow,
-                        Color.White.copy(alpha = if (isLight) 0.20f else 0.12f),
-                        Color.Transparent,
-                    ),
-                ),
-                hazeStyle = HazeStyle(
-                    backgroundColor = scheme.background,
-                    tints = listOf(
-                        HazeTint(
-                            if (isLight) {
-                                scheme.surfaceVariant.copy(alpha = 0.26f)
-                            } else {
-                                scheme.surface.copy(alpha = 0.30f)
-                            },
-                        ),
-                        HazeTint(primaryGlow),
-                    ),
-                    blurRadius = 28.dp,
-                    noiseFactor = 0.06f,
-                    fallbackTint = HazeTint(
-                        if (isLight) {
-                            scheme.surfaceVariant.copy(alpha = 0.80f)
-                        } else {
-                            scheme.surface.copy(alpha = 0.82f)
-                        },
-                    ),
-                ),
-                shadowElevation = 0.dp,
-            )
-        }
     }
 }
 
@@ -2023,7 +2073,7 @@ private fun DockSurface(
         Surface(
             shape = shape,
             color = visuals.solidContainerColor,
-            border = BorderStroke(1.dp, visuals.borderColor),
+            border = BorderStroke(1.dp, visuals.solidBorderColor),
             shadowElevation = visuals.shadowElevation,
             modifier = modifier,
         ) {
@@ -2032,8 +2082,8 @@ private fun DockSurface(
             }
         }
     } else {
-        // Clip before hazeEffect and avoid Surface elevation fills so translucent glass
-        // blurs only inside the pill/circle shape with zero white halo or corner bleed.
+        // Clip before hazeEffect and avoid Surface elevation fills so translucent frosted glass
+        // blurs smoothly inside the pill/circle shape with a dynamic top highlight rim.
         Box(
             modifier = modifier
                 .clip(shape)
@@ -2048,7 +2098,7 @@ private fun DockSurface(
                         Modifier
                     },
                 )
-                .border(1.dp, visuals.borderColor, shape),
+                .border(1.dp, visuals.frostBorderBrush, shape),
         ) {
             content()
         }
@@ -2146,11 +2196,21 @@ private fun FloatingBottomDock(
             }
         }
 
-        // Primary 3-tab bottom pill dock (slides away when scrolling long content).
+        // Primary 3-tab bottom pill dock (slides smoothly away when scrolling long content).
         AnimatedVisibility(
             visible = !dockMinimized,
-            enter = slideInVertically(initialOffsetY = { it }) + expandVertically() + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically() + fadeOut(),
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { it },
+            ) + expandVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeIn(tween(200)),
+            exit = slideOutVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                targetOffsetY = { it },
+            ) + shrinkVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            ) + fadeOut(tween(160)),
         ) {
             DockSurface(
                 style = dockStyle,
@@ -2174,23 +2234,30 @@ private fun FloatingBottomDock(
                             AppTab.HISTORY -> Icons.Rounded.History
                             AppTab.SETTINGS -> Icons.Rounded.Settings
                         }
-                        val contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            label = "dockTabColor",
+                        )
+                        val pillBackground by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            label = "dockTabBg",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(27.dp))
-                                .background(
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                )
+                                .background(pillBackground)
                                 .clickable { onTabSelected(tab) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2378,12 +2445,17 @@ private fun ActiveTransferPill(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (progress > 0f) {
+                    val smoothProgress by animateFloatAsState(
+                        targetValue = (progress / 100f).coerceIn(0f, 1f),
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        label = "dockProgress",
+                    )
                     LinearProgressIndicator(
-                        progress = { (progress / 100f).coerceIn(0f, 1f) },
+                        progress = { smoothProgress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp)
-                            .clip(RoundedCornerShape(1.dp)),
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(1.5.dp)),
                     )
                 } else {
                     LinearProgressIndicator(
@@ -2497,6 +2569,7 @@ private fun FormatOptionRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SubtitlePickerSection(
     tracks: List<io.github.cptmaverick_22.zardit.downloader.SubtitleTrack>,
@@ -2510,14 +2583,14 @@ private fun SubtitlePickerSection(
     onClear: () -> Unit,
     onDeliverySelected: (SubtitleDelivery) -> Unit,
 ) {
-    var showPickerDialog by remember { mutableStateOf(false) }
+    var showPickerSheet by remember { mutableStateOf(false) }
     val availabilityText = remember(tracks) {
         ZarditParser.subtitleAvailabilitySummary(tracks)
     }
     val emptyText = if (workflowMode == SubtitleWorkflowMode.VIDEO_ONLY) {
         "None (video only)"
     } else {
-        "Select subtitles…"
+        "Tap to choose subtitles…"
     }
     val selectedTitle = remember(tracks, selectedSubtitles, workflowMode) {
         ZarditParser.subtitleSelectionSummary(tracks, selectedSubtitles, emptyText = emptyText)
@@ -2554,25 +2627,33 @@ private fun SubtitlePickerSection(
         }
     }
 
+    val triggerBorderColor by animateColorAsState(
+        targetValue = if (hasSelection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        animationSpec = tween(180),
+        label = "subTriggerBorder",
+    )
+    val triggerContainerColor by animateColorAsState(
+        targetValue = if (hasSelection) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        animationSpec = tween(180),
+        label = "subTriggerBg",
+    )
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(
-            width = if (hasSelection) 1.5.dp else 1.dp,
-            color = if (hasSelection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        ),
-        color = if (hasSelection) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(width = if (hasSelection) 1.5.dp else 1.dp, color = triggerBorderColor),
+        color = triggerContainerColor,
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (tracks.isNotEmpty()) {
-                    Modifier.clickable { showPickerDialog = true }
+                    Modifier.clickable { showPickerSheet = true }
                 } else {
                     Modifier
                 },
             ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2580,12 +2661,12 @@ private fun SubtitlePickerSection(
                 text = selectedTitle,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (hasSelection) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (tracks.isNotEmpty()) {
+                color = if (tracks.isNotEmpty() && hasSelection) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -2597,8 +2678,9 @@ private fun SubtitlePickerSection(
                     Text(
                         text = "${selectedSubtitles.size} selected",
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -2613,185 +2695,345 @@ private fun SubtitlePickerSection(
         }
     }
 
-    if (workflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES && tracks.isNotEmpty()) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SubtitleDelivery.entries.forEach { delOption ->
-                val needsAddon = delOption != SubtitleDelivery.SEPARATE && !ffmpegSupportsEmbed
-                FilterChip(
-                    selected = delivery == delOption,
-                    enabled = !needsAddon,
-                    onClick = { onDeliverySelected(delOption) },
-                    label = { Text(delOption.label) },
+    AnimatedVisibility(
+        visible = workflowMode == SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES && tracks.isNotEmpty(),
+        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+        exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SubtitleDelivery.entries.forEach { delOption ->
+                    val needsAddon = delOption != SubtitleDelivery.SEPARATE && !ffmpegSupportsEmbed
+                    FilterChip(
+                        selected = delivery == delOption,
+                        enabled = !needsAddon,
+                        onClick = { onDeliverySelected(delOption) },
+                        label = { Text(delOption.label, maxLines = 1, softWrap = false) },
+                    )
+                }
+            }
+            if (!ffmpegSupportsEmbed) {
+                Text(
+                    text = if (ffmpegInstalled) {
+                        "Update FFmpeg Addon in Settings to enable MP4 subtitle embedding. Separate .srt works without it."
+                    } else {
+                        "Separate .srt works without FFmpeg. Install optional FFmpeg Addon in Settings to embed tracks in MP4."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        if (!ffmpegSupportsEmbed) {
-            Text(
-                text = if (ffmpegInstalled) {
-                    "Update FFmpeg Addon in Settings to enable MP4 subtitle embedding. Separate .srt works without it."
-                } else {
-                    "Separate .srt works without FFmpeg. Install optional FFmpeg Addon in Settings to embed tracks in MP4."
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 
-    if (showPickerDialog && tracks.isNotEmpty()) {
+    if (showPickerSheet && tracks.isNotEmpty()) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var searchQuery by remember { mutableStateOf("") }
-        val filtered = remember(tracks, searchQuery) {
+        var typeFilter by remember { mutableStateOf<Boolean?>(null) }
+        val hasManual = remember(tracks) { tracks.any { !it.isAuto } }
+        val hasAuto = remember(tracks) { tracks.any { it.isAuto } }
+        val baseFiltered = remember(tracks, searchQuery) {
             ZarditParser.filterSubtitleTracks(tracks, searchQuery)
         }
-        AlertDialog(
-            onDismissRequest = { showPickerDialog = false },
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Select subtitles")
-                    Text(
-                        text = "$availabilityText · ${selectedSubtitles.size} selected",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        val filtered = remember(baseFiltered, typeFilter) {
+            when (typeFilter) {
+                null -> baseFiltered
+                false -> baseFiltered.filter { !it.isAuto }
+                true -> baseFiltered.filter { it.isAuto }
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showPickerSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                )
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = onSelectAll) { Text("All") }
-                        TextButton(onClick = onClear) { Text("Clear") }
-                    }
-                    if (tracks.size > 6) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search language or code…") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            trailingIcon = if (searchQuery.isNotEmpty()) {
-                                {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Clear search",
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Select subtitles",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "$availabilityText · ${selectedSubtitles.size} selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Column(
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onSelectAll),
                     ) {
-                        val trimmedQuery = searchQuery.trim().lowercase(java.util.Locale.US)
-                        if (filtered.isEmpty() && trimmedQuery.isNotEmpty()) {
-                            Text(
-                                text = "No matching subtitles",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            )
-                        }
-                        filtered.forEach { track ->
-                            val isSelected = selectedSubtitles.any {
-                                it.lang.equals(track.lang, ignoreCase = true) && it.isAuto == track.isAuto
-                            }
-                            SubtitleOptionRow(
-                                selected = isSelected,
-                                title = ZarditParser.formatSubtitleTrackTitle(track),
-                                badge = if (track.isAuto) "Auto" else "Manual",
-                                trailing = ".${track.formatExt}",
-                                onClick = { onToggleTrack(track.lang, track.isAuto) },
-                            )
-                        }
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = if (selectedSubtitles.isNotEmpty()) 0.7f else 0.35f),
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = selectedSubtitles.isNotEmpty(), onClick = onClear),
+                    ) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedSubtitles.isNotEmpty()) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPickerDialog = false }) {
-                    Text("Done")
+
+                if (hasManual && hasAuto) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = typeFilter == null,
+                            onClick = { typeFilter = null },
+                            label = { Text("All (${tracks.size})", maxLines = 1) },
+                        )
+                        FilterChip(
+                            selected = typeFilter == false,
+                            onClick = { typeFilter = if (typeFilter == false) null else false },
+                            label = { Text("Manual", maxLines = 1) },
+                        )
+                        FilterChip(
+                            selected = typeFilter == true,
+                            onClick = { typeFilter = if (typeFilter == true) null else true },
+                            label = { Text("Auto", maxLines = 1) },
+                        )
+                    }
                 }
-            },
-        )
+
+                if (tracks.size > 6) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search language or code…") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = "No matching subtitles",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
+                        )
+                    }
+                    filtered.forEach { track ->
+                        val isSelected = selectedSubtitles.any {
+                            it.lang.equals(track.lang, ignoreCase = true) && it.isAuto == track.isAuto
+                        }
+                        SubtitleOptionRow(
+                            selected = isSelected,
+                            label = track.label,
+                            langCode = track.lang,
+                            isAuto = track.isAuto,
+                            formatExt = track.formatExt,
+                            onClick = { onToggleTrack(track.lang, track.isAuto) },
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { showPickerSheet = false },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (selectedSubtitles.isEmpty()) {
+                            "Done"
+                        } else {
+                            "Done · ${selectedSubtitles.size} selected"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun SubtitleOptionRow(
     selected: Boolean,
-    title: String,
-    badge: String,
-    trailing: String,
+    label: String,
+    langCode: String,
+    isAuto: Boolean,
+    formatExt: String,
     onClick: () -> Unit,
 ) {
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        },
+        animationSpec = tween(160),
+        label = "subRowBorder",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+        },
+        animationSpec = tween(160),
+        label = "subRowBg",
+    )
+    val badgeText = if (isAuto) "Auto" else "Manual"
+
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-        ),
-        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(width = if (selected) 1.5.dp else 1.dp, color = borderColor),
+        color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { onClick() },
-                modifier = Modifier.size(32.dp),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (badge.isNotEmpty()) {
-                Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(6.dp),
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = RoundedCornerShape(6.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
-            if (trailing.isNotEmpty()) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = trailing,
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$langCode · .$formatExt",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                color = if (!isAuto) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                shape = RoundedCornerShape(6.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (!isAuto || selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
         }

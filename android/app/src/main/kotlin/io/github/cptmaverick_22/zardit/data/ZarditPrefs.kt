@@ -21,9 +21,9 @@ class ZarditPrefs(context: Context) {
     }
 
     fun getDockStyle(): DockStyle {
-        val raw = prefs.getString(KEY_DOCK_STYLE, DockStyle.LIQUID_GLASS.name)
-        return runCatching { DockStyle.valueOf(raw ?: DockStyle.LIQUID_GLASS.name) }
-            .getOrDefault(DockStyle.LIQUID_GLASS)
+        val raw = prefs.getString(KEY_DOCK_STYLE, DockStyle.FROSTED.name)
+        return runCatching { DockStyle.valueOf(raw ?: DockStyle.FROSTED.name) }
+            .getOrDefault(DockStyle.FROSTED)
     }
 
     fun setDockStyle(style: DockStyle) {

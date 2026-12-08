@@ -105,4 +105,26 @@ class FfmpegAddonManagerTest {
             ),
         )
     }
+
+    @Test
+    fun `dock style excludes liquid glass and defaults to frosted`() {
+        assertEquals(listOf("Solid", "Frosted"), DockStyle.entries.map { it.label })
+        assertEquals(DockStyle.FROSTED, MainUiState().dockStyle)
+    }
+
+    @Test
+    fun `friendlyEmbedError maps missing mov_text encoder clearly`() {
+        val rawMissingEncoder =
+            "FFmpeg subtitle embed failed (exit=8): 0xb4000070a61be590] Unknown encoder 'mov_text'"
+        val mapped = FfmpegAddonManager.friendlyEmbedError(rawMissingEncoder)
+        assertTrue(mapped.contains("Update FFmpeg Addon in Settings"))
+        assertTrue(mapped.contains("Separate .srt"))
+
+        assertTrue(
+            FfmpegAddonManager.friendlyEmbedError("Unsupported method: embed_subtitles")
+                .contains("does not support subtitle embedding"),
+        )
+        assertEquals("No response from FFmpeg addon", FfmpegAddonManager.friendlyEmbedError("   "))
+        assertEquals("Disk full", FfmpegAddonManager.friendlyEmbedError("Disk full"))
+    }
 }

@@ -47,7 +47,7 @@ data class MainUiState(
     val activeTab: AppTab = AppTab.DOWNLOADER,
     val url: String = "",
     val themeMode: ThemeMode = ThemeMode.AUTO,
-    val dockStyle: DockStyle = DockStyle.LIQUID_GLASS,
+    val dockStyle: DockStyle = DockStyle.FROSTED,
     val defaultVideoQuality: Int = 1080,
     val wifiOnlyDownloads: Boolean = false,
     val folderDisplayName: String = "Downloads/Zardit",
