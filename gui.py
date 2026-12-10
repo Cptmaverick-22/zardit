@@ -83,15 +83,18 @@ from config import (
     IG_BROWSERS,
     ORIGINAL_IMAGE,
     audio_label,
+    clear_playlist_selection,
     get_build_info,
     get_download_dir,
     get_ig_browser,
+    get_playlist_selection,
     image_label,
     load_settings,
     remember_setting,
     resource_dir,
     save_download_dir,
     save_ig_browser,
+    save_playlist_selection,
 )
 
 from desktop import notify
@@ -138,8 +141,11 @@ from zardit_core.formats import (
     SUBTITLE_MODE_SUBTITLES_ONLY,
     SUBTITLE_MODE_VIDEO_ONLY,
     SUBTITLE_MODE_VIDEO_WITH_SUBS,
+    format_selection_ranges,
+    resolve_restored_selection,
     validate_clip_range,
 )
+from zardit_core.urls import selection_url_key
 
 from history import (
     add_history_entry,
@@ -1604,6 +1610,8 @@ class MainWindow(QWidget):
         self._subtitle_delivery = SUBTITLE_DELIVERY_SEPARATE
         self._subtitle_drawer_open = False
         self.playlist = None
+        self._playlist_selection_kind = ""
+        self._playlist_selection_url = ""
         self.failed_items = []
         self.last_folder = None
         self.download_kind = "video"
@@ -2466,6 +2474,7 @@ class MainWindow(QWidget):
         self.range_input = QLineEdit()
         self.range_input.setClearButtonEnabled(True)
         self.range_input.textEdited.connect(self.on_range_edited)
+        self.range_input.editingFinished.connect(self._save_current_playlist_selection)
 
         self.filter_field_label = QLabel("Filter")
         self.filter_field_label.setObjectName("fieldLabel")
@@ -3269,23 +3278,88 @@ class MainWindow(QWidget):
     def format_ranges(indices):
         """Format numbers like [1, 2, 3, 5] as '1-3, 5'."""
 
-        if not indices:
+        return format_selection_ranges(indices)
+
+    def _current_playlist_selection_key(self):
+        target_url = getattr(self, "_playlist_selection_url", None) or self.url
+        if not target_url:
             return ""
+        return selection_url_key(target_url, is_playlist=True)
 
-        numbers = sorted(indices)
-        parts = []
-        start = end = numbers[0]
+    def _save_current_playlist_selection(self):
+        if self.mode != "playlist" or not self.playlist or len(self.playlist.entries) <= 1:
+            return
+        key = self._current_playlist_selection_key()
+        if not key:
+            return
 
-        for number in numbers[1:]:
-            if number == end + 1:
-                end = number
-            else:
-                parts.append(str(start) if start == end else f"{start}-{end}")
-                start = end = number
+        total = len(self.playlist.entries)
+        range_text = self.range_input.text().strip()
+        if range_text and parse_range(range_text, total) is None:
+            return
 
-        parts.append(str(start) if start == end else f"{start}-{end}")
+        checked = [
+            i + 1
+            for i in range(self.playlist_list.count())
+            if self.playlist_list.item(i).checkState() == Qt.CheckState.Checked
+        ]
+        if not checked:
+            return
+        if len(checked) == total and not range_text:
+            clear_playlist_selection(key)
+            return
 
-        return ", ".join(parts)
+        item_ids = [
+            str(self.playlist.entries[idx - 1].get("id") or "").strip()
+            for idx in checked
+            if 1 <= idx <= total
+        ]
+        if len(item_ids) != len(checked) or any(not eid for eid in item_ids):
+            item_ids = []
+
+        save_playlist_selection(
+            key,
+            {
+                "kind": getattr(self, "_playlist_selection_kind", "") or "playlist",
+                "range": range_text,
+                "indices": checked,
+                "item_ids": item_ids,
+                "total": total,
+            },
+        )
+
+    def _restore_playlist_selection(self):
+        if not self.playlist or len(self.playlist.entries) <= 1:
+            return None
+        key = self._current_playlist_selection_key()
+        if not key:
+            return None
+
+        saved = get_playlist_selection(key)
+        entry_ids = [str(e.get("id") or "").strip() for e in self.playlist.entries]
+        resolved = resolve_restored_selection(
+            saved,
+            total=len(self.playlist.entries),
+            entry_ids=entry_ids,
+            parse_range_fn=parse_range,
+            expected_kind=getattr(self, "_playlist_selection_kind", "") or "playlist",
+        )
+        if resolved is None:
+            return None
+
+        indices, display_range = resolved
+        selected_set = set(indices)
+        self._syncing_checks = True
+        for idx in range(self.playlist_list.count()):
+            self.playlist_list.item(idx).setCheckState(
+                Qt.CheckState.Checked
+                if (idx + 1) in selected_set
+                else Qt.CheckState.Unchecked
+            )
+        self._syncing_checks = False
+        self.range_input.setText(display_range)
+        self.update_selection_count()
+        return len(indices), len(self.playlist.entries)
 
     def sync_range_from_checks(self):
         """Make the range box describe the currently checked items."""
@@ -3326,6 +3400,8 @@ class MainWindow(QWidget):
 
         self._syncing_checks = False
         self.update_selection_count()
+        if not text.strip():
+            self._save_current_playlist_selection()
 
     def on_checklist_item_changed(self, _item):
         if self._syncing_checks or not self.playlist:
@@ -3333,6 +3409,7 @@ class MainWindow(QWidget):
 
         self.sync_range_from_checks()
         self.update_selection_count()
+        self._save_current_playlist_selection()
 
     def set_shown_checks(self, state):
         """Check or uncheck every item that is currently shown."""
@@ -3349,6 +3426,7 @@ class MainWindow(QWidget):
 
         self.sync_range_from_checks()
         self.update_selection_count()
+        self._save_current_playlist_selection()
 
     def select_all_videos(self):
         self.set_shown_checks(Qt.CheckState.Checked)
@@ -3373,8 +3451,11 @@ class MainWindow(QWidget):
 
     def on_url_edited(self):
         if self.state in ("ready", "done"):
+            self._save_current_playlist_selection()
             self.info = None
             self.playlist = None
+            self._playlist_selection_kind = ""
+            self._playlist_selection_url = ""
             self.failed_items = []
             self.set_state("idle")
             self.show_status("")
@@ -3459,6 +3540,7 @@ class MainWindow(QWidget):
 
             prefer_playlist = choice == "playlist"
 
+        self._save_current_playlist_selection()
         self.url = url
         self.failed_items = []
         self.show_status(
@@ -3482,8 +3564,11 @@ class MainWindow(QWidget):
         self.mode = result[0]
         platform = detect_platform(self.url) if self.url else ""
         badge_prefix = f"{platform.upper()} · " if platform else ""
+        restored_counts = None
 
         if self.mode == "video":
+            self._playlist_selection_kind = ""
+            self._playlist_selection_url = ""
             self.video_radio.setText("Video (MP4)")
             self.image_radio.setText("Image")
             _, self.info, self.summary, self.video_options, thumbnail = result
@@ -3511,6 +3596,8 @@ class MainWindow(QWidget):
                 self.video_radio.setChecked(True)
 
         elif self.mode == "image":
+            self._playlist_selection_kind = ""
+            self._playlist_selection_url = ""
             self.video_radio.setText("Video (MP4)")
             self.image_radio.setText("Image")
             _, self.info, self.summary, self.image_options, thumbnail = result
@@ -3586,14 +3673,21 @@ class MainWindow(QWidget):
             self.search_input.clear()
             self.subfolder_input.setText(self.playlist.title)
             self.subfolder_input.setPlaceholderText(self.playlist.title)
+            self._playlist_selection_kind = "carousel" if (is_image_gallery or is_mixed) else "playlist"
+            self._playlist_selection_url = self.url
             self.populate_playlist_checklist()
+            restored_counts = self._restore_playlist_selection()
             if is_image_gallery:
                 self.image_radio.setChecked(True)
             elif self.image_radio.isChecked() or is_mixed:
                 self.video_radio.setChecked(True)
 
         self.populate_quality()
-        self.show_status("")
+        if self.mode == "playlist" and restored_counts is not None:
+            sel_cnt, tot_cnt = restored_counts
+            self.show_status(f"Restored previous selection ({sel_cnt} of {tot_cnt}).")
+        else:
+            self.show_status("")
         self.set_state("ready")
 
     def on_fetch_failed(self, message):
@@ -4144,6 +4238,8 @@ class MainWindow(QWidget):
                     "Select at least one item to download.", "error"
                 )
                 return
+
+            self._save_current_playlist_selection()
 
             is_mixed = is_mixed_playlist_entries(self.playlist.entries)
             image_fmt = ORIGINAL_IMAGE
@@ -5106,6 +5202,7 @@ class MainWindow(QWidget):
     # ----- closing --------------------------------------------------------
 
     def closeEvent(self, event):
+        self._save_current_playlist_selection()
         app = QApplication.instance()
         if app is not None:
             try:

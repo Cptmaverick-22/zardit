@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import logging
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -53,7 +51,6 @@ from zardit_core.errors import (
 )
 from zardit_core.formats import (
     _DIRECT_IMAGE_EXTS,
-    _IMAGE_FORMAT_META,
     _IMAGE_MIME_TO_EXT,
     IMAGE_MAX_BYTES,
     NOTE_PATTERN,
@@ -62,6 +59,7 @@ from zardit_core.formats import (
     SUBTITLE_DELIVERY_EMBED,
     SUBTITLE_DELIVERY_SEPARATE,
     SUBTITLE_TEXT_EXTS,
+    FormatOption,
     SubtitleTrack,
     _image_ext_from_url,
     _make_image_info,
@@ -69,11 +67,9 @@ from zardit_core.formats import (
     _subtitle_url_is_translated,
     convert_vtt_to_srt,
     extract_subtitle_tracks,
-    format_clip_timestamp,
     iso639_2_code,
     normalize_subtitle_selections,
     parse_clip_range,
-    parse_og_meta,
     resolution_label,
     subtitle_availability_summary,
     subtitle_selection_summary,
@@ -82,6 +78,15 @@ from zardit_core.formats import (
     trim_srt_to_range,
 )
 from zardit_core.facebook import fetch_facebook_media
+from zardit_core.images import (
+    best_image_details as _core_best_image_details,
+    best_image_url as _core_best_image_url,
+    extract_og_image as _core_extract_og_image,
+    image_format_options as _core_image_format_options,
+    is_brand_logo_or_login_page as _core_is_brand_logo_or_login_page,
+    is_image_only_info as _core_is_image_only_info,
+    probe_direct_image as _core_probe_direct_image,
+)
 from zardit_core.instagram import (
     _THREADS_DASH_RE,
     _THREADS_DIMS_RE,
@@ -94,10 +99,19 @@ from zardit_core.instagram import (
     _ig_formats_from_media_item,
     _parse_meta_dash_manifest,
     _parse_threads_dash_manifest,
-    extract_threads_post_url,
     parse_instagram_source,
-    parse_threads_embed_slides,
 )
+from zardit_core.media_probe import (
+    ffprobe_media_details as _core_ffprobe_media_details,
+    ffprobe_nearest_keyframe_before as _core_ffprobe_nearest_keyframe_before,
+    probe_stream_size as _core_probe_stream_size,
+    run_ffmpeg_cancellable as _core_run_ffmpeg_cancellable,
+    streams_size as _core_streams_size,
+    subprocess_creation_flags as _core_subprocess_creation_flags,
+    trim_media_with_ffmpeg as _core_trim_media_with_ffmpeg,
+    verify_clipped_output as _core_verify_clipped_output,
+)
+from zardit_core.threads import extract_threads_media as _core_extract_threads_media
 from zardit_core.naming import (
     MAX_TITLE_BYTES,
     REPLACEMENTS,
@@ -327,15 +341,6 @@ class PlaylistResult:
     completed_items: list = field(default_factory=list)
 
 
-@dataclass
-class FormatOption:
-    value: int | str
-    label: str
-    badge: str = ""
-    details: str = ""
-    size: int | None = None
-
-
 # --------------------------------------------------------------------------
 # yt-dlp access
 # --------------------------------------------------------------------------
@@ -411,263 +416,7 @@ def _resolve_instagram_share_url(url):
 def _extract_threads_media(url):
     """Extract video (and fallback image) info directly from Threads HTML."""
 
-    if detect_platform(url) != "Threads":
-        return None
-
-    try:
-        req = urllib.request.Request(url, headers=dict(_THREADS_HEADERS))
-        with _safe_open(req, timeout=10, check_dns=True, require_https=True) as resp:
-            final_url = resp.geturl()
-            if detect_platform(final_url) != "Threads":
-                return None
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "html" not in ctype:
-                return None
-            body = resp.read(3 * 1024 * 1024).decode("utf-8", errors="replace")
-    except Exception:
-        return None
-
-    meta = parse_og_meta(body)
-
-    sc_match = re.search(r"/post/([A-Za-z0-9_-]+)", final_url)
-    shortcode = sc_match.group(1) if sc_match else None
-
-    search_windows = []
-    if shortcode:
-        for m in re.finditer(rf'"code"\s*:\s*"{re.escape(shortcode)}"', body):
-            start = max(0, m.start() - 15000)
-            end = min(len(body), m.end() + 15000)
-            search_windows.append(body[start:end])
-    search_windows.append(body)
-
-    formats = []
-    seen_urls = set()
-    orig_w, orig_h = None, None
-
-    for window in search_windows:
-        if not orig_w or not orig_h:
-            for dim_name, dim_val in _THREADS_DIMS_RE.findall(window):
-                if dim_name == "width" and orig_w is None:
-                    orig_w = int(dim_val)
-                elif dim_name == "height" and orig_h is None:
-                    orig_h = int(dim_val)
-
-    for window in search_windows:
-        for dm in _THREADS_DASH_RE.finditer(window):
-            xml_text = _decode_json_str(dm.group(1))
-            dash_fmts = _parse_threads_dash_manifest(xml_text)
-            if dash_fmts:
-                for f in dash_fmts:
-                    if f["url"] not in seen_urls:
-                        seen_urls.add(f["url"])
-                        formats.append(f)
-                break
-        if formats:
-            break
-
-    if not formats:
-        for window in search_windows:
-            for vm in _THREADS_VIDEO_VERSIONS_RE.finditer(window):
-                try:
-                    versions = json.loads(vm.group(1))
-                except Exception:
-                    continue
-                if isinstance(versions, list):
-                    for idx, item in enumerate(versions):
-                        if not isinstance(item, dict):
-                            continue
-                        v_url = item.get("url")
-                        if (
-                            isinstance(v_url, str)
-                            and v_url.startswith("https://")
-                            and "rsrc.php" not in v_url.lower()
-                            and v_url not in seen_urls
-                        ):
-                            seen_urls.add(v_url)
-                            vw = item.get("width") or orig_w
-                            vh = item.get("height") or orig_h
-                            note = f"{min(vw, vh)}p" if (vw and vh) else None
-                            formats.append({
-                                "format_id": f"threads-prog-{idx}",
-                                "url": v_url,
-                                "ext": "mp4",
-                                "protocol": "https",
-                                "vcodec": "h264",
-                                "acodec": "aac",
-                                "width": vw,
-                                "height": vh,
-                                "format_note": note,
-                                "http_headers": dict(_THREADS_MEDIA_HEADERS),
-                            })
-                    if formats:
-                        break
-            if formats:
-                break
-
-    if not formats:
-        og_video = (
-            meta.get("og:video:secure_url")
-            or meta.get("og:video")
-            or meta.get("twitter:player:stream")
-        )
-        direct_candidates = [og_video] if og_video else []
-        for window in search_windows:
-            for vm in _THREADS_VIDEO_URL_RE.finditer(window):
-                direct_candidates.append(_decode_json_str(vm.group(1)))
-        for cand in direct_candidates:
-            if (
-                isinstance(cand, str)
-                and cand.startswith("https://")
-                and "rsrc.php" not in cand.lower()
-                and cand not in seen_urls
-            ):
-                seen_urls.add(cand)
-                vw = int(meta["og:video:width"]) if (meta.get("og:video:width") or "").isdigit() else orig_w
-                vh = int(meta["og:video:height"]) if (meta.get("og:video:height") or "").isdigit() else orig_h
-                formats.append({
-                    "format_id": "threads-direct",
-                    "url": cand,
-                    "ext": "mp4",
-                    "protocol": "https",
-                    "vcodec": "h264",
-                    "acodec": "aac",
-                    "width": vw,
-                    "height": vh or 720,
-                    "format_note": f"{min(vw, vh)}p" if (vw and vh) else "720p",
-                    "http_headers": dict(_THREADS_MEDIA_HEADERS),
-                })
-                break
-
-    # Ensure progressive fallback always exposes at least one quality tier when
-    # Threads omits dimensions and DASH manifest on that post.
-    has_video_stream = any(f.get("vcodec") not in (None, "none") for f in formats)
-    if has_video_stream and not any(resolution_label(f) for f in formats if f.get("vcodec") not in (None, "none")):
-        for f in formats:
-            if f.get("vcodec") not in (None, "none"):
-                f["height"] = 720
-                f["format_note"] = "720p"
-                break
-
-    img_url = meta.get("og:image:secure_url") or meta.get("og:image") or meta.get("twitter:image")
-    title = meta.get("og:description") or meta.get("og:title") or meta.get("twitter:title") or "Threads video"
-    author = meta.get("og:title") or "Threads"
-    media_id = shortcode or hashlib.sha1(url.encode("utf-8", errors="ignore")).hexdigest()[:11]
-
-    # Check the Threads embed endpoint for multi-slide carousels (photo+video or multi-video).
-    post_url = extract_threads_post_url(body, final_url)
-    if post_url is None and "/share/" in url.lower():
-        try:
-            crawler_req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
-                    "Accept": "text/html,*/*",
-                },
-            )
-            with _safe_open(crawler_req, timeout=8, check_dns=True, require_https=True) as cresp:
-                cbody = cresp.read(512 * 1024).decode("utf-8", errors="replace")
-                post_url = extract_threads_post_url(cbody, cresp.geturl())
-                cmeta = parse_og_meta(cbody)
-                if title == "Threads video":
-                    title = cmeta.get("og:description") or cmeta.get("og:title") or title
-                if author == "Threads":
-                    author = cmeta.get("og:title") or author
-        except Exception:
-            pass
-
-    if post_url:
-        post_sc = re.search(r"/post/([A-Za-z0-9_-]+)", post_url)
-        if post_sc:
-            media_id = post_sc.group(1)
-        embed_url = f"{post_url}/embed?_fb_noscript=1"
-        try:
-            embed_req = urllib.request.Request(embed_url, headers=dict(_THREADS_HEADERS))
-            with _safe_open(embed_req, timeout=10, check_dns=True, require_https=True) as eresp:
-                ebody = eresp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
-        except Exception:
-            ebody = ""
-        slides = parse_threads_embed_slides(ebody)
-        if len(slides) > 1:
-            video_slide_count = sum(1 for k, _ in slides if k == "video")
-            image_slide_urls = {u for k, u in slides if k != "video"}
-            entries = []
-            for idx, (slide_kind, slide_url) in enumerate(slides, start=1):
-                slide_id = f"{media_id}_{idx}"
-                if slide_kind == "video":
-                    slide_formats = (
-                        list(formats)
-                        if (video_slide_count == 1 and has_video_stream)
-                        else [{
-                            "format_id": f"threads-embed-{idx}",
-                            "url": slide_url,
-                            "ext": "mp4",
-                            "protocol": "https",
-                            "vcodec": "h264",
-                            "acodec": "aac",
-                            "height": 720,
-                            "format_note": "720p",
-                            "http_headers": dict(_THREADS_MEDIA_HEADERS),
-                        }]
-                    )
-                    entries.append({
-                        "id": slide_id,
-                        "title": f"Video {idx}",
-                        "uploader": author,
-                        "thumbnail": img_url if img_url not in image_slide_urls else None,
-                        "webpage_url": post_url,
-                        "extractor": "threads",
-                        "extractor_key": "Threads",
-                        "ext": "mp4",
-                        "formats": slide_formats,
-                    })
-                else:
-                    entries.append({
-                        "_zardit_media_kind": "image",
-                        "id": slide_id,
-                        "title": f"Photo {idx}",
-                        "uploader": author,
-                        "url": slide_url,
-                        "webpage_url": slide_url,
-                        "image_url": slide_url,
-                        "thumbnail": slide_url,
-                        "http_headers": dict(_THREADS_MEDIA_HEADERS),
-                    })
-            return {
-                "_type": "playlist",
-                "id": media_id,
-                "title": title,
-                "uploader": author,
-                "webpage_url": post_url,
-                "entries": entries,
-            }
-
-    if formats and has_video_stream:
-        return {
-            "id": media_id,
-            "title": title,
-            "uploader": author,
-            "thumbnail": img_url,
-            "webpage_url": final_url,
-            "original_url": url,
-            "extractor": "threads",
-            "extractor_key": "Threads",
-            "ext": "mp4",
-            "formats": formats,
-        }
-
-    if img_url and img_url.startswith("https://"):
-        width = int(meta["og:image:width"]) if (meta.get("og:image:width") or "").isdigit() else None
-        height = int(meta["og:image:height"]) if (meta.get("og:image:height") or "").isdigit() else None
-        return _make_image_info(
-            img_url,
-            title=title,
-            channel="Threads",
-            media_id=media_id,
-            width=width,
-            height=height,
-        )
-
-    return None
+    return _core_extract_threads_media(url, open_url=_safe_open)
 
 
 def _try_image_fallback(url):
@@ -1148,94 +897,16 @@ def select_formats(info, selection):
         log.debug("Format selection failed for %s", selection, exc_info=True)
         return None
     
-_SIZE_PROBE_TIMEOUT = 3
-_MANIFEST_EXTS = (".m3u8", ".mpd")
-
-
 def _probe_stream_size(stream, probe_cache):
     """Query Content-Length via HEAD (or 1-byte Range) for direct HTTPS streams."""
 
-    url = stream.get("url")
-    if not isinstance(url, str) or not url.startswith("https://") or not validate_url(url, check_dns=True):
-        return None
-
-    protocol = (stream.get("protocol") or "").lower()
-    if protocol and protocol not in ("http", "https"):
-        return None
-
-    path = urlparse(url).path.lower()
-    if path.endswith(_MANIFEST_EXTS):
-        return None
-
-    if url in probe_cache:
-        return probe_cache[url]
-
-    headers = dict(stream.get("http_headers") or {})
-    headers.setdefault("User-Agent", "Mozilla/5.0")
-
-    size = None
-    try:
-        req = urllib.request.Request(url, headers=headers, method="HEAD")
-        with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
-            length = resp.headers.get("Content-Length")
-            if length and length.isdigit() and int(length) > 0:
-                size = int(length)
-    except Exception:
-        size = None
-
-    if size is None:
-        try:
-            range_headers = {**headers, "Range": "bytes=0-0"}
-            req = urllib.request.Request(url, headers=range_headers, method="GET")
-            with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
-                content_range = resp.headers.get("Content-Range", "")
-                if "/" in content_range:
-                    total_str = content_range.rsplit("/", 1)[1].strip()
-                    if total_str.isdigit() and int(total_str) > 0:
-                        size = int(total_str)
-                if size is None:
-                    length = resp.headers.get("Content-Length")
-                    if length and length.isdigit() and int(length) > 1:
-                        size = int(length)
-        except Exception:
-            size = None
-
-    probe_cache[url] = size
-    return size
+    return _core_probe_stream_size(stream, probe_cache, open_url=_safe_open)
 
 
 def _streams_size(selected, probe_cache=None):
     """Combined size in bytes of a selection's streams, or None."""
 
-    streams = selected.get("requested_formats") or [selected]
-    duration = selected.get("duration")
-    total = 0
-
-    for stream in streams:
-        size = stream.get("filesize") or stream.get("filesize_approx")
-
-        # Fall back to bitrate x duration (tbr/vbr/abr are in kbit/s).
-        if not size:
-            bitrate = stream.get("tbr") or (
-                (stream.get("vbr") or 0) + (stream.get("abr") or 0)
-            )
-            stream_duration = stream.get("duration") or duration
-            if bitrate and stream_duration:
-                size = bitrate * 125 * stream_duration
-
-        if not size and probe_cache is not None:
-            stream_url = stream.get("url")
-            if stream_url in probe_cache:
-                size = probe_cache[stream_url]
-            else:
-                size = _probe_stream_size(stream, probe_cache)
-
-        if not size:
-            return None  # A partial total would be misleading.
-
-        total += size
-
-    return int(total)
+    return _core_streams_size(selected, probe_cache=probe_cache, open_url=_safe_open)
 
 
 _QUALITY_BADGES = {
@@ -1416,99 +1087,17 @@ def audio_format_options(info=None):
 
 
 def _probe_direct_image(url):
-    if not isinstance(url, str) or not url.startswith("https://") or not validate_url(url, check_dns=True):
-        return None
-
-    ext_hint = _image_ext_from_url(url)
-    try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0"}, method="HEAD"
-        )
-        with _safe_open(req, timeout=_SIZE_PROBE_TIMEOUT, check_dns=True, require_https=True) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            length = resp.headers.get("Content-Length")
-            size = int(length) if length and length.isdigit() else None
-            if ctype in _IMAGE_MIME_TO_EXT or ctype.startswith("image/"):
-                ext = _IMAGE_MIME_TO_EXT.get(ctype) or ext_hint or "jpg"
-                return _make_image_info(url, ext=ext, size=size)
-    except Exception:
-        pass
-
-    if ext_hint:
-        return _make_image_info(url, ext=ext_hint)
-
-    return None
+    return _core_probe_direct_image(url, open_url=_safe_open)
 
 
 def _is_brand_logo_or_login_page(title, img_url):
     """True when metadata points to a static platform brand icon or login shell."""
 
-    low_img = (img_url or "").lower()
-    if any(
-        tok in low_img
-        for tok in (
-            "rsrc.php",
-            "static.cdninstagram.com",
-            "static.xx.fbcdn.net",
-            "instagram_logo",
-            "threads-logo",
-            "/images/instagram",
-            "favicon",
-        )
-    ):
-        return True
-
-    low_title = (title or "").strip().lower()
-    if low_title in {
-        "instagram",
-        "log in • instagram",
-        "login • instagram",
-        "facebook",
-        "log in to facebook",
-        "log in or sign up to view",
-        "threads",
-        "x",
-        "sign up",
-    } or low_title.startswith(("log in", "login •")):
-        return True
-
-    return False
+    return _core_is_brand_logo_or_login_page(title, img_url)
 
 
 def _extract_og_image(url):
-    try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0"}
-        )
-        with _safe_open(req, timeout=8, check_dns=True, require_https=True) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if ctype.startswith("image/"):
-                ext = _IMAGE_MIME_TO_EXT.get(ctype.split(";", 1)[0].strip()) or "jpg"
-                return _make_image_info(resp.geturl(), ext=ext)
-            if "html" not in ctype:
-                return None
-            body = resp.read(512 * 1024).decode("utf-8", errors="replace")
-    except Exception:
-        return None
-
-    meta = parse_og_meta(body)
-
-    img_url = meta.get("og:image:secure_url") or meta.get("og:image") or meta.get("twitter:image")
-    if not img_url or not img_url.startswith("https://"):
-        return None
-
-    title = meta.get("og:title") or meta.get("twitter:title") or ""
-    if _is_brand_logo_or_login_page(title, img_url):
-        return None
-    width = int(meta["og:image:width"]) if (meta.get("og:image:width") or "").isdigit() else None
-    height = int(meta["og:image:height"]) if (meta.get("og:image:height") or "").isdigit() else None
-    return _make_image_info(
-        img_url,
-        title=title,
-        channel=detect_platform(url),
-        width=width,
-        height=height,
-    )
+    return _core_extract_og_image(url, open_url=_safe_open)
 
 
 def _extract_facebook_images(url):
@@ -1585,89 +1174,25 @@ def _normalize_playlist_entries(entries, playlist_title, source_url):
 def best_image_details(info):
     """Return (url, width, height) for the best uncropped full-ratio image."""
 
-    if not info:
-        return (None, None, None)
-
-    if info.get("image_url"):
-        return (info["image_url"], info.get("width"), info.get("height"))
-
-    def _score(item):
-        url = item.get("url") or ""
-        w = item.get("width") or 0
-        h = item.get("height") or 0
-        uncropped = 1 if not _is_cropped_thumb_url(url) else 0
-        return (uncropped, w * h, item.get("preference") or 0)
-
-    image_formats = [
-        f for f in info.get("formats", [])
-        if f.get("url") and (
-            (f.get("ext") or "").lower() in _DIRECT_IMAGE_EXTS
-            or f.get("vcodec") == "images"
-        )
-    ]
-    if image_formats:
-        best = max(image_formats, key=_score)
-        return (best.get("url"), best.get("width"), best.get("height"))
-
-    thumbs = [t for t in info.get("thumbnails", []) if t.get("url")]
-    if thumbs:
-        best = max(thumbs, key=_score)
-        return (best.get("url"), best.get("width"), best.get("height"))
-
-    return (info.get("thumbnail"), info.get("width"), info.get("height"))
+    return _core_best_image_details(info)
 
 
 def best_image_url(info):
     """Return the highest-resolution uncropped image URL found in info."""
 
-    return best_image_details(info)[0]
+    return _core_best_image_url(info)
 
 
 def is_image_only_info(info):
     """True when the fetched item is an image post without video streams."""
 
-    if not info:
-        return False
-    if info.get("_zardit_media_kind") == "image":
-        return True
-    return not available_qualities(info) and bool(best_image_url(info))
+    return _core_is_image_only_info(info, available_qualities)
 
 
 def image_format_options(info=None):
     """Return structured FormatOption objects for image downloads (without size estimates)."""
 
-    img_url = best_image_url(info)
-    url_ext = _image_ext_from_url(img_url or "") if img_url else None
-    info_ext = ((info or {}).get("ext") or "").lower()
-    if is_image_only_info(info) and info_ext in _DIRECT_IMAGE_EXTS:
-        source_ext = info_ext
-    elif url_ext in _DIRECT_IMAGE_EXTS:
-        source_ext = url_ext
-    elif info_ext in _DIRECT_IMAGE_EXTS:
-        source_ext = info_ext
-    else:
-        source_ext = "jpg"
-
-    options = []
-    for fmt in IMAGE_FORMATS:
-        badge, details = _IMAGE_FORMAT_META.get(fmt, ("", "Image"))
-        if fmt == ORIGINAL_IMAGE:
-            label = f"Original ({source_ext.upper()})"
-            details = f"{source_ext.upper()} · Native resolution (no conversion)"
-        else:
-            label = f"{fmt.upper()} Image"
-
-        options.append(
-            FormatOption(
-                value=fmt,
-                label=label,
-                badge=badge,
-                details=details,
-                size=None,
-            )
-        )
-
-    return options
+    return _core_image_format_options(info, available_qualities_fn=available_qualities)
 
 
 def _video_tag(selected, requested, clip=None):
@@ -2596,327 +2121,43 @@ def _process_subtitles_for_video(
 
 
 def _subprocess_creation_flags():
-    return {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+    return _core_subprocess_creation_flags()
 
 
 def _run_ffmpeg_cancellable(cmd, cancel):
     """Run an FFmpeg command while honouring cancel requests cleanly."""
 
-    if _is_cancelled(cancel):
-        raise DownloadCancelled()
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **_subprocess_creation_flags(),
-    )
-    try:
-        while True:
-            rc = proc.poll()
-            if rc is not None:
-                _, stderr = proc.communicate()
-                return rc, stderr or ""
-            if _is_cancelled(cancel):
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                raise DownloadCancelled()
-            time.sleep(0.15)
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        raise
+    return _core_run_ffmpeg_cancellable(cmd, cancel)
 
 
 def _ffprobe_media_details(media_path):
     """Inspect duration and stream presence via ffprobe, or None if unavailable."""
 
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin or not Path(media_path).is_file():
-        return None
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe_bin, "-v", "error",
-                "-show_entries", "format=duration:stream=codec_type,codec_name,duration",
-                "-of", "json", str(media_path),
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            **_subprocess_creation_flags(),
-        )
-        if proc.returncode != 0:
-            return None
-        payload = json.loads(proc.stdout or "{}")
-    except Exception:
-        return None
-
-    streams = payload.get("streams") or []
-    fmt = payload.get("format") or {}
-    has_video = any(s.get("codec_type") == "video" for s in streams)
-    has_audio = any(s.get("codec_type") == "audio" for s in streams)
-
-    dur = None
-    raw_dur = fmt.get("duration")
-    try:
-        if raw_dur is not None:
-            parsed = float(raw_dur)
-            if parsed > 0:
-                dur = parsed
-    except (TypeError, ValueError):
-        dur = None
-
-    if dur is None:
-        stream_durs = []
-        for s in streams:
-            try:
-                val = float(s.get("duration"))
-                if val > 0:
-                    stream_durs.append(val)
-            except (TypeError, ValueError):
-                continue
-        if stream_durs:
-            dur = max(stream_durs)
-
-    return {
-        "duration": dur,
-        "has_video": has_video,
-        "has_audio": has_audio,
-    }
+    return _core_ffprobe_media_details(media_path, which_fn=shutil.which)
 
 
 def _ffprobe_nearest_keyframe_before(video_path, target_sec):
     """Return the latest video keyframe PTS <= target_sec + 0.05s near target_sec, or None."""
 
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin or not Path(video_path).is_file():
-        return None
-    window_start = max(0.0, float(target_sec) - 20.0)
-    window_end = float(target_sec) + 1.0
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe_bin, "-v", "error",
-                "-read_intervals", f"{window_start:.3f}%{window_end:.3f}",
-                "-select_streams", "v:0",
-                "-show_entries", "packet=pts_time,flags",
-                "-of", "csv=p=0", str(video_path),
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            **_subprocess_creation_flags(),
-        )
-        if proc.returncode != 0:
-            return None
-        keyframes = []
-        for line in (proc.stdout or "").splitlines():
-            parts = line.strip().split(",")
-            if len(parts) < 2 or "K" not in parts[1]:
-                continue
-            try:
-                pts = float(parts[0])
-            except ValueError:
-                continue
-            if pts <= float(target_sec) + 0.05:
-                keyframes.append(pts)
-        return max(keyframes) if keyframes else None
-    except Exception:
-        return None
+    return _core_ffprobe_nearest_keyframe_before(video_path, target_sec, which_fn=shutil.which)
 
 
 def _verify_clipped_output(out_path, kind, expected_dur, expect_audio=None):
     """Verify clipped output file exists, is non-trivial, and has valid streams/duration."""
 
-    path = Path(out_path)
-    min_bytes = 1024 if kind == "video" else 256
-    if not path.is_file() or path.stat().st_size <= min_bytes:
-        return False
-
-    details = _ffprobe_media_details(path)
-    if details is None:
-        return True
-
-    if kind == "video":
-        if not details["has_video"]:
-            return False
-        if expect_audio is True and not details["has_audio"]:
-            return False
-    elif kind == "audio":
-        if not details["has_audio"]:
-            return False
-
-    actual_dur = details["duration"]
-    if actual_dur is None or actual_dur < min(0.25, expected_dur * 0.4):
-        return False
-    return True
+    return _core_verify_clipped_output(
+        out_path, kind, expected_dur, expect_audio=expect_audio, which_fn=shutil.which
+    )
 
 
 def _trim_media_with_ffmpeg(
     src_path, dest_path, clip, kind, setting, reporter, cancel
 ):
-    """Trim src_path to [clip.start_seconds, clip.end_seconds] into dest_path.
+    """Trim src_path to [clip.start_seconds, clip.end_seconds] into dest_path."""
 
-    Uses lossless stream copy when accurate (audio streams, start == 0, or
-    keyframe-aligned video start within 0.25s) and re-encodes video only when
-    mid-GOP trimming requires frame accuracy. Never overwrites an existing
-    valid dest_path.
-    """
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise DownloadError("FFmpeg is required to trim media clips.")
-    if _is_cancelled(cancel):
-        raise DownloadCancelled()
-
-    src = Path(src_path)
-    dest = Path(dest_path)
-    if not src.is_file() or src.stat().st_size == 0:
-        raise DownloadError("Downloaded media file is missing or empty.")
-
-    details = _ffprobe_media_details(src)
-    if details and details["duration"] is not None:
-        actual_dur = details["duration"]
-        if clip.start_seconds >= actual_dur:
-            raise DownloadError(
-                f"Start time ({clip.start_label}) exceeds media duration "
-                f"({format_clip_timestamp(int(actual_dur))})."
-            )
-        if clip.end_seconds > actual_dur + 1.0:
-            raise DownloadError(
-                f"End time ({clip.end_label}) exceeds media duration "
-                f"({format_clip_timestamp(int(actual_dur))})."
-            )
-
-    clip_dur = clip.duration_seconds
-    expect_audio = details["has_audio"] if details else None
-    tmp_out = dest.with_name(f"{dest.stem}.zardit_clip.tmp{dest.suffix}")
-    tmp_out.unlink(missing_ok=True)
-
-    try:
-        if kind == "audio":
-            reporter.stage(f"Clipping audio ({clip.start_label} → {clip.end_label})...")
-            copy_cmd = [
-                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", str(clip.start_seconds),
-                "-i", str(src),
-                "-t", str(clip_dur),
-                "-map", "0:a", "-map", "0:v?",
-                "-c", "copy",
-            ]
-            if dest.suffix.lower() == ".mp3":
-                copy_cmd.extend(["-id3v2_version", "3"])
-            else:
-                copy_cmd.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
-            copy_cmd.append(str(tmp_out))
-
-            rc, err = _run_ffmpeg_cancellable(copy_cmd, cancel)
-            if rc != 0 or not _verify_clipped_output(tmp_out, "audio", clip_dur):
-                tmp_out.unlink(missing_ok=True)
-                reenc_cmd = [
-                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                    "-ss", str(clip.start_seconds),
-                    "-i", str(src),
-                    "-t", str(clip_dur),
-                    "-map", "0:a", "-map", "0:v?",
-                ]
-                if dest.suffix.lower() == ".mp3":
-                    bitrate = setting if isinstance(setting, int) else 192
-                    reenc_cmd.extend(["-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-c:v", "copy", "-id3v2_version", "3"])
-                else:
-                    reenc_cmd.extend(["-c:a", "aac", "-b:a", "192k", "-vn", "-movflags", "+faststart"])
-                reenc_cmd.append(str(tmp_out))
-                rc, err = _run_ffmpeg_cancellable(reenc_cmd, cancel)
-                if rc != 0 or not _verify_clipped_output(tmp_out, "audio", clip_dur):
-                    tmp_out.unlink(missing_ok=True)
-                    detail = err.strip().splitlines()[-1][:180] if err.strip() else f"FFmpeg exited with code {rc}."
-                    raise DownloadError(f"Failed to trim audio clip: {detail}")
-        else:
-            if clip.start_seconds == 0:
-                can_stream_copy = True
-            else:
-                nearest_kf = _ffprobe_nearest_keyframe_before(src, float(clip.start_seconds))
-                can_stream_copy = (
-                    nearest_kf is not None
-                    and (float(clip.start_seconds) - nearest_kf) <= 0.25
-                )
-
-            copied_ok = False
-            if can_stream_copy:
-                reporter.stage(f"Clipping video ({clip.start_label} → {clip.end_label}, stream copy)...")
-                copy_cmd = [
-                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                    "-ss", str(clip.start_seconds),
-                    "-i", str(src),
-                    "-t", str(clip_dur),
-                    "-map", "0:v:0", "-map", "0:a?",
-                    "-c", "copy",
-                    "-avoid_negative_ts", "make_zero",
-                    "-movflags", "+faststart",
-                    str(tmp_out),
-                ]
-                rc, _ = _run_ffmpeg_cancellable(copy_cmd, cancel)
-                if rc == 0 and _verify_clipped_output(tmp_out, "video", clip_dur, expect_audio=expect_audio):
-                    copied_ok = True
-                else:
-                    tmp_out.unlink(missing_ok=True)
-
-            if not copied_ok:
-                reporter.stage(f"Clipping video ({clip.start_label} → {clip.end_label}, accurate re-encode)...")
-                encoders = [
-                    ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
-                    ["-c:v", "libopenh264", "-b:v", "4M", "-pix_fmt", "yuv420p"],
-                    ["-c:v", "mpeg4", "-q:v", "3"],
-                ]
-                encoded_ok = False
-                last_err = ""
-                for vcodec_args in encoders:
-                    tmp_out.unlink(missing_ok=True)
-                    reenc_cmd = [
-                        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                        "-ss", str(clip.start_seconds),
-                        "-i", str(src),
-                        "-t", str(clip_dur),
-                        "-map", "0:v:0", "-map", "0:a?",
-                        *vcodec_args,
-                        "-c:a", "aac", "-b:a", "192k",
-                        "-movflags", "+faststart",
-                        str(tmp_out),
-                    ]
-                    rc, err = _run_ffmpeg_cancellable(reenc_cmd, cancel)
-                    last_err = err
-                    if rc == 0 and _verify_clipped_output(tmp_out, "video", clip_dur, expect_audio=expect_audio):
-                        encoded_ok = True
-                        break
-                    tmp_out.unlink(missing_ok=True)
-                    low_err = err.lower()
-                    if "unknown encoder" not in low_err and "encoder not found" not in low_err and "not found" not in low_err:
-                        break
-
-                if not encoded_ok:
-                    detail = last_err.strip().splitlines()[-1][:180] if last_err.strip() else "FFmpeg clipping failed."
-                    raise DownloadError(f"Failed to trim video clip: {detail}")
-
-        if dest.exists():
-            raise DownloadError(f"Destination file already exists: {dest.name}")
-        os.replace(str(tmp_out), str(dest))
-        return dest
-    except BaseException:
-        tmp_out.unlink(missing_ok=True)
-        raise
+    return _core_trim_media_with_ffmpeg(
+        src_path, dest_path, clip, kind, setting, reporter, cancel, which_fn=shutil.which
+    )
 
 
 def _download(

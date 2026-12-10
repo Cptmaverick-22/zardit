@@ -25,6 +25,7 @@ import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonAvailability
 import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonManager
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
+import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
 import io.github.cptmaverick_22.zardit.downloader.SubtitleSelection
 import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
@@ -72,6 +73,8 @@ data class MainUiState(
     val selectedImageIndices: Set<Int> = emptySet(),
     val selectedPlaylistIndices: Set<Int> = emptySet(),
     val playlistRangeText: String = "",
+    val playlistRangeError: String? = null,
+    val restoredSelectionNote: String? = null,
     val existingDownloadPath: String? = null,
     val isUpdatingYtDlp: Boolean = false,
     val updateBanner: String? = null,
@@ -196,6 +199,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onUrlChanged(value: String) {
         if (value.isBlank()) {
+            persistCurrentSelection()
             DownloadService.resetState()
             _uiState.update {
                 it.copy(
@@ -210,6 +214,8 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     selectedPlaylistIndices = emptySet(),
                     selectedImageIndices = emptySet(),
                     playlistRangeText = "",
+                    playlistRangeError = null,
+                    restoredSelectionNote = null,
                 )
             }
         } else {
@@ -408,8 +414,9 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { state ->
             val updated = state.selectedImageIndices.toMutableSet()
             if (!updated.add(index)) updated.remove(index)
-            state.copy(selectedImageIndices = updated)
+            state.copy(selectedImageIndices = updated, restoredSelectionNote = null)
         }
+        persistCurrentSelection()
         checkDuplicateSelection()
     }
 
@@ -417,51 +424,165 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         val preview = _uiState.value.preview ?: return
         val total = maxOf(preview.carouselItems.size, preview.imageUrls.size)
         if (total == 0) return
-        _uiState.update { it.copy(selectedImageIndices = (0 until total).toSet()) }
+        _uiState.update { it.copy(selectedImageIndices = (0 until total).toSet(), restoredSelectionNote = null) }
+        persistCurrentSelection()
         checkDuplicateSelection()
     }
 
     fun selectNoneImages() {
-        _uiState.update { it.copy(selectedImageIndices = emptySet()) }
+        _uiState.update { it.copy(selectedImageIndices = emptySet(), restoredSelectionNote = null) }
         checkDuplicateSelection()
     }
 
     fun selectOnlyCarouselPhotos() {
         val items = _uiState.value.preview?.carouselItems ?: return
         val photoIndices = items.filter { it.isImage }.map { it.index }.toSet()
-        _uiState.update { it.copy(selectedImageIndices = photoIndices) }
+        _uiState.update { it.copy(selectedImageIndices = photoIndices, restoredSelectionNote = null) }
+        persistCurrentSelection()
         checkDuplicateSelection()
     }
 
     fun selectOnlyCarouselVideos() {
         val items = _uiState.value.preview?.carouselItems ?: return
         val videoIndices = items.filter { !it.isImage }.map { it.index }.toSet()
-        _uiState.update { it.copy(selectedImageIndices = videoIndices) }
+        _uiState.update { it.copy(selectedImageIndices = videoIndices, restoredSelectionNote = null) }
+        persistCurrentSelection()
         checkDuplicateSelection()
     }
 
     fun togglePlaylistIndex(index: Int) {
+        val total = _uiState.value.preview?.playlistEntries?.size ?: return
         DownloadService.resetState()
         _uiState.update { state ->
             val updated = state.selectedPlaylistIndices.toMutableSet()
             if (!updated.add(index)) updated.remove(index)
-            state.copy(selectedPlaylistIndices = updated)
+            state.copy(
+                selectedPlaylistIndices = updated,
+                playlistRangeText = ZarditParser.formatRangeSelection(updated, total),
+                playlistRangeError = null,
+                restoredSelectionNote = null,
+            )
         }
+        persistCurrentSelection()
     }
 
     fun selectAllPlaylist() {
         val total = _uiState.value.preview?.playlistEntries?.size ?: return
-        _uiState.update { it.copy(selectedPlaylistIndices = (1..total).toSet(), playlistRangeText = "") }
+        _uiState.update {
+            it.copy(
+                selectedPlaylistIndices = (1..total).toSet(),
+                playlistRangeText = "",
+                playlistRangeError = null,
+                restoredSelectionNote = null,
+            )
+        }
+        persistCurrentSelection()
     }
 
     fun selectNonePlaylist() {
-        _uiState.update { it.copy(selectedPlaylistIndices = emptySet(), playlistRangeText = "") }
+        _uiState.update {
+            it.copy(
+                selectedPlaylistIndices = emptySet(),
+                playlistRangeText = "",
+                playlistRangeError = null,
+                restoredSelectionNote = null,
+            )
+        }
     }
 
     fun onPlaylistRangeChanged(rangeText: String) {
         val total = _uiState.value.preview?.playlistEntries?.size ?: return
-        val parsed = ZarditEngine.parseRangeSelection(rangeText, total)
-        _uiState.update { it.copy(playlistRangeText = rangeText, selectedPlaylistIndices = parsed) }
+        val parsed = ZarditParser.parseStrictRangeSelection(rangeText, total)
+        if (parsed != null) {
+            _uiState.update {
+                it.copy(
+                    playlistRangeText = rangeText,
+                    selectedPlaylistIndices = parsed,
+                    playlistRangeError = null,
+                    restoredSelectionNote = null,
+                )
+            }
+            if (rangeText.isBlank()) {
+                persistCurrentSelection()
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    playlistRangeText = rangeText,
+                    playlistRangeError = "Use numbers 1-$total, e.g. 1-3, 5",
+                    restoredSelectionNote = null,
+                )
+            }
+        }
+    }
+
+    private fun persistCurrentSelection() {
+        val state = _uiState.value
+        val preview = state.preview ?: return
+        if (preview.isPlaylist && preview.playlistEntries.size > 1) {
+            val total = preview.playlistEntries.size
+            val key = ZarditParser.selectionUrlKey(preview.url, isPlaylist = true)
+            if (key.isEmpty()) return
+            if (state.playlistRangeError != null) return
+            val rangeText = state.playlistRangeText.trim()
+            if (rangeText.isNotEmpty() && ZarditParser.parseStrictRangeSelection(rangeText, total) == null) return
+            val selected = state.selectedPlaylistIndices.filter { it in 1..total }.distinct().sorted()
+            if (selected.isEmpty()) return
+            if (selected.size == total && rangeText.isEmpty()) {
+                prefs.clearPlaylistSelection(key)
+                return
+            }
+            val ids = selected.mapNotNull { idx ->
+                preview.playlistEntries.getOrNull(idx - 1)?.id?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val distinctIds = if (ids.size == selected.size) ids else emptyList()
+            prefs.savePlaylistSelection(
+                key,
+                SavedSelectionEntry(
+                    kind = "playlist",
+                    range = rangeText,
+                    indices = selected,
+                    itemIds = distinctIds,
+                    total = total,
+                    updatedAtSec = System.currentTimeMillis() / 1000L,
+                ),
+            )
+            return
+        }
+
+        val carouselTotal = if (preview.carouselItems.isNotEmpty()) preview.carouselItems.size else preview.imageUrls.size
+        if (!preview.isPlaylist && carouselTotal > 1) {
+            val key = ZarditParser.selectionUrlKey(preview.url, isPlaylist = false)
+            if (key.isEmpty()) return
+            val oneBased = state.selectedImageIndices
+                .map { it + 1 }
+                .filter { it in 1..carouselTotal }
+                .distinct()
+                .sorted()
+            if (oneBased.isEmpty()) return
+            if (oneBased.size == carouselTotal) {
+                prefs.clearPlaylistSelection(key)
+                return
+            }
+            val ids = if (preview.carouselItems.isNotEmpty()) {
+                oneBased.mapNotNull { idx ->
+                    preview.carouselItems.getOrNull(idx - 1)?.id?.trim()?.takeIf { it.isNotEmpty() }
+                }.let { list -> if (list.size == oneBased.size) list else emptyList() }
+            } else {
+                emptyList()
+            }
+            prefs.savePlaylistSelection(
+                key,
+                SavedSelectionEntry(
+                    kind = "carousel",
+                    range = ZarditParser.formatRangeSelection(oneBased.toSet(), carouselTotal),
+                    indices = oneBased,
+                    itemIds = ids,
+                    total = carouselTotal,
+                    updatedAtSec = System.currentTimeMillis() / 1000L,
+                ),
+            )
+        }
     }
 
     fun dismissUpdateBanner() {
@@ -512,6 +633,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
+        persistCurrentSelection()
         DownloadService.resetState()
         _uiState.update {
             it.copy(
@@ -549,6 +671,53 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         preview.imageUrls.indices.toSet()
                     }
+
+                    var resolvedPlaylistIndices = allPlaylistIndices
+                    var resolvedPlaylistRange = ""
+                    var resolvedItemSelection = initialItemSelection
+                    var restoredNote: String? = null
+
+                    if (preview.isPlaylist && preview.playlistEntries.size > 1) {
+                        val key = ZarditParser.selectionUrlKey(preview.url, isPlaylist = true)
+                        val saved = if (key.isNotEmpty()) prefs.getPlaylistSelection(key) else null
+                        val restored = ZarditParser.resolveRestoredSelection(
+                            saved = saved,
+                            total = preview.playlistEntries.size,
+                            entryIds = preview.playlistEntries.map { it.id },
+                            expectedKind = "playlist",
+                        )
+                        if (restored != null) {
+                            resolvedPlaylistIndices = restored.indices.toSet()
+                            resolvedPlaylistRange = restored.rangeText
+                            restoredNote = "Restored previous selection (${restored.indices.size}/${preview.playlistEntries.size})"
+                        }
+                    } else {
+                        val carouselTotal = if (preview.carouselItems.isNotEmpty()) {
+                            preview.carouselItems.size
+                        } else {
+                            preview.imageUrls.size
+                        }
+                        if (carouselTotal > 1) {
+                            val key = ZarditParser.selectionUrlKey(preview.url, isPlaylist = false)
+                            val saved = if (key.isNotEmpty()) prefs.getPlaylistSelection(key) else null
+                            val entryIds = if (preview.carouselItems.isNotEmpty()) {
+                                preview.carouselItems.map { it.id }
+                            } else {
+                                emptyList()
+                            }
+                            val restored = ZarditParser.resolveRestoredSelection(
+                                saved = saved,
+                                total = carouselTotal,
+                                entryIds = entryIds,
+                                expectedKind = "carousel",
+                            )
+                            if (restored != null) {
+                                resolvedItemSelection = restored.indices.map { it - 1 }.toSet()
+                                restoredNote = "Restored previous selection (${restored.indices.size}/$carouselTotal)"
+                            }
+                        }
+                    }
+
                     _uiState.update {
                         it.copy(
                             isFetching = false,
@@ -564,9 +733,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                             clipEndText = "",
                             clipValidationError = null,
                             validClipRange = null,
-                            selectedImageIndices = initialItemSelection,
-                            selectedPlaylistIndices = allPlaylistIndices,
-                            playlistRangeText = "",
+                            selectedImageIndices = resolvedItemSelection,
+                            selectedPlaylistIndices = resolvedPlaylistIndices,
+                            playlistRangeText = resolvedPlaylistRange,
+                            playlistRangeError = null,
+                            restoredSelectionNote = restoredNote,
                             fetchError = null,
                         )
                     }
@@ -596,6 +767,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         val treeUri = prefs.getTreeUri()
 
         if (preview.carouselItems.isNotEmpty()) {
+            persistCurrentSelection()
             val selectedItems = preview.carouselItems.filter { it.index in current.selectedImageIndices }
             if (selectedItems.isEmpty()) {
                 duplicateCheckJob?.cancel()
@@ -772,6 +944,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             (ZarditParser.detectPlatformName(preview.url) == "Facebook" && current.isFacebookConnected)
 
         if (preview.carouselItems.isNotEmpty()) {
+            persistCurrentSelection()
             val selectedItems = preview.carouselItems.filter { it.index in current.selectedImageIndices }
                 .let { list ->
                     when (current.downloadMode) {
@@ -839,6 +1012,8 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         if (preview.isPlaylist) {
+            if (current.playlistRangeError != null) return
+            persistCurrentSelection()
             val selected = preview.playlistEntries.filter { it.index in current.selectedPlaylistIndices }
             if (selected.isEmpty()) return
             if (current.downloadMode == DownloadMode.IMAGE) {
@@ -881,6 +1056,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         if (current.downloadMode == DownloadMode.IMAGE && preview.imageUrls.size > 1) {
+            persistCurrentSelection()
             val selectedIdxs = current.selectedImageIndices.sorted().filter { it in preview.imageUrls.indices }
             if (selectedIdxs.isEmpty()) return
             DownloadService.start(
@@ -1360,6 +1536,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 },
             )
         }
+    }
+
+    override fun onCleared() {
+        persistCurrentSelection()
+        super.onCleared()
     }
 
     private fun parseDurationSeconds(text: String): Int {

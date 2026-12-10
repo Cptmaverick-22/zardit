@@ -1355,6 +1355,13 @@ private fun HomeTab(
                                 TextButton(onClick = onSelectNoneImages, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("None") }
                             }
                         }
+                        ui.restoredSelectionNote?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1495,10 +1502,20 @@ private fun HomeTab(
                             }
                         }
 
+                        ui.restoredSelectionNote?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+
                         OutlinedTextField(
                             value = ui.playlistRangeText,
                             onValueChange = onPlaylistRangeChanged,
                             label = { Text("Range (e.g. 1-3, 5)") },
+                            isError = ui.playlistRangeError != null,
+                            supportingText = ui.playlistRangeError?.let { err -> { Text(err) } },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),

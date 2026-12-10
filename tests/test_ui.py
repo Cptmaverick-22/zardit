@@ -2337,6 +2337,68 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertEqual(self.window.clip_end_input.text(), "")
         self.assertEqual(self.window.clip_summary_label.text(), "Full length")
 
+    def test_playlist_and_carousel_selection_memory_and_safety(self):
+        pl_url = "https://www.youtube.com/playlist?list=PL_TEST_MEM"
+        entries = [
+            {"id": f"vid_{i}", "title": f"Episode {i}", "url": f"https://www.youtube.com/watch?v=vid_{i}"}
+            for i in range(1, 6)
+        ]
+        playlist = downloader.PlaylistInfo(title="Mem Playlist", entries=entries)
+
+        self.window.url = pl_url
+        self.window.on_fetched(("playlist", playlist, None))
+        self.assertEqual(self.window.checked_count(), 5)
+
+        # Edit range to partial selection and finish edit
+        self.window.range_input.setText("1-2, 4")
+        self.window.on_range_edited("1-2, 4")
+        self.window._save_current_playlist_selection()
+        self.assertEqual(self.window.checked_count(), 3)
+
+        # Re-fetch same playlist via watch?v=...&list=... -> restores 1-2, 4 and shows cue
+        self.window.url = "https://m.youtube.com/watch?v=vid_1&list=PL_TEST_MEM&si=track"
+        self.window.on_fetched(("playlist", playlist, None))
+        self.assertEqual(self.window.checked_count(), 3)
+        self.assertEqual(self.window.range_input.text(), "1-2, 4")
+        self.assertIn("Restored previous selection (3 of 5)", self.window.status_label.text())
+
+        # Selecting None does NOT overwrite saved selection with 0 items
+        self.window.select_no_videos()
+        self.assertEqual(self.window.checked_count(), 0)
+        self.window.on_fetched(("playlist", playlist, None))
+        self.assertEqual(self.window.checked_count(), 3)
+
+        # Selecting All clears saved entry so next fetch starts with all checked
+        self.window.select_all_videos()
+        self.assertEqual(self.window.checked_count(), 5)
+        self.window.on_fetched(("playlist", playlist, None))
+        self.assertEqual(self.window.checked_count(), 5)
+        self.assertEqual(self.window.range_input.text(), "")
+        self.assertTrue(self.window.status_banner.isHidden())
+
+        # Carousel selection persists across window instances
+        carousel_url = "https://www.instagram.com/p/C_MEM_123/?igsh=abc"
+        carousel = downloader.PlaylistInfo(
+            title="IG Carousel",
+            entries=[
+                {"id": "C_MEM_123_1", "title": "Slide 1", "_zardit_media_kind": "image", "image_url": "https://cdn.example.com/1.jpg"},
+                {"id": "C_MEM_123_2", "title": "Slide 2", "_zardit_media_kind": "image", "image_url": "https://cdn.example.com/2.jpg"},
+                {"id": "C_MEM_123_3", "title": "Slide 3", "_zardit_media_kind": "image", "image_url": "https://cdn.example.com/3.jpg"},
+            ],
+        )
+        self.window.url = carousel_url
+        self.window.on_fetched(("playlist", carousel, None))
+        self.window.playlist_list.item(1).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual(self.window.checked_count(), 2)
+        self.assertEqual(self.window.range_input.text(), "1, 3")
+
+        new_win = gui.MainWindow()
+        self.addCleanup(new_win.close)
+        new_win.url = "https://instagram.com/p/C_MEM_123"
+        new_win.on_fetched(("playlist", carousel, None))
+        self.assertEqual(new_win.checked_count(), 2)
+        self.assertEqual(new_win.range_input.text(), "1, 3")
+
 
 class TerminalUiTests(unittest.TestCase):
     def setUp(self):

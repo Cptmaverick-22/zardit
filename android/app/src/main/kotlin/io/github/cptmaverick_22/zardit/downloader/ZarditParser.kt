@@ -4,7 +4,24 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
+
+data class SavedSelectionEntry(
+    val kind: String,
+    val range: String,
+    val indices: List<Int>,
+    val itemIds: List<String>,
+    val total: Int,
+    val updatedAtSec: Long,
+)
+
+data class RestoredSelectionResult(
+    val indices: List<Int>,
+    val rangeText: String,
+)
 
 data class ParsedDashManifest(
     val videoOptions: List<VideoOption>,
@@ -1473,5 +1490,269 @@ object ZarditParser {
         }
 
         return if (kept.isEmpty()) "" else kept.joinToString("\n\n") + "\n"
+    }
+
+    private val selectionTrackingParams = setOf(
+        "si", "pp", "feature", "igsh", "ig_rid", "xmt", "slof", "fbclid",
+    )
+
+    private val knownSelectionHosts = listOf(
+        "youtube.com", "youtu.be",
+        "instagram.com", "instagr.am",
+        "facebook.com", "fb.watch", "fb.com",
+        "twitter.com", "x.com",
+        "threads.net", "threads.com",
+    )
+
+    private fun hostMatchesDomain(hostname: String, domain: String): Boolean =
+        hostname == domain || hostname.endsWith(".$domain")
+
+    private fun normalizeSelectionHost(hostname: String?): String {
+        var host = (hostname ?: "").trim().lowercase(Locale.US).trimEnd('.')
+        for (prefix in listOf("www.", "m.", "mobile.")) {
+            if (host.startsWith(prefix)) {
+                val remainder = host.removePrefix(prefix)
+                if (knownSelectionHosts.any { hostMatchesDomain(remainder, it) }) {
+                    host = remainder
+                    break
+                }
+            }
+        }
+        return when (host) {
+            "threads.net" -> "threads.com"
+            "twitter.com" -> "x.com"
+            else -> host
+        }
+    }
+
+    private fun parseQueryPairs(rawQuery: String?): List<Pair<String, String>> {
+        if (rawQuery.isNullOrEmpty()) return emptyList()
+        return rawQuery.split("&").mapNotNull { token ->
+            if (token.isEmpty()) return@mapNotNull null
+            val idx = token.indexOf('=')
+            val rawKey = if (idx >= 0) token.substring(0, idx) else token
+            val rawVal = if (idx >= 0) token.substring(idx + 1) else ""
+            val key = runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrElse { rawKey }
+            val value = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrElse { rawVal }
+            key to value
+        }
+    }
+
+    fun canonicalSelectionUrl(url: String, isPlaylist: Boolean = false): String {
+        val raw = url.trim()
+        if (raw.isEmpty() || !isSafePublicUrl(raw)) return ""
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return ""
+        val host = normalizeSelectionHost(uri.host)
+        if (host.isEmpty()) return ""
+
+        val queryPairs = parseQueryPairs(uri.rawQuery)
+        if (isPlaylist && (hostMatchesDomain(host, "youtube.com") || hostMatchesDomain(host, "youtu.be"))) {
+            val lid = queryPairs.firstOrNull { it.first == "list" }?.second?.trim().orEmpty()
+            if (lid.isNotEmpty() && !(lid.startsWith("RD") && !lid.startsWith("RDCLAK"))) {
+                return "https://youtube.com/playlist?list=${URLEncoder.encode(lid, "UTF-8")}"
+            }
+        }
+
+        var scheme = (uri.scheme ?: "").lowercase(Locale.US)
+        if (scheme == "http" && knownSelectionHosts.any { hostMatchesDomain(host, it) }) {
+            scheme = "https"
+        }
+
+        val netloc = if (uri.port > 0) "$host:${uri.port}" else host
+        val rawPath = uri.rawPath ?: ""
+        val path = if (rawPath.isEmpty() || rawPath == "/") "" else rawPath.trimEnd('/')
+
+        val keptParams = queryPairs
+            .filter { (k, _) ->
+                val kl = k.lowercase(Locale.US)
+                kl !in selectionTrackingParams && !kl.startsWith("utm_")
+            }
+            .sortedWith(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
+
+        val query = if (keptParams.isEmpty()) {
+            ""
+        } else {
+            keptParams.joinToString("&") { (k, v) ->
+                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+            }
+        }
+
+        return buildString {
+            append(scheme).append("://").append(netloc).append(path)
+            if (query.isNotEmpty()) append("?").append(query)
+        }
+    }
+
+    fun selectionUrlKey(url: String, isPlaylist: Boolean = false): String {
+        val canonical = canonicalSelectionUrl(url, isPlaylist = isPlaylist)
+        if (canonical.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.take(16).joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    fun formatRangeSelection(indices: Set<Int>, total: Int): String {
+        if (total <= 0) return ""
+        val sorted = indices.filter { it in 1..total }.distinct().sorted()
+        if (sorted.isEmpty() || sorted.size == total) return ""
+        val parts = mutableListOf<String>()
+        var start = sorted[0]
+        var end = sorted[0]
+        for (n in sorted.drop(1)) {
+            if (n == end + 1) {
+                end = n
+            } else {
+                parts += if (start == end) start.toString() else "$start-$end"
+                start = n
+                end = n
+            }
+        }
+        parts += if (start == end) start.toString() else "$start-$end"
+        return parts.joinToString(", ")
+    }
+
+    fun parseStrictRangeSelection(input: String, total: Int): Set<Int>? {
+        if (total <= 0) return null
+        val text = input.trim()
+        if (text.isEmpty()) return (1..total).toSet()
+        val result = linkedSetOf<Int>()
+        for (rawPart in text.split(",")) {
+            val part = rawPart.trim()
+            if (part.isEmpty()) continue
+            val bounds = if ("-" in part) part.split("-", limit = 2) else null
+            val start: Int
+            val end: Int
+            if (bounds != null) {
+                val left = bounds[0].trim()
+                val right = bounds[1].trim()
+                start = if (left.isEmpty()) 1 else (left.toIntOrNull() ?: return null)
+                end = if (right.isEmpty()) total else (right.toIntOrNull() ?: return null)
+            } else {
+                val single = part.toIntOrNull() ?: return null
+                start = single
+                end = single
+            }
+            if (start < 1 || start > total || start > end) return null
+            for (i in start..minOf(end, total)) result.add(i)
+        }
+        return result.ifEmpty { null }
+    }
+
+    private fun hasOpenEndedRange(rangeText: String): Boolean =
+        rangeText.split(",").any { raw ->
+            val p = raw.trim()
+            p.isNotEmpty() && "-" in p && (p.startsWith("-") || p.endsWith("-"))
+        }
+
+    fun resolveRestoredSelection(
+        saved: SavedSelectionEntry?,
+        total: Int,
+        entryIds: List<String>,
+        expectedKind: String = "",
+    ): RestoredSelectionResult? {
+        if (saved == null || total <= 1) return null
+        val savedKind = saved.kind.trim()
+        if (expectedKind.isNotEmpty() && savedKind.isNotEmpty() && savedKind != expectedKind) {
+            return null
+        }
+
+        val savedRange = saved.range.trim()
+        if (savedRange.isNotEmpty() && hasOpenEndedRange(savedRange)) {
+            val parsed = parseStrictRangeSelection(savedRange, total) ?: return null
+            if (parsed.isEmpty() || parsed.size >= total) return null
+            return RestoredSelectionResult(indices = parsed.sorted(), rangeText = savedRange)
+        }
+
+        val cleanEntryIds = entryIds.map { it.trim() }
+        val hasDistinctIds = cleanEntryIds.size == total &&
+            cleanEntryIds.all { it.isNotEmpty() } &&
+            cleanEntryIds.toSet().size == total
+
+        val cleanSavedIds = saved.itemIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanSavedIds.isNotEmpty() && hasDistinctIds) {
+            val idToIndex = cleanEntryIds.mapIndexed { idx, eid -> eid to (idx + 1) }.toMap()
+            val matched = cleanSavedIds.mapNotNull { idToIndex[it] }.distinct().sorted()
+            if (matched.isEmpty() || matched.size >= total) return null
+            val parsedSaved = if (savedRange.isNotEmpty()) parseStrictRangeSelection(savedRange, total) else null
+            val displayRange = if (savedRange.isNotEmpty() && parsedSaved == matched.toSet()) {
+                savedRange
+            } else {
+                formatRangeSelection(matched.toSet(), total)
+            }
+            return RestoredSelectionResult(indices = matched, rangeText = displayRange)
+        }
+
+        if (saved.total != total) return null
+
+        if (savedRange.isNotEmpty()) {
+            val parsed = parseStrictRangeSelection(savedRange, total) ?: return null
+            if (parsed.isEmpty() || parsed.size >= total) return null
+            return RestoredSelectionResult(indices = parsed.sorted(), rangeText = savedRange)
+        }
+
+        val validIndices = saved.indices.filter { it in 1..total }.distinct().sorted()
+        if (validIndices.isEmpty() || validIndices.size >= total) return null
+        return RestoredSelectionResult(
+            indices = validIndices,
+            rangeText = formatRangeSelection(validIndices.toSet(), total),
+        )
+    }
+
+    const val MAX_SAVED_SELECTIONS = 50
+
+    fun encodeSavedSelections(entries: Map<String, SavedSelectionEntry>): String {
+        if (entries.isEmpty()) return ""
+        val pruned = entries.entries
+            .filter { (k, _) -> k.isNotBlank() }
+            .sortedBy { it.value.updatedAtSec }
+            .takeLast(MAX_SAVED_SELECTIONS)
+        return pruned.joinToString("\n") { (key, entry) ->
+            val encRange = URLEncoder.encode(entry.range, "UTF-8")
+            val idxCsv = entry.indices.joinToString(",")
+            val idsCsv = entry.itemIds.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
+            listOf(
+                key.trim(),
+                entry.kind.trim(),
+                entry.total.toString(),
+                entry.updatedAtSec.toString(),
+                encRange,
+                idxCsv,
+                idsCsv,
+            ).joinToString("\t")
+        }
+    }
+
+    fun decodeSavedSelections(raw: String?): MutableMap<String, SavedSelectionEntry> {
+        val result = linkedMapOf<String, SavedSelectionEntry>()
+        if (raw.isNullOrBlank()) return result
+        raw.lineSequence().forEach { line ->
+            if (line.isBlank()) return@forEach
+            val cols = line.split("\t")
+            if (cols.size < 7) return@forEach
+            val key = cols[0].trim()
+            val kind = cols[1].trim()
+            val total = cols[2].toIntOrNull() ?: return@forEach
+            val updatedAt = cols[3].toLongOrNull() ?: return@forEach
+            if (key.isEmpty() || total <= 1) return@forEach
+            val range = runCatching { URLDecoder.decode(cols[4], "UTF-8") }.getOrElse { "" }
+            val indices = cols[5].split(",").mapNotNull { it.trim().toIntOrNull() }
+            val itemIds = if (cols[6].isEmpty()) {
+                emptyList()
+            } else {
+                cols[6].split(",").mapNotNull { tok ->
+                    if (tok.isEmpty()) null
+                    else runCatching { URLDecoder.decode(tok, "UTF-8") }.getOrNull()?.takeIf { it.isNotEmpty() }
+                }
+            }
+            result[key] = SavedSelectionEntry(
+                kind = kind,
+                range = range,
+                indices = indices,
+                itemIds = itemIds,
+                total = total,
+                updatedAtSec = updatedAt,
+            )
+        }
+        return result
     }
 }

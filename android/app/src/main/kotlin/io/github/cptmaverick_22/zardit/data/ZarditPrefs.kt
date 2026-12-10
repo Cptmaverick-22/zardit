@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
+import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
+import io.github.cptmaverick_22.zardit.downloader.ZarditParser
 
 class ZarditPrefs(context: Context) {
     private val appContext = context.applicationContext
@@ -91,6 +93,33 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putString(KEY_DISMISSED_VERSION, version).apply()
     }
 
+    @Synchronized
+    fun getPlaylistSelection(urlKey: String): SavedSelectionEntry? {
+        if (urlKey.isBlank()) return null
+        val map = ZarditParser.decodeSavedSelections(prefs.getString(KEY_PLAYLIST_SELECTIONS, ""))
+        return map[urlKey.trim()]
+    }
+
+    @Synchronized
+    fun savePlaylistSelection(urlKey: String, entry: SavedSelectionEntry) {
+        if (urlKey.isBlank()) return
+        val cleanKey = urlKey.trim()
+        val map = ZarditParser.decodeSavedSelections(prefs.getString(KEY_PLAYLIST_SELECTIONS, ""))
+        map.remove(cleanKey)
+        map[cleanKey] = entry.copy(updatedAtSec = System.currentTimeMillis() / 1000L)
+        prefs.edit().putString(KEY_PLAYLIST_SELECTIONS, ZarditParser.encodeSavedSelections(map)).apply()
+    }
+
+    @Synchronized
+    fun clearPlaylistSelection(urlKey: String) {
+        if (urlKey.isBlank()) return
+        val cleanKey = urlKey.trim()
+        val map = ZarditParser.decodeSavedSelections(prefs.getString(KEY_PLAYLIST_SELECTIONS, ""))
+        if (map.remove(cleanKey) != null) {
+            prefs.edit().putString(KEY_PLAYLIST_SELECTIONS, ZarditParser.encodeSavedSelections(map)).apply()
+        }
+    }
+
     companion object {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_DOCK_STYLE = "dock_style"
@@ -102,5 +131,6 @@ class ZarditPrefs(context: Context) {
         private const val KEY_INSTALLED_APK_SHA = "installed_apk_sha256"
         private const val KEY_DISMISSED_APK_SHA = "dismissed_apk_sha256"
         private const val KEY_DISMISSED_VERSION = "dismissed_app_version"
+        private const val KEY_PLAYLIST_SELECTIONS = "playlist_selections"
     }
 }

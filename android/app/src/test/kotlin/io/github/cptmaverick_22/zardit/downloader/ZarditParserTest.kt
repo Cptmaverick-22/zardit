@@ -521,4 +521,183 @@ class ZarditParserTest {
             ZarditParser.trimSrtToRange(srt, 10, 20),
         )
     }
+
+    @Test
+    fun selectionUrlKey_rangeSync_andSavedSelectionCodecAndRestore_behaveConsistently() {
+        val plA = "https://www.youtube.com/playlist?list=PL999&si=track"
+        val plB = "https://m.youtube.com/watch?v=x1&list=PL999&index=2&feature=share"
+        assertEquals("https://youtube.com/playlist?list=PL999", ZarditParser.canonicalSelectionUrl(plA, isPlaylist = true))
+        assertEquals(ZarditParser.selectionUrlKey(plA, isPlaylist = true), ZarditParser.selectionUrlKey(plB, isPlaylist = true))
+        val key = ZarditParser.selectionUrlKey(plA, isPlaylist = true)
+        assertEquals(32, key.length)
+        assertFalse(key.contains("PL999"))
+
+        assertEquals(
+            ZarditParser.selectionUrlKey("http://www.threads.net/@u/post/C1/?xmt=1"),
+            ZarditParser.selectionUrlKey("https://threads.com/@u/post/C1"),
+        )
+        assertEquals("", ZarditParser.selectionUrlKey("http://127.0.0.1/pl"))
+
+        // Range formatting & strict parsing parity
+        assertEquals("1-3, 5", ZarditParser.formatRangeSelection(setOf(1, 2, 3, 5), 6))
+        assertEquals("", ZarditParser.formatRangeSelection(setOf(1, 2, 3), 3))
+        assertEquals(setOf(1, 2, 3, 5), ZarditParser.parseStrictRangeSelection("1-3, 5", 6))
+        assertEquals(setOf(5, 6), ZarditParser.parseStrictRangeSelection("5-99", 6))
+        assertNull(ZarditParser.parseStrictRangeSelection("abc", 6))
+        assertNull(ZarditParser.parseStrictRangeSelection("7-9", 6))
+        assertNull(ZarditParser.parseStrictRangeSelection("5-2", 6))
+
+        // Codec round-trip & 50-entry LRU cap
+        val entries = linkedMapOf<String, SavedSelectionEntry>()
+        for (i in 1..55) {
+            entries["key_$i"] = SavedSelectionEntry(
+                kind = "playlist",
+                range = "1, 3",
+                indices = listOf(1, 3),
+                itemIds = listOf("id\t$i", "id,$i"),
+                total = 5,
+                updatedAtSec = i.toLong(),
+            )
+        }
+        val encoded = ZarditParser.encodeSavedSelections(entries)
+        val decoded = ZarditParser.decodeSavedSelections(encoded)
+        assertEquals(50, decoded.size)
+        assertNull(decoded["key_1"])
+        assertEquals(listOf("id\t55", "id,55"), decoded["key_55"]?.itemIds)
+
+        // Safe restoration: ID shift, zero-match abort, open-ended range, ID-less guard
+        val saved = SavedSelectionEntry(
+            kind = "playlist",
+            range = "1, 3",
+            indices = listOf(1, 3),
+            itemIds = listOf("v1", "v3"),
+            total = 4,
+            updatedAtSec = 100L,
+        )
+        val shifted = ZarditParser.resolveRestoredSelection(
+            saved = saved,
+            total = 5,
+            entryIds = listOf("v0", "v1", "v2", "v3", "v4"),
+            expectedKind = "playlist",
+        )
+        assertEquals(RestoredSelectionResult(listOf(2, 4), "2, 4"), shifted)
+
+        assertNull(
+            ZarditParser.resolveRestoredSelection(
+                saved = saved,
+                total = 3,
+                entryIds = listOf("x1", "x2", "x3"),
+                expectedKind = "playlist",
+            ),
+        )
+
+        val openSaved = saved.copy(range = "4-", indices = listOf(4, 5), itemIds = listOf("v4", "v5"), total = 5)
+        assertEquals(
+            RestoredSelectionResult(listOf(4, 5, 6, 7), "4-"),
+            ZarditParser.resolveRestoredSelection(
+                saved = openSaved,
+                total = 7,
+                entryIds = listOf("v1", "v2", "v3", "v4", "v5", "v6", "v7"),
+                expectedKind = "playlist",
+            ),
+        )
+
+        val carouselSaved = SavedSelectionEntry("carousel", "1, 3", listOf(1, 3), emptyList(), total = 4, updatedAtSec = 100L)
+        assertEquals(
+            RestoredSelectionResult(listOf(1, 3), "1, 3"),
+            ZarditParser.resolveRestoredSelection(carouselSaved, total = 4, entryIds = emptyList(), expectedKind = "carousel"),
+        )
+        assertNull(ZarditParser.resolveRestoredSelection(carouselSaved, total = 5, entryIds = emptyList(), expectedKind = "carousel"))
+        assertNull(ZarditParser.resolveRestoredSelection(carouselSaved, total = 4, entryIds = emptyList(), expectedKind = "playlist"))
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun sharedParserFixtures_matchPythonRulesExactly() {
+        val data = SharedFixtureLoader.loadSharedParserFixture()
+
+        val sanitizeCases = data["sanitize_title"] as List<Map<String, Any?>>
+        for (case in sanitizeCases) {
+            val expected = (case["expected_kotlin_safe_chars"] ?: case["expected_common"]) as String
+            val fallback = (case["fallback"] as? String) ?: "Zardit"
+            assertEquals(expected, ZarditParser.sanitizeTitle(case["raw"] as String, fallback))
+        }
+
+        val dupCases = data["duplicate_matching"] as List<Map<String, Any?>>
+        for (case in dupCases) {
+            assertEquals(
+                case["expected"] as Boolean,
+                ZarditParser.matchesExistingDownloadName(
+                    fileName = case["file_name"] as String,
+                    mediaId = case["media_id"] as String,
+                    qualityTag = case["quality_tag"] as String,
+                    extension = case["ext"] as String,
+                ),
+            )
+        }
+
+        fun toSubMap(raw: Map<String, Any?>): Map<String, List<RawSubtitleFormat>> =
+            raw.mapValues { (_, v) ->
+                (v as List<Map<String, Any?>>).map { fmt ->
+                    RawSubtitleFormat(
+                        ext = fmt["ext"] as String,
+                        url = fmt["url"] as? String,
+                        protocol = fmt["protocol"] as? String,
+                    )
+                }
+            }
+
+        val subCases = data["subtitle_filtering"] as List<Map<String, Any?>>
+        for (case in subCases) {
+            val tracks = ZarditParser.extractSubtitleTracks(
+                manualSubs = toSubMap(case["subtitles"] as Map<String, Any?>),
+                autoCaptions = toSubMap(case["automatic_captions"] as Map<String, Any?>),
+            )
+            val got = tracks.map { mapOf("lang" to it.lang, "is_auto" to it.isAuto) }
+            assertEquals(case["expected"], got)
+        }
+
+        val keyCases = data["selection_url_keys"] as List<Map<String, Any?>>
+        for (case in keyCases) {
+            val url = case["url"] as String
+            val isPlaylist = case["is_playlist"] as Boolean
+            assertEquals(case["expected_canonical"] as String, ZarditParser.canonicalSelectionUrl(url, isPlaylist))
+            assertEquals(case["expected_key"] as String, ZarditParser.selectionUrlKey(url, isPlaylist))
+        }
+
+        val clipCases = data["clip_ranges"] as List<Map<String, Any?>>
+        for (case in clipCases) {
+            val res = ZarditParser.validateClipRange(
+                case["start"] as String,
+                case["end"] as String,
+                (case["duration"] as? Number)?.toInt(),
+            )
+            if (case["ok"] as Boolean) {
+                assertNull(res.error)
+                if (case["is_empty"] as? Boolean == true) {
+                    assertNull(res.range)
+                } else {
+                    assertNotNull(res.range)
+                    assertEquals((case["start_seconds"] as Number).toInt(), res.range?.startSeconds)
+                    assertEquals((case["end_seconds"] as Number).toInt(), res.range?.endSeconds)
+                    assertEquals(case["file_tag"] as String, res.range?.fileTag)
+                }
+            } else {
+                assertNotNull(res.error)
+                assertNull(res.range)
+            }
+        }
+
+        val srtCases = data["srt_trimming"] as List<Map<String, Any?>>
+        for (case in srtCases) {
+            assertEquals(
+                case["expected"] as String,
+                ZarditParser.trimSrtToRange(
+                    case["srt"] as String,
+                    (case["start_seconds"] as Number).toInt(),
+                    (case["end_seconds"] as Number).toInt(),
+                ),
+            )
+        }
+    }
 }

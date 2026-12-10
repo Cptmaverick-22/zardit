@@ -132,6 +132,15 @@ class SubtitleTrack:
     exts: tuple[str, ...] = ()
 
 
+@dataclass
+class FormatOption:
+    value: int | str
+    label: str
+    badge: str = ""
+    details: str = ""
+    size: int | None = None
+
+
 def _subtitle_url_is_translated(url):
     text = str(url or "").strip()
     if not text:
@@ -800,3 +809,107 @@ def trim_srt_to_range(srt_text: str, start_seconds: float, end_seconds: float) -
         )
 
     return ("\n\n".join(kept) + "\n") if kept else ""
+
+
+def format_selection_ranges(indices) -> str:
+    """Format 1-based integers like [1, 2, 3, 5] as '1-3, 5'."""
+
+    numbers = sorted({int(i) for i in indices if isinstance(i, int) and not isinstance(i, bool) and i >= 1})
+    if not numbers:
+        return ""
+
+    parts = []
+    start = end = numbers[0]
+    for number in numbers[1:]:
+        if number == end + 1:
+            end = number
+        else:
+            parts.append(str(start) if start == end else f"{start}-{end}")
+            start = end = number
+    parts.append(str(start) if start == end else f"{start}-{end}")
+    return ", ".join(parts)
+
+
+def _has_open_ended_range(range_text: str) -> bool:
+    for part in (range_text or "").split(","):
+        p = part.strip()
+        if not p or "-" not in p:
+            continue
+        if p.startswith("-") or p.endswith("-"):
+            return True
+    return False
+
+
+def resolve_restored_selection(
+    saved: dict | None,
+    total: int,
+    entry_ids: list[str] | None,
+    parse_range_fn,
+    expected_kind: str = "",
+) -> tuple[list[int], str] | None:
+    """Resolve a saved per-URL playlist/carousel selection safely against current items.
+
+    Returns (sorted_1_based_indices, range_text) if a safe partial subset can
+    be restored, or None when the caller should fall back to selecting all items.
+    """
+
+    if not isinstance(saved, dict) or total <= 1:
+        return None
+
+    saved_kind = str(saved.get("kind") or "").strip()
+    if expected_kind and saved_kind and saved_kind != expected_kind:
+        return None
+
+    saved_range = str(saved.get("range") or "").strip()
+    raw_indices = saved.get("indices")
+    saved_indices = [
+        i for i in (raw_indices if isinstance(raw_indices, list) else [])
+        if isinstance(i, int) and not isinstance(i, bool)
+    ]
+    raw_ids = saved.get("item_ids")
+    saved_ids = [
+        str(x).strip()
+        for x in (raw_ids if isinstance(raw_ids, list) else [])
+        if str(x).strip()
+    ]
+    saved_total = saved.get("total")
+
+    if saved_range and _has_open_ended_range(saved_range):
+        parsed = parse_range_fn(saved_range, total)
+        if not parsed or len(parsed) >= total:
+            return None
+        return sorted(parsed), saved_range
+
+    clean_entry_ids = [str(x or "").strip() for x in (entry_ids or [])]
+    has_distinct_ids = (
+        len(clean_entry_ids) == total
+        and all(clean_entry_ids)
+        and len(set(clean_entry_ids)) == total
+    )
+
+    if saved_ids and has_distinct_ids:
+        id_to_index = {eid: idx + 1 for idx, eid in enumerate(clean_entry_ids)}
+        matched = sorted({id_to_index[sid] for sid in saved_ids if sid in id_to_index})
+        if not matched or len(matched) >= total:
+            return None
+        parsed_saved = parse_range_fn(saved_range, total) if saved_range else None
+        display_range = (
+            saved_range
+            if (saved_range and parsed_saved == set(matched))
+            else format_selection_ranges(matched)
+        )
+        return matched, display_range
+
+    if not isinstance(saved_total, int) or isinstance(saved_total, bool) or saved_total != total:
+        return None
+
+    if saved_range:
+        parsed = parse_range_fn(saved_range, total)
+        if not parsed or len(parsed) >= total:
+            return None
+        return sorted(parsed), saved_range
+
+    valid_indices = sorted({i for i in saved_indices if 1 <= i <= total})
+    if not valid_indices or len(valid_indices) >= total:
+        return None
+    return valid_indices, format_selection_ranges(valid_indices)

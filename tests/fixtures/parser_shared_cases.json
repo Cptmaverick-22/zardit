@@ -1,0 +1,166 @@
+{
+  "sanitize_title": [
+    {
+      "raw": "Part 1: What?? | \"Best\" *Live*",
+      "expected_python": "Part 1 - What - 'Best' Live",
+      "expected_kotlin_safe_chars": "Part 1 - What - Best Live"
+    },
+    {
+      "raw": "Episode 04: Sun / Rain \\ Wind | Finale? * <2026>",
+      "expected_common": "Episode 04 - Sun - Rain - Wind - Finale 2026"
+    },
+    {
+      "raw": "   Hello\t\nWorld   ",
+      "expected_common": "Hello World"
+    },
+    {
+      "raw": "***???<>",
+      "fallback": "fallback",
+      "expected_common": "fallback"
+    }
+  ],
+  "duplicate_matching": [
+    {
+      "file_name": "Clip [720p] [abc123].mp4",
+      "media_id": "abc123",
+      "quality_tag": "720p",
+      "ext": "mp4",
+      "expected": true
+    },
+    {
+      "file_name": "Clip [720p 00m10s-00m30s] [abc123].mp4",
+      "media_id": "abc123",
+      "quality_tag": "720p",
+      "ext": "mp4",
+      "expected": false
+    },
+    {
+      "file_name": "Clip [720p 00m10s-00m30s] [abc123].mp4",
+      "media_id": "abc123",
+      "quality_tag": "720p 00m10s-00m30s",
+      "ext": "mp4",
+      "expected": true
+    },
+    {
+      "file_name": "Post [original] [C9xyz_1].jpg",
+      "media_id": "C9xyz_2",
+      "quality_tag": "original",
+      "ext": "jpg",
+      "expected": false
+    },
+    {
+      "file_name": "Post [original] [C9xyz_2].jpg",
+      "media_id": "C9xyz_2",
+      "quality_tag": "original",
+      "ext": "jpg",
+      "expected": true
+    }
+  ],
+  "subtitle_filtering": [
+    {
+      "name": "excludes_tlang_and_hls_duplicates_keeps_manual_and_auto_distinct",
+      "subtitles": {
+        "en": [
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=vtt"}
+        ],
+        "live_chat": [
+          {"ext": "json3", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=live_chat"}
+        ]
+      },
+      "automatic_captions": {
+        "en": [
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&fmt=vtt"}
+        ],
+        "hi": [
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=hi&fmt=vtt"},
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=hi&kind=asr&fmt=vtt"}
+        ],
+        "fr": [
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=fr&fmt=vtt"}
+        ],
+        "ar": [
+          {"ext": "vtt", "url": "https://manifest.googlevideo.com/api/manifest/hls_timedtext_playlist/foo.m3u8", "protocol": "m3u8_native"},
+          {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=ar&fmt=vtt"}
+        ]
+      },
+      "expected": [
+        {"lang": "en", "is_auto": false},
+        {"lang": "en", "is_auto": true},
+        {"lang": "hi", "is_auto": true}
+      ]
+    }
+  ],
+  "selection_url_keys": [
+    {
+      "url": "https://www.youtube.com/playlist?list=PL_SHARED_1&si=tracker123",
+      "is_playlist": true,
+      "expected_canonical": "https://youtube.com/playlist?list=PL_SHARED_1",
+      "expected_key": "6f76a14604320b0a012fa01e599c7f47"
+    },
+    {
+      "url": "https://m.youtube.com/watch?v=vid1&list=PL_SHARED_1&index=4&feature=share",
+      "is_playlist": true,
+      "expected_canonical": "https://youtube.com/playlist?list=PL_SHARED_1",
+      "expected_key": "6f76a14604320b0a012fa01e599c7f47"
+    },
+    {
+      "url": "http://www.threads.net/@demo/post/C789/?xmt=foo",
+      "is_playlist": false,
+      "expected_canonical": "https://threads.com/@demo/post/C789",
+      "expected_key": "10d4e4b4cbd73b1c71d1967a6ad98dff"
+    },
+    {
+      "url": "http://127.0.0.1:8080/private",
+      "is_playlist": true,
+      "expected_canonical": "",
+      "expected_key": ""
+    }
+  ],
+  "clip_ranges": [
+    {
+      "start": "",
+      "end": "",
+      "duration": 120,
+      "ok": true,
+      "is_empty": true
+    },
+    {
+      "start": "00:10",
+      "end": "00:35",
+      "duration": 120,
+      "ok": true,
+      "start_seconds": 10,
+      "end_seconds": 35,
+      "file_tag": "00m10s-00m35s"
+    },
+    {
+      "start": "01:05:00",
+      "end": "01:05:45",
+      "duration": 4000,
+      "ok": true,
+      "start_seconds": 3900,
+      "end_seconds": 3945,
+      "file_tag": "01h05m00s-01h05m45s"
+    },
+    {
+      "start": "00:40",
+      "end": "00:20",
+      "duration": 120,
+      "ok": false
+    },
+    {
+      "start": "01:00",
+      "end": "02:10",
+      "duration": 120,
+      "ok": false
+    }
+  ],
+  "srt_trimming": [
+    {
+      "srt": "1\n00:00:02,000 --> 00:00:04,000\nBefore\n\n2\n00:00:08,000 --> 00:00:12,500\nEdge\n\n3\n00:00:15,000 --> 00:00:18,000\nInside\n",
+      "start_seconds": 10,
+      "end_seconds": 20,
+      "expected": "1\n00:00:00,000 --> 00:00:02,500\nEdge\n\n2\n00:00:05,000 --> 00:00:08,000\nInside\n"
+    }
+  ]
+}

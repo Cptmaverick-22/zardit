@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 import socket
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
 SUPPORTED_PLATFORMS = (
     ("YouTube", ("youtube.com", "youtu.be")),
@@ -277,3 +278,79 @@ def has_playlist_and_video(url):
         "v" in parse_qs(parsed.query)
         or parsed.path.startswith(("/shorts/", "/live/"))
     )
+
+
+_SELECTION_TRACKING_PARAMS = frozenset({
+    "si", "pp", "feature", "igsh", "ig_rid", "xmt", "slof", "fbclid",
+})
+_KNOWN_SELECTION_HOSTS = (
+    "youtube.com", "youtu.be",
+    "instagram.com", "instagr.am",
+    "facebook.com", "fb.watch", "fb.com",
+    "twitter.com", "x.com",
+    "threads.net", "threads.com",
+)
+
+
+def _normalize_selection_host(hostname):
+    host = (hostname or "").strip().lower().rstrip(".")
+    for prefix in ("www.", "m.", "mobile."):
+        if host.startswith(prefix):
+            remainder = host[len(prefix):]
+            if any(host_matches(remainder, domain) for domain in _KNOWN_SELECTION_HOSTS):
+                host = remainder
+                break
+    if host == "threads.net":
+        host = "threads.com"
+    elif host == "twitter.com":
+        host = "x.com"
+    return host
+
+
+def canonical_selection_url(url, is_playlist=False):
+    """Normalize a media/playlist URL for stable cross-session selection keys."""
+
+    raw = str(url or "").strip()
+    if not raw or not validate_url(raw):
+        return ""
+
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return ""
+
+    host = _normalize_selection_host(parsed.hostname)
+    if not host:
+        return ""
+
+    if is_playlist and validate_youtube_url(raw):
+        lid = list_id(raw)
+        if lid and not is_mix_list(lid):
+            return f"https://youtube.com/playlist?list={lid}"
+
+    scheme = parsed.scheme.lower()
+    if scheme == "http" and any(host_matches(host, d) for d in _KNOWN_SELECTION_HOSTS):
+        scheme = "https"
+
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    path = parsed.path.rstrip("/") if parsed.path not in ("", "/") else ""
+
+    kept_params = []
+    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+        kl = k.lower()
+        if kl in _SELECTION_TRACKING_PARAMS or kl.startswith("utm_"):
+            continue
+        kept_params.append((k, v))
+    kept_params.sort(key=lambda pair: (pair[0], pair[1]))
+    query = urlencode(kept_params, doseq=True)
+
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def selection_url_key(url, is_playlist=False):
+    """Privacy-preserving SHA-256 prefix key for per-URL selection persistence."""
+
+    canonical = canonical_selection_url(url, is_playlist=is_playlist)
+    if not canonical:
+        return ""
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]

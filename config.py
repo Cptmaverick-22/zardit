@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 log = logging.getLogger("zardit")
@@ -18,7 +19,7 @@ _SETTINGS_LOCK = threading.RLock()
 APP_NAME = "Zardit"
 APP_SLUG = "zardit"
 APP_TAGLINE = "Blaze through videos, audio & playlists across every platform."
-APP_VERSION = "1.7.0"   # The only place the version is set.
+APP_VERSION = "1.7.1"   # The only place the version is set.
 APP_LICENSE = "GPL-3.0-or-later"
 
 IG_BROWSERS = ("chrome", "firefox", "edge", "brave", "chromium", "opera", "vivaldi")
@@ -165,6 +166,79 @@ def remember_setting(key, value):
         save_setting(key, value)
     except OSError:
         pass
+
+
+MAX_PLAYLIST_SELECTIONS = 50
+_PLAYLIST_SELECTIONS_KEY = "playlist_selections"
+
+
+def get_playlist_selection(url_key: str) -> dict | None:
+    """Return a saved selection record for a hashed canonical URL, or None."""
+
+    if not isinstance(url_key, str) or not url_key.strip():
+        return None
+
+    with _SETTINGS_LOCK:
+        raw = load_settings().get(_PLAYLIST_SELECTIONS_KEY)
+        if not isinstance(raw, dict):
+            return None
+        entry = raw.get(url_key.strip())
+        return dict(entry) if isinstance(entry, dict) else None
+
+
+def save_playlist_selection(url_key: str, entry: dict) -> None:
+    """Persist a bounded LRU per-URL playlist/carousel selection record."""
+
+    if not isinstance(url_key, str) or not url_key.strip() or not isinstance(entry, dict):
+        return
+
+    clean_key = url_key.strip()
+    record = dict(entry)
+    record["updated_at"] = int(time.time())
+
+    with _SETTINGS_LOCK:
+        settings = load_settings()
+        raw = settings.get(_PLAYLIST_SELECTIONS_KEY)
+        selections = dict(raw) if isinstance(raw, dict) else {}
+        selections.pop(clean_key, None)
+        selections[clean_key] = record
+
+        # Prune invalid entries and enforce bounded LRU capacity.
+        valid_items = [
+            (k, v)
+            for k, v in selections.items()
+            if isinstance(k, str) and isinstance(v, dict)
+        ]
+        if len(valid_items) > MAX_PLAYLIST_SELECTIONS:
+            valid_items.sort(key=lambda kv: int(kv[1].get("updated_at") or 0))
+            valid_items = valid_items[-MAX_PLAYLIST_SELECTIONS:]
+
+        settings[_PLAYLIST_SELECTIONS_KEY] = dict(valid_items)
+        try:
+            _write_settings(settings)
+        except OSError:
+            pass
+
+
+def clear_playlist_selection(url_key: str) -> None:
+    """Remove any saved selection record for a hashed canonical URL."""
+
+    if not isinstance(url_key, str) or not url_key.strip():
+        return
+
+    clean_key = url_key.strip()
+    with _SETTINGS_LOCK:
+        settings = load_settings()
+        raw = settings.get(_PLAYLIST_SELECTIONS_KEY)
+        if not isinstance(raw, dict) or clean_key not in raw:
+            return
+        selections = dict(raw)
+        selections.pop(clean_key, None)
+        settings[_PLAYLIST_SELECTIONS_KEY] = selections
+        try:
+            _write_settings(settings)
+        except OSError:
+            pass
 
 
 def get_ig_browser():

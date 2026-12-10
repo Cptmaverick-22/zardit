@@ -90,6 +90,26 @@ class DownloadFolderTests(unittest.TestCase):
 
                 self.assertEqual(folder, self.default.resolve())
 
+    def test_playlist_selection_persistence_lru_and_corruption(self):
+        self.assertIsNone(config.get_playlist_selection("missing"))
+
+        with mock.patch.object(config, "MAX_PLAYLIST_SELECTIONS", 2):
+            with mock.patch("config.time.time", side_effect=[100, 200, 300]):
+                config.save_playlist_selection("k1", {"range": "1", "indices": [1], "total": 3})
+                config.save_playlist_selection("k2", {"range": "2", "indices": [2], "total": 3})
+                config.save_playlist_selection("k3", {"range": "3", "indices": [3], "total": 3})
+
+        self.assertIsNone(config.get_playlist_selection("k1"))
+        self.assertEqual(config.get_playlist_selection("k2")["range"], "2")
+        self.assertEqual(config.get_playlist_selection("k3")["range"], "3")
+
+        config.clear_playlist_selection("k2")
+        self.assertIsNone(config.get_playlist_selection("k2"))
+
+        # Corrupt settings value is ignored safely
+        self.save(playlist_selections=["broken"])
+        self.assertIsNone(config.get_playlist_selection("k3"))
+
 
 if __name__ == "__main__":
     unittest.main()

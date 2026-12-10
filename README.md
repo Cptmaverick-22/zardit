@@ -59,7 +59,7 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
   - **Subtitles Only** — Download `.srt` files directly without downloading or processing video (on Android, separate `.srt` and WebVTT-to-SRT conversion work without the FFmpeg addon).
 - **Audio** — Desktop supports **128, 192, 256, or 320 kbps MP3** (with embedded cover art and metadata tags) or original audio. Android saves **Original / M4A** directly out of the box and supports **128–320 kbps MP3** via the optional in-app **FFmpeg** addon (keeping the main APK slim).
 - **Images & Mixed Photo+Video Carousels** — Download native **Original** images or convert to **PNG**, **JPG**, or **WebP** across standalone photos, video thumbnails, playlists, and carousels. Mixed Instagram/Threads carousels preserve each slide's true media type under **Video & Photos** with independent video quality and image format controls (`[Photo]` / `[Video]` badges and `All / Photos / Videos / None` quick filters on Android).
-- **Playlists & Smart Ranges** — Download everything, enter ranges like `1-3, 5, 8-10`, filter by title (desktop), or toggle individual items. Pasting a single video URL from inside a playlist lets you choose between downloading just that item or the full playlist. Background prefetching prepares the next playlist item while the current item downloads.
+- **Playlists & Smart Ranges** — Download everything, enter ranges like `1-3, 5, 8-10`, filter by title (desktop), or toggle individual items. Desktop GUI and Android automatically remember your last partial range and item selection per URL (stored via hashed URL keys with safe item-ID matching) and let you reset with one tap. Pasting a single video URL from inside a playlist lets you choose between downloading just that item or the full playlist. Background prefetching prepares the next playlist item while the current item downloads.
 
 ### Interface, Reliability & Convenience
 - **Android Floating Dock & Backstack Navigation** — Choose between **Liquid Glass** (crystal-clear translucent dynamic blur with Fresnel specular rims and glossy lens sheen), **Frosted** (neutral smoked/frosted dynamic blur), and **Solid** dock styles in **Settings**. Includes scroll-aware minimize/expand, an active-transfer pill (`Pause` / `Resume` / `Cancel`), and tab backstack navigation (`Home → History → Settings → Back → History → Home`).
@@ -224,7 +224,7 @@ python zardit_app.py
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v1.7.0 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v1.7.1 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │

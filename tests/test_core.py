@@ -1,3 +1,4 @@
+import json
 import socket
 import sys
 import tempfile
@@ -11,14 +12,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from zardit_core.formats import (
     ClipRange,
     convert_vtt_to_srt,
+    extract_subtitle_tracks,
     format_clip_timestamp,
+    format_selection_ranges,
     iso639_2_code,
     normalize_subtitle_selections,
     parse_clip_timestamp,
+    resolve_restored_selection,
     trim_srt_to_range,
     validate_clip_range,
 )
-from zardit_core.urls import has_private_dns_resolution, is_unsupported_reddit_url
+from zardit_core.urls import (
+    canonical_selection_url,
+    has_private_dns_resolution,
+    is_unsupported_reddit_url,
+    selection_url_key,
+)
 from downloader import (
     DownloadCancelled,
     DownloadError,
@@ -27,6 +36,7 @@ from downloader import (
     Reporter,
     cleanup_incomplete_files,
     detect_platform,
+    find_existing_download,
     format_duration,
     format_file_size,
     has_playlist_and_video,
@@ -436,6 +446,174 @@ class ClipRangeTests(unittest.TestCase):
             "2\n00:00:05,000 --> 00:00:08,000\nMiddle\n",
         )
         self.assertEqual(trim_srt_to_range(srt, 31, 40), "")
+
+    def test_canonical_selection_url_and_hashed_keys(self):
+        # Tracking params & mobile/www prefixes normalize identically
+        a = "https://www.youtube.com/playlist?list=PL12345&si=track123"
+        b = "https://m.youtube.com/watch?v=abc&list=PL12345&index=3&feature=share"
+        self.assertEqual(
+            canonical_selection_url(a, is_playlist=True),
+            "https://youtube.com/playlist?list=PL12345",
+        )
+        self.assertEqual(
+            canonical_selection_url(a, is_playlist=True),
+            canonical_selection_url(b, is_playlist=True),
+        )
+        self.assertEqual(
+            selection_url_key(a, is_playlist=True),
+            selection_url_key(b, is_playlist=True),
+        )
+        key = selection_url_key(a, is_playlist=True)
+        self.assertEqual(len(key), 32)
+        self.assertNotIn("PL12345", key)
+
+        # Threads .net -> .com and Instagram tracking stripped
+        t1 = "http://www.threads.net/@alice/post/C123/?xmt=foo"
+        t2 = "https://threads.com/@alice/post/C123"
+        self.assertEqual(canonical_selection_url(t1), canonical_selection_url(t2))
+        self.assertEqual(selection_url_key(t1), selection_url_key(t2))
+
+        # Mix list is not collapsed as a real playlist
+        mix = "https://www.youtube.com/watch?v=vid1&list=RDvid1"
+        self.assertIn("v=vid1", canonical_selection_url(mix, is_playlist=True))
+        self.assertEqual(canonical_selection_url("http://127.0.0.1/pl"), "")
+
+    def test_resolve_restored_selection_safety_and_matching(self):
+        self.assertEqual(format_selection_ranges([1, 2, 3, 5, 8, 9]), "1-3, 5, 8-9")
+
+        # ID matching survives items appended or inserted at start
+        saved = {
+            "kind": "playlist",
+            "range": "1, 3",
+            "indices": [1, 3],
+            "item_ids": ["v1", "v3"],
+            "total": 4,
+        }
+        restored = resolve_restored_selection(
+            saved,
+            total=5,
+            entry_ids=["v0", "v1", "v2", "v3", "v4"],
+            parse_range_fn=parse_range,
+            expected_kind="playlist",
+        )
+        self.assertEqual(restored, ([2, 4], "2, 4"))
+
+        # Zero IDs matched -> abort safely
+        self.assertIsNone(
+            resolve_restored_selection(
+                saved,
+                total=3,
+                entry_ids=["x1", "x2", "x3"],
+                parse_range_fn=parse_range,
+                expected_kind="playlist",
+            )
+        )
+
+        # Open-ended range scales to growing playlist
+        open_saved = {
+            "kind": "playlist",
+            "range": "4-",
+            "indices": [4, 5],
+            "item_ids": ["v4", "v5"],
+            "total": 5,
+        }
+        self.assertEqual(
+            resolve_restored_selection(
+                open_saved,
+                total=7,
+                entry_ids=["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
+                parse_range_fn=parse_range,
+                expected_kind="playlist",
+            ),
+            ([4, 5, 6, 7], "4-"),
+        )
+
+        # ID-less carousel requires exact total match; kind mismatch rejected
+        idless = {
+            "kind": "carousel",
+            "range": "1, 3",
+            "indices": [1, 3],
+            "item_ids": [],
+            "total": 4,
+        }
+        self.assertEqual(
+            resolve_restored_selection(
+                idless, total=4, entry_ids=[], parse_range_fn=parse_range, expected_kind="carousel"
+            ),
+            ([1, 3], "1, 3"),
+        )
+        self.assertIsNone(
+            resolve_restored_selection(
+                idless, total=5, entry_ids=[], parse_range_fn=parse_range, expected_kind="carousel"
+            )
+        )
+        self.assertIsNone(
+            resolve_restored_selection(
+                idless, total=4, entry_ids=[], parse_range_fn=parse_range, expected_kind="playlist"
+            )
+        )
+
+
+class SharedParserFixtureTests(unittest.TestCase):
+    def test_shared_cross_platform_parser_fixtures(self):
+        fixture_path = Path(__file__).resolve().parent / "fixtures" / "parser_shared_cases.json"
+        data = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+        for case in data["sanitize_title"]:
+            expected = case.get("expected_python") or case["expected_common"]
+            fallback = case.get("fallback", "untitled")
+            self.assertEqual(sanitize_name(case["raw"], fallback=fallback), expected)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for case in data["duplicate_matching"]:
+                fpath = folder / case["file_name"]
+                fpath.write_bytes(b"x")
+                found = find_existing_download(
+                    folder, case["media_id"], case["ext"], case["quality_tag"]
+                )
+                self.assertEqual(found is not None, case["expected"], case)
+                fpath.unlink()
+
+        for case in data["subtitle_filtering"]:
+            info = {
+                "subtitles": case["subtitles"],
+                "automatic_captions": case["automatic_captions"],
+            }
+            got = [{"lang": t.lang, "is_auto": t.is_auto} for t in extract_subtitle_tracks(info)]
+            self.assertEqual(got, case["expected"], case["name"])
+
+        for case in data["selection_url_keys"]:
+            self.assertEqual(
+                canonical_selection_url(case["url"], is_playlist=case["is_playlist"]),
+                case["expected_canonical"],
+            )
+            self.assertEqual(
+                selection_url_key(case["url"], is_playlist=case["is_playlist"]),
+                case["expected_key"],
+            )
+
+        for case in data["clip_ranges"]:
+            clip, err = validate_clip_range(
+                case["start"], case["end"], duration_seconds=case["duration"]
+            )
+            if case["ok"]:
+                self.assertIsNone(err)
+                if case.get("is_empty"):
+                    self.assertIsNone(clip)
+                else:
+                    self.assertEqual(clip.start_seconds, case["start_seconds"])
+                    self.assertEqual(clip.end_seconds, case["end_seconds"])
+                    self.assertEqual(clip.file_tag, case["file_tag"])
+            else:
+                self.assertIsNotNone(err)
+                self.assertIsNone(clip)
+
+        for case in data["srt_trimming"]:
+            self.assertEqual(
+                trim_srt_to_range(case["srt"], case["start_seconds"], case["end_seconds"]),
+                case["expected"],
+            )
 
 
 if __name__ == "__main__":
