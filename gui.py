@@ -3534,11 +3534,15 @@ class MainWindow(QWidget):
             (self.settings_fc_lbl, self.fragment_concurrency_combo),
         )
         self.settings_defaults_grid.setHorizontalSpacing(10 if narrow else 14)
+        self.settings_defaults_grid.setVerticalSpacing(4 if narrow else 10)
         if narrow:
-            for row, (lbl, combo) in enumerate(pairs):
-                self.settings_defaults_grid.addWidget(lbl, row, 0)
-                self.settings_defaults_grid.addWidget(combo, row, 1, Qt.AlignmentFlag.AlignLeft)
-            self.settings_defaults_grid.setColumnStretch(1, 1)
+            for idx, (lbl, combo) in enumerate(pairs):
+                base_row = idx * 2
+                self.settings_defaults_grid.addWidget(lbl, base_row, 0)
+                self.settings_defaults_grid.addWidget(
+                    combo, base_row + 1, 0, Qt.AlignmentFlag.AlignLeft
+                )
+            self.settings_defaults_grid.setColumnStretch(0, 1)
         else:
             for idx, (lbl, combo) in enumerate(pairs):
                 row = idx // 2

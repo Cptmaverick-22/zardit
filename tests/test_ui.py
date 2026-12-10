@@ -2454,10 +2454,10 @@ class GuiInterfaceTests(unittest.TestCase):
         idx_about = self.window.settings_actions_grid.indexOf(self.window.about_button)
         r_a, c_a, _, _ = self.window.settings_actions_grid.getItemPosition(idx_about)
         self.assertEqual((r_a, c_a), (1, 1))
-        # Defaults stack into 1 pair per row at narrow widths
+        # Defaults stack cleanly (label above combo) at narrow widths
         idx_fc = self.window.settings_defaults_grid.indexOf(self.window.fragment_concurrency_combo)
         r_fc, c_fc, _, _ = self.window.settings_defaults_grid.getItemPosition(idx_fc)
-        self.assertEqual((r_fc, c_fc), (3, 1))
+        self.assertEqual((r_fc, c_fc), (7, 0))
 
         # Wide screen places 2 pairs per row with compact capped combo boxes
         self.window.resize(1400, 900)
