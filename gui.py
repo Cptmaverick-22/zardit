@@ -765,6 +765,38 @@ class ClickableLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class ElidedLabel(QLabel):
+    """Single-line plain-text label that middle-elides long paths without inflating min width."""
+
+    def __init__(self, text="", object_name=None, elide_mode=Qt.TextElideMode.ElideMiddle, parent=None):
+        super().__init__(text, parent)
+        self._elide_mode = elide_mode
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        if object_name:
+            self.setObjectName(object_name)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        if text:
+            self.setToolTip(text)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text or "")
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        elided = self.fontMetrics().elidedText(self.text(), self._elide_mode, max(0, self.width()))
+        painter.drawText(self.rect(), int(self.alignment()) | Qt.AlignmentFlag.AlignVCenter, elided)
+        painter.end()
+
+
 class DualRangeSlider(QWidget):
     """Two-thumb horizontal range slider synchronized with clip timestamps."""
 
@@ -2791,7 +2823,7 @@ class MainWindow(QWidget):
 
         save_to_label = QLabel("Save to")
         save_to_label.setObjectName("fieldLabel")
-        self.folder_label = plain_label(
+        self.folder_label = ElidedLabel(
             str(get_download_dir()), object_name="mutedText"
         )
         self.folder_button = QPushButton("Change…")
@@ -2911,10 +2943,9 @@ class MainWindow(QWidget):
         self.settings_folder_grid.setVerticalSpacing(6)
         self.settings_folder_lbl = QLabel("Save folder")
         self.settings_folder_lbl.setObjectName("fieldLabel")
-        self.settings_folder_label = plain_label(
+        self.settings_folder_label = ElidedLabel(
             str(get_download_dir()), object_name="mutedText"
         )
-        self.settings_folder_label.setMinimumWidth(0)
         self.settings_open_btn = QPushButton("Open")
         self.settings_open_btn.setObjectName("compactBtn")
         self.settings_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3123,6 +3154,9 @@ class MainWindow(QWidget):
         )
         self.settings_daily_label.setTextFormat(Qt.TextFormat.PlainText)
         self.settings_daily_label.setWordWrap(True)
+        self.settings_daily_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum
+        )
         self.settings_daily_label.setMinimumWidth(0)
         self.settings_daily_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_daily_label.clicked.connect(self.settings_daily_check.toggle)
@@ -3523,14 +3557,21 @@ class MainWindow(QWidget):
             self.about_button,
         )
         if narrow:
-            for idx, btn in enumerate(action_btns):
-                self.settings_actions_grid.addWidget(btn, idx // 2, idx % 2)
+            for col, btn in enumerate(action_btns):
+                self.settings_actions_grid.addWidget(btn, col // 2, col % 2)
             self.settings_actions_grid.setColumnStretch(0, 1)
             self.settings_actions_grid.setColumnStretch(1, 1)
         else:
             for col, btn in enumerate(action_btns):
                 self.settings_actions_grid.addWidget(btn, 0, col)
             self.settings_actions_grid.setColumnStretch(4, 1)
+
+        self.settings_folder_grid.invalidate()
+        self.settings_defaults_grid.invalidate()
+        self.settings_actions_grid.invalidate()
+        self.settings_layout.invalidate()
+        self.settings_layout.activate()
+        self.settings_page.updateGeometry()
 
     def update_responsive_layout(self, width):
         """Stretch layout cleanly across full window width at every breakpoint."""
