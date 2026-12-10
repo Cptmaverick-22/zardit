@@ -717,14 +717,18 @@ def make_platform_icon(platform_name):
 class ThemedComboBox(QComboBox):
     """Compact dropdown that always draws an antialiased chevron arrow."""
 
-    def __init__(self, parent=None, max_width=210):
+    def __init__(self, parent=None, max_width=205):
         super().__init__(parent)
         self._chevron_color = QColor("#64748B")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setMinimumWidth(140)
+        self.setMinimumWidth(130)
         if max_width:
             self.setMaximumWidth(max_width)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), max(130, self.minimumWidth())), hint.height())
 
     def setChevronColor(self, color_hex):
         self._chevron_color = QColor(color_hex)
@@ -3529,6 +3533,7 @@ class MainWindow(QWidget):
             (self.settings_pc_lbl, self.playlist_concurrency_combo),
             (self.settings_fc_lbl, self.fragment_concurrency_combo),
         )
+        self.settings_defaults_grid.setHorizontalSpacing(10 if narrow else 14)
         if narrow:
             for row, (lbl, combo) in enumerate(pairs):
                 self.settings_defaults_grid.addWidget(lbl, row, 0)

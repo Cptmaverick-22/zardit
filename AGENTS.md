@@ -123,6 +123,15 @@ cd android
 
 Use `--no-daemon` when mirroring CI outside offline local caches. Never report tests, lint, or builds as passing unless actually executed after the last edit with zero failures.
 
+### Cross-Platform Windows & Linux CI Parity
+
+Before pushing changes touching Python tests, Qt layouts, subprocesses, file paths, or packaging scripts:
+
+- Resolve temporary directories (`Path(...).resolve()`) on both sides of path assertions so Windows 8.3 short paths (`RUNNER~1`) match canonical paths cleanly.
+- Mock OS dispatch and subprocesses (`shutil.which`, `subprocess.Popen`, `desktop.open_folder`) cleanly in platform-branch tests so `win32`/`darwin`/`linux` branches never touch host binaries.
+- For responsive PySide6 layouts and `minimumSizeHint()` checks, never assume Linux short paths or narrow fonts: constrain path labels (`ElidedLabel` / `QSizePolicy.Ignored`) and dropdown minimum width (`minimumSizeHint()` / `setMaximumWidth`), and test with long no-space paths + wide fonts locally.
+- Validate modified shell/packaging scripts (`bash -n`) locally before pushing.
+
 ---
 
 ## 8. Security and Privacy
@@ -153,6 +162,10 @@ Never stage or commit:
 - Credentials, cookie files, temporary media, or build outputs (`dist/`, `build/`, `AppDir/`, `*.AppImage`, `packaging/cache/`)
 
 Never run destructive Git commands or discard existing user work without explicit authorization. Keep commit messages concise and factual without AI attribution trailers. Always inspect `git status --short`, `git diff --check`, and `git diff --stat` before concluding.
+
+### Staged Release Gate
+
+Never create, force-move, or push a `v*` release tag in the same push as unverified `main` commits. Always push `main` first, verify `CI (Linux)`, `CI (Windows)`, and `CI (Android)` all complete with `success`, and only then push/re-tag `v*` to trigger `release.yml`.
 
 ---
 
