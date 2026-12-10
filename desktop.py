@@ -60,7 +60,7 @@ def reveal_file(path):
         return open_folder(target)
     if not target.exists():
         if target.parent.is_dir():
-            return open_folder(target.parent)
+            return open_folder(target.resolve().parent)
         return False
 
     resolved = str(target.resolve())
@@ -91,4 +91,4 @@ def reveal_file(path):
     except OSError:
         pass
 
-    return open_folder(target.parent)
+    return open_folder(target.resolve().parent)

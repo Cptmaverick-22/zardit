@@ -636,7 +636,7 @@ class SharedParserFixtureTests(unittest.TestCase):
 
     def test_desktop_reveal_file_handles_existing_missing_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             media_file = root / "clip.mp4"
             media_file.write_bytes(b"mp4")
             with mock.patch.object(desktop.sys, "platform", "linux"), \
