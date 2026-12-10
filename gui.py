@@ -2938,15 +2938,18 @@ class MainWindow(QWidget):
         dl_col.setContentsMargins(16, 14, 16, 14)
         dl_col.setSpacing(12)
 
-        dl_title = QLabel("Downloads & Defaults")
-        dl_title.setObjectName("sectionTitle")
+        def _setting_text(text, obj_name="fieldLabel"):
+            lbl = plain_label(text, wrap=True, object_name=obj_name)
+            lbl.setMinimumWidth(0)
+            return lbl
+
+        dl_title = _setting_text("Downloads & Defaults", "sectionTitle")
         dl_col.addWidget(dl_title)
 
         self.settings_folder_grid = QGridLayout()
         self.settings_folder_grid.setHorizontalSpacing(8)
         self.settings_folder_grid.setVerticalSpacing(6)
-        self.settings_folder_lbl = QLabel("Save folder")
-        self.settings_folder_lbl.setObjectName("fieldLabel")
+        self.settings_folder_lbl = _setting_text("Save folder")
         self.settings_folder_label = ElidedLabel(
             str(get_download_dir()), object_name="mutedText"
         )
@@ -2974,8 +2977,7 @@ class MainWindow(QWidget):
         dl_col.addWidget(divider_dl)
 
         prefs = load_settings()
-        self.settings_vq_lbl = QLabel("Default video quality")
-        self.settings_vq_lbl.setObjectName("fieldLabel")
+        self.settings_vq_lbl = _setting_text("Default video quality")
         self.default_video_combo = ThemedComboBox(max_width=205)
         for q in PLAYLIST_QUALITIES:
             self.default_video_combo.addItem(f"{q}p", q)
@@ -2986,8 +2988,7 @@ class MainWindow(QWidget):
             lambda idx: remember_setting("video_quality", self.default_video_combo.itemData(idx))
         )
 
-        self.settings_ab_lbl = QLabel("Default audio")
-        self.settings_ab_lbl.setObjectName("fieldLabel")
+        self.settings_ab_lbl = _setting_text("Default audio")
         self.default_audio_combo = ThemedComboBox(max_width=205)
         for choice in AUDIO_CHOICES:
             self.default_audio_combo.addItem(audio_label(choice), choice)
@@ -2998,8 +2999,7 @@ class MainWindow(QWidget):
             lambda idx: remember_setting("audio_bitrate", self.default_audio_combo.itemData(idx))
         )
 
-        self.settings_pc_lbl = QLabel("Playlist downloads")
-        self.settings_pc_lbl.setObjectName("fieldLabel")
+        self.settings_pc_lbl = _setting_text("Playlist downloads")
         self.playlist_concurrency_combo = ThemedComboBox(max_width=205)
         for count, text in (
             (1, "1 at a time (safest)"),
@@ -3018,8 +3018,7 @@ class MainWindow(QWidget):
             lambda idx: save_playlist_concurrency(self.playlist_concurrency_combo.itemData(idx))
         )
 
-        self.settings_fc_lbl = QLabel("Fragment streams")
-        self.settings_fc_lbl.setObjectName("fieldLabel")
+        self.settings_fc_lbl = _setting_text("Fragment streams")
         self.fragment_concurrency_combo = ThemedComboBox(max_width=205)
         for count, text in (
             (1, "1 stream"),
@@ -3058,14 +3057,12 @@ class MainWindow(QWidget):
         app_col = QVBoxLayout(app_card)
         app_col.setContentsMargins(16, 14, 16, 14)
         app_col.setSpacing(10)
-        app_title = QLabel("Appearance")
-        app_title.setObjectName("sectionTitle")
+        app_title = _setting_text("Appearance", "sectionTitle")
         app_col.addWidget(app_title)
 
         self.settings_theme_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.settings_theme_row.setSpacing(10)
-        theme_lbl = QLabel("Theme")
-        theme_lbl.setObjectName("fieldLabel")
+        theme_lbl = _setting_text("Theme")
         theme_frame = QFrame()
         theme_frame.setObjectName("segmentGroup")
         theme_layout = QHBoxLayout(theme_frame)
@@ -3100,8 +3097,7 @@ class MainWindow(QWidget):
         sys_col = QVBoxLayout(sys_card)
         sys_col.setContentsMargins(16, 14, 16, 14)
         sys_col.setSpacing(10)
-        sys_title = QLabel("Accounts, Updates & Diagnostics")
-        sys_title.setObjectName("sectionTitle")
+        sys_title = _setting_text("Accounts, Updates & Diagnostics", "sectionTitle")
         sys_col.addWidget(sys_title)
 
         self.settings_actions_grid = QGridLayout()
