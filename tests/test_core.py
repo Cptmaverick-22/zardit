@@ -639,10 +639,19 @@ class SharedParserFixtureTests(unittest.TestCase):
             root = Path(tmp)
             media_file = root / "clip.mp4"
             media_file.write_bytes(b"mp4")
-            with mock.patch("desktop.shutil.which", return_value=None), \
+            with mock.patch.object(desktop.sys, "platform", "linux"), \
+                    mock.patch("desktop.shutil.which", return_value=None), \
                     mock.patch("desktop.open_folder", return_value=True) as open_mock:
                 self.assertTrue(desktop.reveal_file(media_file))
                 open_mock.assert_called_once_with(media_file.resolve().parent)
+
+            with mock.patch.object(desktop.sys, "platform", "win32"), \
+                    mock.patch("desktop.subprocess.Popen") as popen_mock:
+                self.assertTrue(desktop.reveal_file(media_file))
+                popen_mock.assert_called_once()
+                cmd = popen_mock.call_args[0][0]
+                self.assertEqual(cmd[0], "explorer")
+                self.assertTrue(cmd[1].startswith("/select,"))
 
             missing = root / "missing.mp4"
             with mock.patch("desktop.open_folder", return_value=True) as open_mock:
