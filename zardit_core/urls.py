@@ -354,3 +354,15 @@ def selection_url_key(url, is_playlist=False):
     if not canonical:
         return ""
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
+def detect_known_platform_url(text):
+    """Return (url, platform) if text holds a supported public platform URL, else None."""
+
+    url = extract_media_url(text)
+    if not url:
+        return None
+    platform = detect_platform(url)
+    if platform == "Web":
+        return None
+    return url, platform

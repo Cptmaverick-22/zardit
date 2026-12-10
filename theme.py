@@ -300,6 +300,24 @@ def build_qt_stylesheet(theme_name):
         letter-spacing: 0.6px;
     }}
 
+    QLabel#platformBadge {{
+        background-color: {c["info_bg"]};
+        color: {c["info_text"]};
+        border: 1px solid {c["info_border"]};
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+    }}
+
+    QLabel#historyDateHeader {{
+        color: {c["text_secondary"]};
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 6px 2px 2px 2px;
+    }}
+
     QLabel#subtitlesBadge {{
         background-color: {c["info_bg"]};
         color: {c["info_text"]};
@@ -356,10 +374,27 @@ def build_qt_stylesheet(theme_name):
         letter-spacing: 0.8px;
     }}
 
-    QFrame#card, QFrame#mediaCard, QFrame#heroCard {{
+    QFrame#card, QFrame#mediaCard, QFrame#heroCard, QFrame#urlCard, QFrame#skeletonCard {{
         background-color: {c["surface"]};
         border: 1px solid {c["border"]};
         border-radius: 14px;
+    }}
+
+    QFrame#urlCard[dropActive="true"] {{
+        background-color: {c["accent_soft"]};
+        border: 1.5px dashed {c["accent"]};
+    }}
+
+    QFrame#skeletonBlock {{
+        background-color: {c["surface_alt"]};
+        border: none;
+        border-radius: 8px;
+    }}
+
+    QFrame#clipboardPill {{
+        background-color: {c["accent_soft"]};
+        border: 1px solid {c["accent_soft_border"]};
+        border-radius: 10px;
     }}
 
     QPushButton#platformTile {{

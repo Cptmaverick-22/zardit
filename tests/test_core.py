@@ -24,10 +24,12 @@ from zardit_core.formats import (
 )
 from zardit_core.urls import (
     canonical_selection_url,
+    detect_known_platform_url,
     has_private_dns_resolution,
     is_unsupported_reddit_url,
     selection_url_key,
 )
+import desktop
 from downloader import (
     DownloadCancelled,
     DownloadError,
@@ -614,6 +616,41 @@ class SharedParserFixtureTests(unittest.TestCase):
                 trim_srt_to_range(case["srt"], case["start_seconds"], case["end_seconds"]),
                 case["expected"],
             )
+
+    def test_clipboard_platform_detection_and_timestamp_round_trip(self):
+        self.assertEqual(
+            detect_known_platform_url("Check out https://youtu.be/dQw4w9WgXcQ please"),
+            ("https://youtu.be/dQw4w9WgXcQ", "YouTube"),
+        )
+        self.assertEqual(
+            detect_known_platform_url("https://www.threads.net/@user/post/ABC123"),
+            ("https://www.threads.net/@user/post/ABC123", "Threads"),
+        )
+        self.assertIsNone(detect_known_platform_url("https://example.com/article"))
+        self.assertIsNone(detect_known_platform_url("http://127.0.0.1/watch?v=secret"))
+        self.assertIsNone(detect_known_platform_url(""))
+
+        for sec in (0, 5, 65, 3599, 3661):
+            label = format_clip_timestamp(sec)
+            self.assertEqual(parse_clip_timestamp(label), sec)
+
+    def test_desktop_reveal_file_handles_existing_missing_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media_file = root / "clip.mp4"
+            media_file.write_bytes(b"mp4")
+            with mock.patch("desktop.shutil.which", return_value=None), \
+                    mock.patch("desktop.open_folder", return_value=True) as open_mock:
+                self.assertTrue(desktop.reveal_file(media_file))
+                open_mock.assert_called_once_with(media_file.resolve().parent)
+
+            missing = root / "missing.mp4"
+            with mock.patch("desktop.open_folder", return_value=True) as open_mock:
+                self.assertTrue(desktop.reveal_file(missing))
+                open_mock.assert_called_once_with(root)
+
+            totally_missing = root / "nope" / "missing.mp4"
+            self.assertFalse(desktop.reveal_file(totally_missing))
 
 
 if __name__ == "__main__":

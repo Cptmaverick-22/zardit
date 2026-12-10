@@ -700,4 +700,24 @@ class ZarditParserTest {
             )
         }
     }
+
+    @Test
+    fun clipboardHelpers_andFormatClipTimestamp_workSafely() {
+        assertEquals(
+            "https://youtu.be/dQw4w9WgXcQ" to "YouTube",
+            ZarditParser.detectKnownPlatformClipboardUrl("Check https://youtu.be/dQw4w9WgXcQ!"),
+        )
+        assertEquals(
+            "https://www.instagram.com/reel/ABC123/" to "Instagram",
+            ZarditParser.detectKnownPlatformClipboardUrl("https://www.instagram.com/reel/ABC123/"),
+        )
+        assertNull(ZarditParser.detectKnownPlatformClipboardUrl("https://example.com/page"))
+        assertNull(ZarditParser.detectKnownPlatformClipboardUrl("http://127.0.0.1/watch?v=secret"))
+        assertNull(ZarditParser.extractFirstHttpUrl("http://192.168.1.10/video.mp4"))
+
+        for (sec in listOf(0, 5, 65, 3599, 3661)) {
+            val formatted = ZarditParser.formatClipTimestamp(sec)
+            assertEquals(sec, ZarditParser.parseClipTimestamp(formatted))
+        }
+    }
 }

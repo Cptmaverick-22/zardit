@@ -1,7 +1,10 @@
 package io.github.cptmaverick_22.zardit.downloader
 
+import io.github.cptmaverick_22.zardit.data.HistoryItem
+import io.github.cptmaverick_22.zardit.ui.main.HistoryFilter
 import io.github.cptmaverick_22.zardit.ui.main.MainScreenViewModel
 import io.github.cptmaverick_22.zardit.ui.main.MainUiState
+import io.github.cptmaverick_22.zardit.ui.main.historyMediaKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -153,5 +156,27 @@ class FfmpegAddonManagerTest {
         )
         assertEquals("No response from FFmpeg addon", FfmpegAddonManager.friendlyEmbedError("   "))
         assertEquals("Disk full", FfmpegAddonManager.friendlyEmbedError("Disk full"))
+    }
+
+    @Test
+    fun `historyMediaKind classifies srt files as SUBS and MainUiState defaults safely`() {
+        val srtItem = HistoryItem(
+            id = "s1",
+            mediaId = "vid1",
+            title = "Video [en]",
+            platform = "YouTube · Subtitles",
+            qualityLabel = ".srt",
+            fileName = "Video.en.srt",
+            savedLocation = "Downloads/Zardit",
+            contentUri = null,
+            timestampMs = 1000L,
+        )
+        assertEquals(HistoryFilter.SUBS, historyMediaKind(srtItem))
+        assertTrue(HistoryFilter.entries.contains(HistoryFilter.SUBS))
+
+        val ui = MainUiState()
+        assertFalse(ui.dynamicColorEnabled)
+        assertEquals("orig_m4a", ui.defaultAudioId)
+        assertEquals(null, ui.clipboardSuggestionUrl)
     }
 }

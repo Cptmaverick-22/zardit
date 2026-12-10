@@ -1895,14 +1895,53 @@ def render_history_table(entries):
     print_block(table, top=1)
 
 
+def _filter_history_entries(entries, query):
+    """Filter history entries by media kind keyword or title/channel/quality substring."""
+
+    clean = (query or "").strip().lower()
+    if not clean:
+        return list(entries)
+    kind_aliases = {
+        "video": "video",
+        "videos": "video",
+        "audio": "audio",
+        "mp3": "audio",
+        "image": "image",
+        "images": "image",
+        "photo": "image",
+        "photos": "image",
+        "subs": "subtitles",
+        "sub": "subtitles",
+        "subtitle": "subtitles",
+        "subtitles": "subtitles",
+    }
+    target_kind = kind_aliases.get(clean)
+    matched = []
+    for entry in entries:
+        if target_kind and entry.get("kind") == target_kind:
+            matched.append(entry)
+            continue
+        hay = " ".join([
+            str(entry.get("title") or ""),
+            str(entry.get("channel") or ""),
+            str(entry.get("platform") or ""),
+            str(entry.get("quality") or ""),
+            str(entry.get("kind") or ""),
+        ]).lower()
+        if clean in hay:
+            matched.append(entry)
+    return matched
+
+
 def show_history():
-    """Browse, play, remove, or clear downloaded media."""
+    """Browse, filter, play, remove, or clear downloaded media."""
 
     print_section("Download History")
+    active_filter = ""
 
     while True:
-        entries = load_history()
-        if not entries:
+        all_entries = load_history()
+        if not all_entries:
             print_block(
                 status_panel(
                     "No downloaded media in history yet.",
@@ -1913,22 +1952,39 @@ def show_history():
             )
             return
 
-        render_history_table(entries)
+        entries = _filter_history_entries(all_entries, active_filter)
+        total_bytes = sum(int(e.get("size") or 0) for e in all_entries if isinstance(e.get("size"), (int, float)))
+        size_summary = f" · {format_file_size(total_bytes)}" if total_bytes > 0 else ""
+        filter_summary = f" · Filter: {escape(active_filter)}" if active_filter else ""
+        print_line(f"[muted]{len(entries)} of {len(all_entries)} saved{size_summary}{filter_summary}[/]")
+
+        if entries:
+            render_history_table(entries)
+        else:
+            print_line("[warning]No history entries match that filter.[/]")
+
         print_line(
-            "[muted]Enter a number to play, [heading]R <num>[/] to remove, "
-            "[heading]C[/] to clear all, or [heading]Q[/] to return.[/]"
+            "[muted]Enter a number to play, [heading]F <term|type>[/] to filter, "
+            "[heading]R <num>[/] to remove, [heading]C[/] to clear all, or [heading]Q[/] to return.[/]"
         )
 
         action = prompt_line(
             "History action",
-            hint=f"1-{len(entries)}, R <#>, C, Q",
+            hint=f"1-{len(entries)}, F <term>, R <#>, C, Q",
         ).lower()
 
         if not action or action == "q":
             return
 
+        if action == "f" or action.startswith("f "):
+            term = action[1:].strip()
+            if not term:
+                term = prompt_line("Filter by title, platform, or type", hint="video/audio/image/subs or blank to clear")
+            active_filter = term.strip()
+            continue
+
         if action == "c":
-            if confirm(f"Clear all {len(entries)} item(s) from history?"):
+            if confirm(f"Clear all {len(all_entries)} item(s) from history?"):
                 delete_files = confirm(
                     "Also delete downloaded video/audio files from disk?"
                 )
@@ -2127,6 +2183,12 @@ def build_cli_parser():
         help="Media URL for direct download without entering the interactive menu.",
     )
     parser.add_argument(
+        "--urls-file",
+        default=None,
+        metavar="PATH",
+        help="Read media URLs (one per line, ignoring # comments) for sequential direct downloads.",
+    )
+    parser.add_argument(
         "--kind",
         choices=("video", "audio"),
         default="video",
@@ -2223,6 +2285,59 @@ def run_direct_cli(args):
     return 0 if ok else 1
 
 
+def _load_urls_file(file_path):
+    """Read valid public media URLs from a newline-delimited batch file."""
+
+    path = Path(file_path)
+    try:
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise DownloadError(f"Could not read URLs file: {exc}") from exc
+
+    urls = []
+    for idx, raw_line in enumerate(raw_lines, start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        valid_url = extract_media_url(stripped)
+        if not valid_url:
+            raise DownloadError(f"Line {idx} in URLs file is not a valid public URL.")
+        urls.append(valid_url)
+
+    if not urls:
+        raise DownloadError("No downloadable URLs found in the URLs file.")
+    return urls
+
+
+def run_batch_cli(args):
+    """Execute sequential direct CLI downloads for every URL in --urls-file."""
+
+    check_requirements()
+    try:
+        urls = _load_urls_file(args.urls_file)
+    except DownloadError as error:
+        show_error(error)
+        return 2
+
+    failures = 0
+    total = len(urls)
+    for index, url in enumerate(urls, start=1):
+        print_line(f"\n[accent.bold]Batch item {index}/{total}:[/] {escape(url)}")
+        single_args = argparse.Namespace(**vars(args))
+        single_args.url = url
+        code = run_direct_cli(single_args)
+        if code == 2:
+            return 2
+        if code != 0:
+            failures += 1
+
+    if failures:
+        print_line(f"\n[warning]Batch completed with {failures} failure(s) out of {total}.[/]")
+        return 1
+    print_line(f"\n[success]All {total} batch item(s) completed.[/]")
+    return 0
+
+
 def run(argv=None):
     global _CLI_PRESET_CLIP
     setup_logging()
@@ -2242,6 +2357,12 @@ def run(argv=None):
         if clip_err:
             show_error(clip_err)
             return 2
+
+    if args.urls_file:
+        if args.url:
+            show_error("Specify either --url or --urls-file, not both.")
+            return 2
+        return run_batch_cli(args)
 
     if args.url:
         return run_direct_cli(args)

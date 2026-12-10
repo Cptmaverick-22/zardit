@@ -28,9 +28,9 @@
 
 Zardit builds a complete application layer on top of [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) across **three interfaces**:
 
-- **Desktop App (`gui.py` / `Zardit`)** — Responsive PySide6 interface with **Auto / Light / Dark** themes, clickable platform quick-launch tiles, one-tap **Paste & Fetch**, **IG / FB** private access (local browser cookies or offline page-source parser), multi-track **Subtitle** workflows, **Video & Photos** mixed carousel controls, interactive gallery previews, built-in **History** management, and unified **Updates** (Zardit app + `yt-dlp`).
-- **Terminal App (`main.py` / `zardit-cli`)** — Themed Rich menu-driven CLI sharing settings, **IG / FB** access, multi-track subtitles (`.srt` / embedded MP4), app & `yt-dlp` updates, and download history with the desktop app.
-- **Android App (`android/`)** — Material 3 Jetpack Compose companion app (`arm64-v8a`) featuring a floating pill dock with **Liquid Glass**, **Frosted**, and **Solid** themes (plus scroll-aware minimize/expand, morphing active-transfer pill, and tab backstack navigation), **Home / History / Settings** tabs, Material 3 multi-track **Subtitle** sheet, optional slim **FFmpeg Addon** (MP3 + MP4 `mov_text` soft subtitles), Android **Share-sheet** integration, **Auto / Light / Dark** themes, foreground download service & notifications, native `MediaMuxer` + Media3 `Mp4Muxer` assembly, Storage Access Framework (`Downloads/Zardit`), SHA-256 verified in-app **Updates**, and local AES-256-GCM encrypted **IG / FB** sign-in.
+- **Desktop App (`gui.py` / `Zardit`)** — Responsive PySide6 interface with a clean 3-tab **Downloader / History / Settings** shell, loading skeleton cards, drag-and-drop URL/`.txt` support, keyboard shortcuts, passive clipboard quick-detect, **Auto / Light / Dark** themes, clickable platform quick-launch tiles, one-tap **Paste & Fetch**, **IG / FB** private access (local browser cookies or offline page-source parser), visual **Clip Range** sliders & presets, multi-track **Subtitle** workflows, **Video & Photos** mixed carousel controls, interactive gallery previews, built-in **History** management with **Reveal in Folder**, and unified **Updates** (Zardit app + `yt-dlp`).
+- **Terminal App (`main.py` / `zardit-cli`)** — Themed Rich menu-driven CLI plus direct `--url` / `--urls-file` batch downloads and `--start`/`--end` clip trimming, sharing settings, **IG / FB** access, multi-track subtitles (`.srt` / embedded MP4), app & `yt-dlp` updates, and searchable/filterable download history with the desktop app.
+- **Android App (`android/`)** — Material 3 Jetpack Compose companion app (`arm64-v8a`) featuring a floating pill dock with **Liquid Glass**, **Frosted**, and **Solid** themes (plus scroll-aware minimize/expand, morphing active-transfer pill, live inline Home transfer card, and tab backstack navigation), **Home / History / Settings** tabs, shimmer loading skeletons, swipeable pinch-to-zoom lightbox preview, visual Material 3 clip `RangeSlider` + presets, passive clipboard resume suggestions, `LazyColumn` **History** with **Subs** filter, Material 3 multi-track **Subtitle** sheet, optional slim **FFmpeg Addon** (MP3 + MP4 `mov_text` soft subtitles), Android **Share-sheet** integration, **Auto / Light / Dark** themes + opt-in Android 12+ **Material You** dynamic color, foreground download service & notifications, native `MediaMuxer` + Media3 `Mp4Muxer` assembly, Storage Access Framework (`Downloads/Zardit`), SHA-256 verified in-app **Updates**, and local AES-256-GCM encrypted **IG / FB** sign-in.
 
 ### Platform Compatibility
 
@@ -52,7 +52,7 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
 
 ### Downloading & Formats
 - **Video as MP4** — Clean, deduplicated resolution list with estimated file sizes per stream (including probed direct-stream size estimates).
-- **Time-Range Clip Downloads (Desktop, CLI & Android)** — Optionally specify **Start** and **End** timestamps (`MM:SS` or `HH:MM:SS`) to download a trimmed clip of a single video or audio track without touching full-length files; Desktop uses lossless stream copy when keyframe-aligned and re-encodes mid-GOP only when needed, CLI supports `--start`/`--end`, and Android trims natively with Media3.
+- **Time-Range Clip Downloads (Desktop, CLI & Android)** — Specify **Start** and **End** timestamps (`MM:SS` or `HH:MM:SS`), drag visual dual-handle clip range sliders, or tap quick presets (**First 30s**, **First 1m**, **Last 30s**) to download trimmed clips of single videos or audio tracks without touching full-length files; Desktop uses lossless stream copy when keyframe-aligned and re-encodes mid-GOP only when needed, CLI supports `--start`/`--end`, and Android trims natively with Media3.
 - **Advanced Subtitle Workflows (Desktop, CLI & Android)** — Select **multiple subtitle tracks** simultaneously across languages while keeping **Manual** and **Auto** tracks independent (auto-translated `tlang=` duplicates filtered out). Choose from three modes:
   - **Video Only** — Standard MP4 download.
   - **Video + Subtitles** — Save **Separate `.srt`** sidecars, **Embed in MP4** (`mov_text` soft subtitles via FFmpeg), or **Both**.
@@ -62,7 +62,8 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
 - **Playlists & Smart Ranges** — Download everything, enter ranges like `1-3, 5, 8-10`, filter by title (desktop), or toggle individual items. Desktop GUI and Android automatically remember your last partial range and item selection per URL (stored via hashed URL keys with safe item-ID matching) and let you reset with one tap. Pasting a single video URL from inside a playlist lets you choose between downloading just that item or the full playlist. Background prefetching prepares the next playlist item while the current item downloads.
 
 ### Interface, Reliability & Convenience
-- **Android Floating Dock & Backstack Navigation** — Choose between **Liquid Glass** (crystal-clear translucent dynamic blur with Fresnel specular rims and glossy lens sheen), **Frosted** (neutral smoked/frosted dynamic blur), and **Solid** dock styles in **Settings**. Includes scroll-aware minimize/expand, an active-transfer pill (`Pause` / `Resume` / `Cancel`), and tab backstack navigation (`Home → History → Settings → Back → History → Home`).
+- **Interface, Workflow & Modernization** — Structured loading skeletons while fetching across Desktop and Android; Desktop drag-and-drop URL/`.txt` link dropzone, keyboard shortcuts (`Ctrl+L`, `Ctrl+Shift+V`, `Ctrl+1..3`, `Esc`), and **Reveal in Folder** in History; passive in-memory clipboard quick-detect banners (`Fetch` / `Dismiss` — never auto-fetching without user action); swipeable pinch-to-zoom Android media lightbox pager; opt-in Android 12+ **Material You** dynamic color; and **Auto / Light / Dark** themes everywhere.
+- **Android Floating Dock & Backstack Navigation** — Choose between **Liquid Glass**, **Frosted**, and **Solid** dock styles in **Settings**. Includes scroll-aware minimize/expand, a morphing active-transfer pill (`Pause` / `Resume` / `Cancel`) paired with live Home transfer details, and tab backstack navigation (`Home → History → Settings → Back → History → Home`).
 - **Live Progress & Clean Cancel** — Real-time progress, speed, downloaded bytes, ETA (desktop), partial-failure isolation for multi-track subtitles, and automatic cleanup of leftover temporary files when cancelled.
 - **Duplicate Prevention & Session Reuse** — Skips already-downloaded items at the same quality (including cross-matching Instagram share tokens vs. shortcodes across Desktop and Android), and caches recent desktop lookups for 15 minutes to speed up repeat fetches.
 - **Retries & Disk-Space Safety** — Retries selected transient HTTP `403` / `429` / `5xx` errors and checks free storage before starting desktop downloads.
@@ -205,17 +206,18 @@ python zardit_app.py
 
 ## 🖥️ Using the Window App
 
-1. **Paste a link** and click **Paste & Fetch** or **Fetch**.
-2. Review the preview card (thumbnail, platform badge, title, creator, duration/date, or gallery count).
+1. **Paste, Drop, or Quick-Detect a link:** Paste a URL (`Ctrl+Shift+V` / **Paste & Fetch**), drag a link or `.txt` file onto the window, or use the passive clipboard quick-detect banner when switching back into Zardit (`Ctrl+L` focuses the URL bar).
+2. Review the structured preview card (thumbnail, platform & format badge, title, creator, duration/date, or gallery count).
 3. Choose **Video (MP4)** (or **Video & Photos** for mixed carousels), **Audio (MP3 / M4A)**, or **Image**.
-4. Pick your **quality, format, or subtitle tracks** — your last choices are remembered automatically:
+4. Pick your **quality, clip range, format, or subtitle tracks** — your defaults and per-URL selections are remembered automatically:
+   - Optionally adjust the **Clip range** via the dual-handle slider, quick presets (**First 30s**, **First 1m**, **Last 30s**), or `MM:SS` / `HH:MM:SS` inputs.
    - Under **Video**, switch between **Video Only**, **Video + Subtitles** (**Separate `.srt`**, **Embed in MP4**, or **Both**), and **Subtitles Only**, and search/select multiple **Manual** and **Auto** subtitle tracks from the compact subtitle drawer.
    - For playlists or galleries, select items via checkboxes, ranges (`1-3, 5, 8-10`), title filter, or the image preview modal. Mixed carousels expose separate **Video quality** and **Image quality** controls.
-5. Check **Save to** (**Change…** to pick another folder) and click **Download**.
-6. Use the **History** tab to play, open, or remove past downloads, switch **Auto / Light / Dark** in the top bar, or open **Updates** to check for Zardit app and `yt-dlp` updates.
-7. **Optional Private Instagram & Facebook (`IG / FB`):** Click **IG / FB** in the top bar for two completely local options:
-   - **Option 1 — Browser Cookies:** Pick a signed-in browser (**Chrome, Firefox, Edge, Brave, Chromium, Opera, or Vivaldi**). Zardit saves only the browser name in `settings.json` and lets `yt-dlp` read that browser's cookie store in memory during requests.
-   - **Option 2 — Paste Page Source (100% Offline):** Open the post in your browser, press **`Ctrl+U`** (or open `?__a=1&__d=dis`), copy the source, and extract video, audio, or carousels completely offline inside Zardit.
+5. Check **Save to** (**Change…** to pick another folder) and click **Download** (`Esc` closes drawers or cancels an active transfer).
+6. Use the **History** tab (`Ctrl+2`) to filter (`All / Video / Audio / Image / Subs`), play, **Reveal in Folder**, or remove past downloads alongside total saved storage metrics.
+7. Open the **Settings** tab (`Ctrl+3`) to configure default video/audio quality, default download folder, **Auto / Light / Dark** appearance, **IG / FB** private access, unified **Updates** + daily check toggle, log folder access, and **About**:
+   - **IG / FB Option 1 — Browser Cookies:** Pick a signed-in browser (**Chrome, Firefox, Edge, Brave, Chromium, Opera, or Vivaldi**). Zardit saves only the browser name in `settings.json` and lets `yt-dlp` read that browser's cookie store in memory during requests.
+   - **IG / FB Option 2 — Paste Page Source (100% Offline):** Open the post in your browser, press **`Ctrl+U`** (or open `?__a=1&__d=dis`), copy the source, and extract video, audio, or carousels completely offline inside Zardit.
 
 ---
 
@@ -224,7 +226,7 @@ python zardit_app.py
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v1.7.1 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v1.8.0 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │
@@ -253,6 +255,8 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 
 - Enter **`1`–`6`**, **`S`**, **`I`**, **`H`**, **`G`**, or **`T`** (`tc` to quick-cycle **Auto / Light / Dark**, or launch with `--theme auto|light|dark`).
 - Choose **`[S] Download Subtitles`** for direct `.srt` downloads without video, or select **Video + Subtitles** (`Separate .srt`, `Embed in MP4`, or `Both`) when downloading via **`[1]`**.
+- In **`[H] Download History`**, enter **`F <term|type>`** (e.g., `F subs` or `F audio`) to filter entries by type or keyword, **`R <#>`** to remove, **`C`** to clear, or a number to play.
+- Run non-interactive direct or batch downloads directly from the shell: `zardit-cli --url "<URL>" --kind video --quality 1080 --start 00:30 --end 01:15`, or `zardit-cli --urls-file urls.txt --kind audio --quality 320`.
 - Choose **`[G] IG / FB Access`** to pick a signed-in browser or paste/load saved page HTML/JSON offline.
 - Type **`Q`** at prompts to go back, or press **`Ctrl+C`** during a download to cancel cleanly.
 
@@ -260,12 +264,12 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 
 ## 📱 Using the Android App
 
-1. **Paste or Share a link:** Paste a URL and tap **Paste & Fetch** / **Fetch**, pick a **Quick browse platform** app, or share links directly into **Zardit** from any app's Android **Share** menu.
-2. **Choose Mode, Quality & Subtitles:** Switch between **Video (MP4)** (or **Video & Photos** on mixed carousels), **Audio** (**Original M4A**, or **128–320 kbps MP3** with the optional FFmpeg addon), and **Image** (**Original**, **PNG**, **JPG**, or **WebP** — available for standalone photos, video thumbnails, and playlists). Under Video, choose **Video Only**, **Video + Subtitles** (**Separate `.srt`**, **Embed in MP4**, or **Both**), or **Subtitles Only**, and pick multiple **Manual** / **Auto** tracks from the subtitle bottom sheet.
-3. **Floating Dock, Output Folder & Pause/Resume:** Saves to `Downloads/Zardit` by default, or any folder picked via **Settings** / **Change…** (Android Storage Access Framework). Pause, resume, or cancel active transfers from the morphing dock pill, and navigate back cleanly across visited tabs (`Home → History → Settings → Back`).
-4. **History with Thumbnails & File Cleanup:** Browse thumbnail **History** cards with **Open**, **Share**, remove single entries, or tap **Clear all** (`History only` vs. `Delete files too`).
+1. **Paste, Share, or Quick-Detect a link:** Paste a URL and tap **Paste & Fetch** / **Fetch**, pick a **Quick browse platform** app, share links into **Zardit** via Android **Share**, or tap **Fetch** on the passive clipboard suggestion banner when returning to the app.
+2. **Inspect & Choose Mode, Quality, Clips & Subtitles:** Tap any preview image or carousel zoom icon to open the swipeable, pinch-to-zoom lightbox (with an inline selection toggle). Switch between **Video (MP4)** (or **Video & Photos** on mixed carousels), **Audio** (**Original M4A**, or **128–320 kbps MP3** with the optional FFmpeg addon), and **Image** (**Original**, **PNG**, **JPG**, or **WebP**). Optionally trim single tracks via the Material 3 clip `RangeSlider`, quick presets, or `MM:SS` / `HH:MM:SS` fields, and select **Manual** / **Auto** subtitle tracks from the subtitle bottom sheet.
+3. **Floating Dock, Live Transfer Details & Output Folder:** Saves to `Downloads/Zardit` by default, or any folder picked via **Settings** / **Change…** (Storage Access Framework). Monitor live speed/percentage and **Pause / Resume / Cancel** from both the inline Home transfer card and the morphing floating dock pill, and navigate back cleanly across visited tabs (`Home → History → Settings → Back`).
+4. **History with Thumbnails, Filters & File Cleanup:** Scroll smoothly through virtualized `LazyColumn` **History** cards with **All / Video / Audio / Image / Subs** filters, total saved storage summary, **Open**, **Share**, remove single entries, or **Clear all** (`History only` vs. `Delete files too`).
 5. **Optional Instagram & Facebook Sign-In (`IG/FB`):** Tap **IG/FB** at the top to sign in locally (`Android Keystore AES-256-GCM`) using a realistic WebView session that persists across app updates.
-6. **Settings, Dock Themes & Updates (`Settings` / `Updates`):** Configure theme (**Auto / Light / Dark**), **Dock style** (**Liquid Glass**, **Frosted**, or **Solid**), default video quality, Wi-Fi only mode, optional slim **FFmpeg Addon**, **Engine** (`yt-dlp`) updates, and **Zardit** app updates (with SHA-256 verification).
+6. **Settings, Material You, Dock Themes & Updates (`Settings` / `Updates`):** Configure theme (**Auto / Light / Dark** + opt-in Android 12+ **Material You dynamic color**), **Dock style** (**Liquid Glass**, **Frosted**, or **Solid**), default video quality, default audio format, Wi-Fi only mode, optional slim **FFmpeg Addon**, **Engine** (`yt-dlp`) updates, and **Zardit** app updates (with SHA-256 verification).
 
 ---
 
@@ -286,10 +290,10 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 
 Outdated extractors are the #1 reason fetches suddenly fail when platforms update their pages.
 
-- **Zardit App Updates:** Both Desktop (**Updates** button / CLI **`[5]`**) and Android (**Updates** button) check GitHub Releases for newer builds (including hotfixes on the same version tag), verify **SHA-256** hashes, and launch the downloaded installer/APK on your confirmation.
+- **Zardit App Updates:** Both Desktop (**Settings → Updates** / CLI **`[5]`**) and Android (**Updates** / **Settings**) check GitHub Releases for newer builds (including hotfixes on the same version tag), verify **SHA-256** hashes, and launch the downloaded installer/APK on your confirmation.
 - **`yt-dlp` / Engine Updates:**
-  - **Desktop:** Open **Updates** in the window (or **`[5]`** in the CLI). Zardit checks PyPI (`check_updates: false` in `settings.json` to disable daily checks), verifies **SHA-256** checksums, smoke-tests source updates, activates on restart, and lets you roll back to **"Use the built-in version"** any time.
-  - **Android:** Open **Updates** in the top bar (or **Settings → Updates & Tools**) to update the on-device extraction **Engine**.
+  - **Desktop:** Open **Updates** inside the **Settings** tab (or **`[5]`** in the CLI). Zardit checks PyPI (`check_updates: false` in `settings.json` to disable daily checks), verifies **SHA-256** checksums, smoke-tests source updates, activates on restart, and lets you roll back to **"Use the built-in version"** any time.
+  - **Android:** Open **Updates** in the top bar (or **Settings → Accounts & Updates**) to update the on-device extraction **Engine**.
 
 ---
 
@@ -363,17 +367,17 @@ zardit/
 ├── theme.py               # Auto / Light / Dark palettes and QSS
 ├── history.py             # Shared download history
 ├── logs.py                # Rotating logs & redacted diagnostics
-├── desktop.py             # Notifications & file/folder openers
-├── zardit_core/           # Shared core modules (URLs, errors, naming, formats, IG/FB, app updater)
+├── desktop.py             # Notifications & OS file/folder openers (open & reveal)
+├── zardit_core/           # Shared core modules (URLs, errors, naming, formats, IG/FB, Threads, images, media probe, app updater)
 ├── android/               # Android app (Kotlin, Jetpack Compose, Material 3)
 │   ├── app/src/main/kotlin/io/github/cptmaverick_22/zardit/
-│   │   ├── MainActivity.kt        # Compose entry point & ACTION_SEND handler
+│   │   ├── MainActivity.kt        # Compose entry point, ACTION_SEND & clipboard focus hook
 │   │   ├── ZarditApp.kt           # Engine initialization
 │   │   ├── data/                  # Prefs, HistoryStore, EncryptedCookieStore, IG/FB auth, DiagnosticLog
-│   │   ├── downloader/            # ZarditEngine, ZarditParser, NativeMuxer, AppUpdater, FfmpegAddonManager, MediaModels
+│   │   ├── downloader/            # ZarditEngine, MediaTransfer, SubtitleDownloader, PlatformExtractors, ZarditParser, NativeMuxer, AppUpdater, FfmpegAddonManager, MediaModels
 │   │   ├── service/               # DownloadService foreground notification worker
-│   │   └── ui/                    # Material 3 screens, ViewModel, Dock themes, Settings, History, Dialogs & Theme
-│   ├── app/src/test/              # Android JVM unit tests (parser, updater, FFmpeg addon, diagnostics, dock/nav)
+│   │   └── ui/                    # Material 3 screens, Lightbox, ViewModel, Dock themes, Settings, History (LazyColumn), Dialogs & Dynamic Theme
+│   ├── app/src/test/              # Android JVM unit tests & shared cross-platform fixture loader
 │   └── ffmpeg-addon/              # Optional slim arm64-v8a FFmpeg addon module (MP3 & mov_text muxing)
 ├── assets/                # SVG, PNG & multi-resolution ICO icons
 ├── docs/release-notes/    # Per-release changelogs
@@ -384,7 +388,7 @@ zardit/
 ├── .github/workflows/     # Linux CI, Windows CI, Android CI & tagged Release workflow
 ├── requirements.txt
 ├── requirements-dev.txt
-└── tests/                 # Desktop, core, subtitle, updater, privacy & GUI/CLI test suites
+└── tests/                 # Desktop, core, subtitle, updater, privacy, GUI/CLI & shared JSON fixture test suites
 ```
 
 > **Important:** `updater.activate()` must execute before anything imports `yt_dlp`. Keep it at the top of any desktop entry point.
@@ -429,9 +433,9 @@ cd android
 
 Priorities may shift as upstream platforms change; listed items are goals rather than commitments:
 
-- Gradual modularization of `downloader.py` and `ZarditEngine.kt` for safer per-platform maintenance
-- Playlist/carousel selection polish across Desktop and Android
-- Expanded Android backup exclusions and UI/instrumentation test coverage
+- Multi-item background download queue across Desktop GUI and Android
+- Expanded Android Jetpack Compose UI & instrumentation test coverage (`androidTest`)
+- Continued upstream extractor resilience and packaging polish
 
 ## 📜 Legal and Responsible Use
 

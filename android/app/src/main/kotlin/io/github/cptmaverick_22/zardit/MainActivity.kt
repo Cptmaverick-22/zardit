@@ -1,6 +1,8 @@
 package io.github.cptmaverick_22.zardit
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -44,7 +46,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val uiState by viewModel.uiState.collectAsState()
-            ZarditTheme(themeMode = uiState.themeMode) {
+            ZarditTheme(
+                themeMode = uiState.themeMode,
+                dynamicColor = uiState.dynamicColorEnabled,
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -58,6 +63,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshFfmpegAddonState()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val text = runCatching {
+            if (!clipboard.hasPrimaryClip()) return@runCatching null
+            clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull()
+        viewModel.onClipboardTextObserved(text)
     }
 
     override fun onNewIntent(intent: Intent) {

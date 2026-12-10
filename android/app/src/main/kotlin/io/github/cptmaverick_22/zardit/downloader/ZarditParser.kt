@@ -1755,4 +1755,20 @@ object ZarditParser {
         }
         return result
     }
+
+    private val firstHttpUrlRegex = Regex("https?://\\S+")
+
+    fun extractFirstHttpUrl(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return firstHttpUrlRegex.findAll(text)
+            .map { it.value.trimEnd('.', ',', '!', ')', ';', ']', '>', '"', '\'') }
+            .firstOrNull { isSafePublicUrl(it) }
+    }
+
+    fun detectKnownPlatformClipboardUrl(text: String?): Pair<String, String>? {
+        val url = extractFirstHttpUrl(text) ?: return null
+        val platform = detectPlatformName(url)
+        if (platform == "Web") return null
+        return url to platform
+    }
 }

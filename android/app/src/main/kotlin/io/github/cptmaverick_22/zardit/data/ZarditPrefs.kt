@@ -38,6 +38,19 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putInt(KEY_DEFAULT_VIDEO_QUALITY, height).apply()
     }
 
+    fun getDefaultAudioId(): String = prefs.getString(KEY_DEFAULT_AUDIO_ID, "orig_m4a") ?: "orig_m4a"
+
+    fun setDefaultAudioId(audioId: String) {
+        val clean = audioId.trim().ifEmpty { "orig_m4a" }
+        prefs.edit().putString(KEY_DEFAULT_AUDIO_ID, clean).apply()
+    }
+
+    fun isDynamicColorEnabled(): Boolean = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    }
+
     fun isWifiOnlyDownloadsEnabled(): Boolean = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false)
 
     fun setWifiOnlyDownloadsEnabled(enabled: Boolean) {
@@ -124,6 +137,8 @@ class ZarditPrefs(context: Context) {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_DOCK_STYLE = "dock_style"
         private const val KEY_DEFAULT_VIDEO_QUALITY = "default_video_quality"
+        private const val KEY_DEFAULT_AUDIO_ID = "default_audio_id"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_TREE_URI = "download_tree_uri"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_app_updates"

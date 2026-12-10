@@ -14,8 +14,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -33,7 +37,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -90,6 +98,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -111,7 +120,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -119,9 +131,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -130,10 +146,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -496,6 +514,12 @@ fun MainScreen(
                         onClipStartChanged = viewModel::onClipStartChanged,
                         onClipEndChanged = viewModel::onClipEndChanged,
                         onClearClipRange = viewModel::onClearClipRange,
+                        onClipSliderChanged = viewModel::onClipSliderChanged,
+                        onAcceptClipboardSuggestion = viewModel::acceptClipboardSuggestion,
+                        onDismissClipboardSuggestion = viewModel::dismissClipboardSuggestion,
+                        onPauseDownload = viewModel::pauseDownload,
+                        onResumeDownload = viewModel::resumeDownload,
+                        onCancelDownload = viewModel::cancelDownload,
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onResetFolder = { viewModel.resetFolder() },
                         onTriggerDownload = { triggerDownload() },
@@ -560,8 +584,10 @@ fun MainScreen(
                         onOpenFolder = { viewModel.openDownloadsFolder() },
                         onResetFolder = { viewModel.resetFolder() },
                         onDefaultQualitySelected = viewModel::setDefaultVideoQuality,
+                        onDefaultAudioSelected = viewModel::setDefaultAudioId,
                         onWifiOnlyChanged = viewModel::setWifiOnlyDownloads,
                         onThemeModeSelected = viewModel::onThemeModeSelected,
+                        onDynamicColorChanged = viewModel::setDynamicColorEnabled,
                         onDockStyleSelected = viewModel::onDockStyleSelected,
                         onManageAccounts = { showAccountsSheet = true },
                         onInstallFfmpeg = viewModel::installFfmpegAddon,
@@ -964,6 +990,12 @@ private fun HomeTab(
     onClipStartChanged: (String) -> Unit,
     onClipEndChanged: (String) -> Unit,
     onClearClipRange: () -> Unit,
+    onClipSliderChanged: (Int, Int) -> Unit,
+    onAcceptClipboardSuggestion: () -> Unit,
+    onDismissClipboardSuggestion: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onTriggerDownload: () -> Unit,
@@ -977,6 +1009,7 @@ private fun HomeTab(
     val detectedPlatform = remember(ui.url) {
         if (ui.url.isBlank()) null else ZarditParser.detectPlatformName(ui.url)
     }
+    var lightboxInitialIndex by remember(ui.preview?.mediaId) { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
@@ -1076,6 +1109,53 @@ private fun HomeTab(
                     )
                 }
 
+                if (!ui.isFetching && ui.clipboardSuggestionUrl != null && ui.clipboardSuggestionPlatform != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentPaste,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${ui.clipboardSuggestionPlatform} link in clipboard",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onAcceptClipboardSuggestion,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Fetch", style = MaterialTheme.typography.labelMedium)
+                            }
+                            IconButton(
+                                onClick = onDismissClipboardSuggestion,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss clipboard link",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 ui.fetchError?.let { error ->
                     Text(
                         text = error,
@@ -1090,6 +1170,10 @@ private fun HomeTab(
                     }
                 }
             }
+        }
+
+        if (ui.isFetching && ui.preview == null) {
+            SkeletonPreviewCard()
         }
 
         // Idle Quick-Launch Platforms + Recent Downloads Strip (shown when no preview is active)
@@ -1251,7 +1335,10 @@ private fun HomeTab(
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = preview.thumbnailUrl != null || preview.carouselItems.isNotEmpty() || preview.imageUrls.isNotEmpty()) {
+                                lightboxInitialIndex = 0
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (preview.thumbnailUrl != null) {
@@ -1369,7 +1456,7 @@ private fun HomeTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (preview.carouselItems.isNotEmpty()) {
-                                preview.carouselItems.forEach { item ->
+                                preview.carouselItems.forEachIndexed { listPos, item ->
                                     val selected = item.index in ui.selectedImageIndices
                                     val thumbModel = item.thumbnailUrl ?: item.imageUrl
                                     Surface(
@@ -1430,6 +1517,27 @@ private fun HomeTab(
                                                     )
                                                 }
                                             }
+                                            if (!thumbModel.isNullOrBlank()) {
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.62f),
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(6.dp)
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable { lightboxInitialIndex = listPos },
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            Icons.Rounded.ZoomIn,
+                                                            contentDescription = "Inspect item",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             Checkbox(
                                                 checked = selected,
                                                 onCheckedChange = { onToggleImage(item.index) },
@@ -1461,6 +1569,25 @@ private fun HomeTab(
                                                     .height(110.dp)
                                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                             )
+                                            Surface(
+                                                color = Color.Black.copy(alpha = 0.62f),
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { lightboxInitialIndex = idx },
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.Rounded.ZoomIn,
+                                                        contentDescription = "Inspect photo",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                }
+                                            }
                                             Checkbox(
                                                 checked = selected,
                                                 onCheckedChange = { onToggleImage(idx) },
@@ -1813,13 +1940,25 @@ private fun HomeTab(
                                 modifier = Modifier.padding(vertical = 2.dp),
                                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                             )
+                            val clipDurationSec = remember(preview.durationSeconds, preview.durationText) {
+                                preview.durationSeconds ?: run {
+                                    val parts = preview.durationText.trim().split(":").mapNotNull { it.toIntOrNull() }
+                                    when (parts.size) {
+                                        2 -> parts[0] * 60 + parts[1]
+                                        3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+                                        else -> 0
+                                    }
+                                }.takeIf { it > 0 }
+                            }
                             ClipRangeSection(
                                 startText = ui.clipStartText,
                                 endText = ui.clipEndText,
+                                durationSeconds = clipDurationSec,
                                 validRange = ui.validClipRange,
                                 errorText = ui.clipValidationError,
                                 onStartChanged = onClipStartChanged,
                                 onEndChanged = onClipEndChanged,
+                                onSliderChanged = onClipSliderChanged,
                                 onClear = onClearClipRange,
                             )
                         }
@@ -1903,9 +2042,27 @@ private fun HomeTab(
                     }
 
                     when (val state = downloadState) {
-                        // Active transfer progress & Pause/Resume/Cancel controls live exclusively
-                        // in the floating dock pill so they don't duplicate behind the overlay.
-                        is DownloadState.Running, is DownloadState.Paused -> Unit
+                        is DownloadState.Running -> {
+                            ActiveTransferHomeDetails(
+                                title = state.title,
+                                progressPercent = state.progressPercent,
+                                statusLine = state.statusLine,
+                                isPaused = false,
+                                onPauseOrResume = onPauseDownload,
+                                onCancel = onCancelDownload,
+                            )
+                        }
+
+                        is DownloadState.Paused -> {
+                            ActiveTransferHomeDetails(
+                                title = state.title,
+                                progressPercent = state.progressPercent,
+                                statusLine = state.statusLine,
+                                isPaused = true,
+                                onPauseOrResume = onResumeDownload,
+                                onCancel = onCancelDownload,
+                            )
+                        }
 
                         is DownloadState.Completed -> {
                             val prefix = if (state.alreadyExisted) "Already downloaded: " else "Saved to "
@@ -2043,6 +2200,18 @@ private fun HomeTab(
             modifier = Modifier
                 .navigationBarsPadding()
                 .height(if (isRunning || isPaused) 142.dp else 82.dp),
+        )
+    }
+
+    val currentPreview = ui.preview
+    val startIdx = lightboxInitialIndex
+    if (currentPreview != null && startIdx != null) {
+        MediaLightboxDialog(
+            preview = currentPreview,
+            initialIndex = startIdx,
+            selectedImageIndices = ui.selectedImageIndices,
+            onToggleImage = onToggleImage,
+            onDismiss = { lightboxInitialIndex = null },
         )
     }
 }
@@ -3198,16 +3367,377 @@ private fun SubtitleOptionRow(
 }
 
 @Composable
+private fun SkeletonPreviewCard() {
+    val transition = rememberInfiniteTransition(label = "skeletonPulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeletonAlpha",
+    )
+    val blockColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(blockColor),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(blockColor),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(13.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(blockColor),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(blockColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveTransferHomeDetails(
+    title: String,
+    progressPercent: Float,
+    statusLine: String,
+    isPaused: Boolean,
+    onPauseOrResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (isPaused) "Paused" else "Downloading",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (progressPercent > 0f) {
+                Text(
+                    text = "${progressPercent.toInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (title.isNotBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (progressPercent > 0f) {
+            LinearProgressIndicator(
+                progress = { (progressPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+            )
+        }
+        if (statusLine.isNotBlank()) {
+            Text(
+                text = statusLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onPauseOrResume,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (isPaused) "Resume" else "Pause", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = onCancel,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Cancel", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+private data class LightboxSlide(
+    val imageUrl: String?,
+    val title: String,
+    val badge: String,
+    val selectionIndex: Int?,
+)
+
+@Composable
+private fun MediaLightboxDialog(
+    preview: io.github.cptmaverick_22.zardit.downloader.MediaPreview,
+    initialIndex: Int,
+    selectedImageIndices: Set<Int>,
+    onToggleImage: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val slides = remember(preview) {
+        when {
+            preview.carouselItems.isNotEmpty() -> preview.carouselItems.map { item ->
+                LightboxSlide(
+                    imageUrl = item.thumbnailUrl ?: item.imageUrl ?: preview.thumbnailUrl,
+                    title = item.title,
+                    badge = if (item.isImage) "PHOTO" else "VIDEO",
+                    selectionIndex = item.index,
+                )
+            }
+            preview.imageUrls.isNotEmpty() -> preview.imageUrls.mapIndexed { idx, img ->
+                LightboxSlide(
+                    imageUrl = img,
+                    title = preview.title,
+                    badge = "PHOTO",
+                    selectionIndex = if (preview.imageUrls.size > 1) idx else null,
+                )
+            }
+            else -> listOf(
+                LightboxSlide(
+                    imageUrl = preview.thumbnailUrl,
+                    title = preview.title,
+                    badge = preview.platform,
+                    selectionIndex = null,
+                ),
+            )
+        }
+    }
+    if (slides.isEmpty()) return
+    val clampedStart = initialIndex.coerceIn(0, slides.lastIndex)
+    val pagerState = rememberPagerState(initialPage = clampedStart, pageCount = { slides.size })
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val slide = slides[page]
+                var scale by remember(page) { mutableFloatStateOf(1f) }
+                var offset by remember(page) { mutableStateOf(Offset.Zero) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(page) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.25f
+                                    }
+                                },
+                            )
+                        }
+                        .pointerInput(page) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale > 1.01f) {
+                                    Offset(offset.x + pan.x, offset.y + pan.y)
+                                } else {
+                                    Offset.Zero
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!slide.imageUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = slide.imageUrl,
+                            contentDescription = slide.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp, vertical = 64.dp)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = offset.x
+                                    translationY = offset.y
+                                },
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.5f),
+                            modifier = Modifier.size(64.dp),
+                        )
+                    }
+                }
+            }
+
+            // Top overlay bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val activeSlide = slides[pagerState.currentPage]
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = activeSlide.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (slides.size > 1) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${slides.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = Color.White)
+                }
+            }
+
+            // Bottom overlay bar (title + selection switch for multi-item posts)
+            val activeSlide = slides[pagerState.currentPage]
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeSlide.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Double-tap or pinch to zoom",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f),
+                        )
+                    }
+                    activeSlide.selectionIndex?.let { selIdx ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Include",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                            )
+                            Switch(
+                                checked = selIdx in selectedImageIndices,
+                                onCheckedChange = { onToggleImage(selIdx) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ClipRangeSection(
     startText: String,
     endText: String,
+    durationSeconds: Int?,
     validRange: ClipRange?,
     errorText: String?,
     onStartChanged: (String) -> Unit,
     onEndChanged: (String) -> Unit,
+    onSliderChanged: (Int, Int) -> Unit,
     onClear: () -> Unit,
 ) {
     val hasInput = startText.isNotBlank() || endText.isNotBlank()
+    val dur = durationSeconds?.takeIf { it > 1 }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3251,6 +3781,43 @@ private fun ClipRangeSection(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Text("Clear", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        if (dur != null) {
+            val activeStart = (validRange?.startSeconds ?: 0).coerceIn(0, dur - 1)
+            val activeEnd = (validRange?.endSeconds ?: dur).coerceIn(activeStart + 1, dur)
+            RangeSlider(
+                value = activeStart.toFloat()..activeEnd.toFloat(),
+                onValueChange = { range ->
+                    val s = range.start.toInt().coerceIn(0, dur - 1)
+                    val e = range.endInclusive.toInt().coerceIn(s + 1, dur)
+                    onSliderChanged(s, e)
+                },
+                valueRange = 0f..dur.toFloat(),
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (dur >= 10) {
+                    SuggestionChip(
+                        onClick = { onSliderChanged(0, minOf(30, dur)) },
+                        label = { Text(if (dur < 30) "First ${dur}s" else "First 30s") },
+                    )
+                }
+                if (dur >= 65) {
+                    SuggestionChip(
+                        onClick = { onSliderChanged(0, 60) },
+                        label = { Text("First 1m") },
+                    )
+                }
+                if (dur > 35) {
+                    SuggestionChip(
+                        onClick = { onSliderChanged((dur - 30).coerceAtLeast(0), dur) },
+                        label = { Text("Last 30s") },
+                    )
                 }
             }
         }

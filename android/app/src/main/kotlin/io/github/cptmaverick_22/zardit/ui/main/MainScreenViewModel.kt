@@ -50,8 +50,10 @@ data class MainUiState(
     val tabBackStack: List<AppTab> = listOf(AppTab.DOWNLOADER),
     val url: String = "",
     val themeMode: ThemeMode = ThemeMode.AUTO,
+    val dynamicColorEnabled: Boolean = false,
     val dockStyle: DockStyle = DockStyle.FROSTED,
     val defaultVideoQuality: Int = 1080,
+    val defaultAudioId: String = "orig_m4a",
     val wifiOnlyDownloads: Boolean = false,
     val folderDisplayName: String = "Downloads/Zardit",
     val hasCustomFolder: Boolean = false,
@@ -97,6 +99,8 @@ data class MainUiState(
     val isFacebookConnected: Boolean = false,
     val history: List<HistoryItem> = emptyList(),
     val unseenHistoryCount: Int = 0,
+    val clipboardSuggestionUrl: String? = null,
+    val clipboardSuggestionPlatform: String? = null,
 ) {
     val canNavigateBack: Boolean get() = tabBackStack.size > 1
 }
@@ -114,12 +118,15 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     private var fetchJob: Job? = null
     private var duplicateCheckJob: Job? = null
     private var shareWaitJob: Job? = null
+    private var dismissedClipboardUrl: String? = null
 
     private val _uiState = MutableStateFlow(
         MainUiState(
             themeMode = prefs.getThemeMode(),
+            dynamicColorEnabled = prefs.isDynamicColorEnabled(),
             dockStyle = prefs.getDockStyle(),
             defaultVideoQuality = prefs.getDefaultVideoQuality(),
+            defaultAudioId = prefs.getDefaultAudioId(),
             wifiOnlyDownloads = prefs.isWifiOnlyDownloadsEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
@@ -219,13 +226,25 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
         } else {
-            _uiState.update { it.copy(url = value, fetchError = null) }
+            _uiState.update {
+                it.copy(
+                    url = value,
+                    fetchError = null,
+                    clipboardSuggestionUrl = if (it.clipboardSuggestionUrl == value.trim()) null else it.clipboardSuggestionUrl,
+                    clipboardSuggestionPlatform = if (it.clipboardSuggestionUrl == value.trim()) null else it.clipboardSuggestionPlatform,
+                )
+            }
         }
     }
 
     fun onThemeModeSelected(mode: ThemeMode) {
         prefs.setThemeMode(mode)
         _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        prefs.setDynamicColorEnabled(enabled)
+        _uiState.update { it.copy(dynamicColorEnabled = enabled) }
     }
 
     fun onDockStyleSelected(style: DockStyle) {
@@ -236,6 +255,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setDefaultVideoQuality(height: Int) {
         prefs.setDefaultVideoQuality(height)
         _uiState.update { it.copy(defaultVideoQuality = height) }
+    }
+
+    fun setDefaultAudioId(audioId: String) {
+        prefs.setDefaultAudioId(audioId)
+        _uiState.update { it.copy(defaultAudioId = audioId) }
     }
 
     fun setWifiOnlyDownloads(enabled: Boolean) {
@@ -390,6 +414,51 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onClearClipRange() {
         updateClipRange(startText = "", endText = "")
+    }
+
+    fun onClipSliderChanged(startSeconds: Int, endSeconds: Int) {
+        val safeStart = startSeconds.coerceAtLeast(0)
+        val safeEnd = endSeconds.coerceAtLeast(safeStart + 1)
+        updateClipRange(
+            startText = ZarditParser.formatClipTimestamp(safeStart),
+            endText = ZarditParser.formatClipTimestamp(safeEnd),
+        )
+    }
+
+    fun onClipboardTextObserved(rawText: String?) {
+        val candidate = ZarditParser.detectKnownPlatformClipboardUrl(rawText) ?: return
+        val (url, platform) = candidate
+        val currentUrl = _uiState.value.url.trim()
+        if (url == currentUrl || url == dismissedClipboardUrl) return
+        _uiState.update {
+            it.copy(
+                clipboardSuggestionUrl = url,
+                clipboardSuggestionPlatform = platform,
+            )
+        }
+    }
+
+    fun acceptClipboardSuggestion() {
+        val suggested = _uiState.value.clipboardSuggestionUrl ?: return
+        _uiState.update {
+            it.copy(
+                url = suggested,
+                clipboardSuggestionUrl = null,
+                clipboardSuggestionPlatform = null,
+                fetchError = null,
+            )
+        }
+        fetch(suggested)
+    }
+
+    fun dismissClipboardSuggestion() {
+        dismissedClipboardUrl = _uiState.value.clipboardSuggestionUrl
+        _uiState.update {
+            it.copy(
+                clipboardSuggestionUrl = null,
+                clipboardSuggestionPlatform = null,
+            )
+        }
     }
 
     private fun updateClipRange(startText: String, endText: String) {
@@ -590,12 +659,14 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun handleSharedUrl(sharedText: String) {
-        val extracted = extractFirstUrl(sharedText) ?: return
+        val extracted = ZarditParser.extractFirstHttpUrl(sharedText) ?: return
         _uiState.update {
             it.copy(
                 activeTab = AppTab.DOWNLOADER,
                 tabBackStack = listOf(AppTab.DOWNLOADER),
                 url = extracted,
+                clipboardSuggestionUrl = null,
+                clipboardSuggestionPlatform = null,
                 fetchError = null,
             )
         }
@@ -656,6 +727,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     val defaultHeight = preview.videoOptions
                         .firstOrNull { it.height <= preferredCap }?.height
                         ?: preview.videoOptions.firstOrNull()?.height
+                    val preferredAudioId = _uiState.value.defaultAudioId
+                    val defaultAudioId = preview.audioOptions
+                        .firstOrNull { it.id == preferredAudioId }?.id
+                        ?: preview.audioOptions.firstOrNull()?.id
+                        ?: "orig_m4a"
                     val defaultMode = when {
                         preview.hasMixedMedia -> DownloadMode.MIXED
                         preview.imageUrls.isNotEmpty() && preview.videoOptions.isEmpty() -> DownloadMode.IMAGE
@@ -722,10 +798,12 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                         it.copy(
                             isFetching = false,
                             fetchStatusText = null,
+                            clipboardSuggestionUrl = null,
+                            clipboardSuggestionPlatform = null,
                             preview = preview,
                             downloadMode = defaultMode,
                             selectedVideoHeight = defaultHeight,
-                            selectedAudioId = "orig_m4a",
+                            selectedAudioId = defaultAudioId,
                             subtitleWorkflowMode = SubtitleWorkflowMode.VIDEO_ONLY,
                             selectedSubtitles = emptySet(),
                             subtitleDelivery = SubtitleDelivery.SEPARATE,
@@ -1550,11 +1628,6 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
             else -> 0
         }
-    }
-
-    private fun extractFirstUrl(text: String): String? {
-        val regex = Regex("https?://\\S+")
-        return regex.find(text)?.value?.trimEnd('.', ',', ')', ';', ']', '>', '"', '\'')
     }
 
     companion object {

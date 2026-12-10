@@ -1,6 +1,7 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
 import androidx.compose.foundation.BorderStroke
+import android.os.Build
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,13 @@ import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 
 private val DEFAULT_QUALITY_CHOICES = listOf(2160, 1440, 1080, 720, 480)
+private val DEFAULT_AUDIO_CHOICES = listOf(
+    "orig_m4a" to "Original M4A",
+    "mp3_320" to "320 kbps MP3",
+    "mp3_256" to "256 kbps MP3",
+    "mp3_192" to "192 kbps MP3",
+    "mp3_128" to "128 kbps MP3",
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -62,8 +70,10 @@ internal fun SettingsTab(
     onOpenFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onDefaultQualitySelected: (Int) -> Unit,
+    onDefaultAudioSelected: (String) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
+    onDynamicColorChanged: (Boolean) -> Unit,
     onDockStyleSelected: (DockStyle) -> Unit,
     onManageAccounts: () -> Unit,
     onInstallFfmpeg: () -> Unit,
@@ -173,6 +183,28 @@ internal fun SettingsTab(
                     }
                 }
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Preferred audio format",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DEFAULT_AUDIO_CHOICES.forEach { (id, label) ->
+                            FilterChip(
+                                selected = ui.defaultAudioId == id,
+                                onClick = { onDefaultAudioSelected(id) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -275,6 +307,31 @@ internal fun SettingsTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Material You dynamic color",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Match system wallpaper colors instead of Zardit Red",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = ui.dynamicColorEnabled,
+                            onCheckedChange = onDynamicColorChanged,
+                        )
+                    }
                 }
             }
         }

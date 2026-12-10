@@ -2763,6 +2763,111 @@ class LauncherAndPackagingTests(unittest.TestCase):
             self.assertFalse(Path(e1["thumbnail_path"]).exists())
             self.assertTrue(Path(e2["thumbnail_path"]).exists())
 
+    def test_desktop_3tab_settings_skeleton_dnd_clipboard_and_clip_slider(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with mock.patch.object(config, "CONFIG_DIR", root / "config"), \
+                mock.patch.object(config, "SETTINGS_FILE", root / "config" / "settings.json"), \
+                mock.patch.object(config, "default_download_dir", lambda: root / "downloads"), \
+                mock.patch.object(gui.UpdateNotice, "start", lambda _self: None):
+            win = gui.MainWindow()
+            self.addCleanup(win.close)
+
+            # Settings tab navigation & persistence
+            win.show_page("settings")
+            self.assertTrue(win.nav_settings_btn.isChecked())
+            idx_720 = win.default_video_combo.findData(720)
+            self.assertGreaterEqual(idx_720, 0)
+            win.default_video_combo.setCurrentIndex(idx_720)
+            idx_mp3 = win.default_audio_combo.findData(192)
+            self.assertGreaterEqual(idx_mp3, 0)
+            win.default_audio_combo.setCurrentIndex(idx_mp3)
+            saved = config.load_settings()
+            self.assertEqual(saved.get("video_quality"), 720)
+            self.assertEqual(saved.get("audio_bitrate"), 192)
+
+            # Fetch skeleton visibility
+            win.show_page("downloader")
+            win.set_state("fetching")
+            self.assertFalse(win.skeleton_card.isHidden())
+            self.assertTrue(win.hero_card.isHidden())
+
+            # Clipboard detection is purely passive (never auto-fetches)
+            win.set_state("idle")
+            gui.QApplication.clipboard().setText("Watch https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            with mock.patch.object(win, "fetch") as fetch_mock:
+                win._check_clipboard_suggestion()
+                fetch_mock.assert_not_called()
+            self.assertFalse(win.clipboard_pill.isHidden())
+            self.assertIn("YouTube", win.clipboard_pill_label.text())
+            win.dismiss_clipboard_suggestion()
+            self.assertTrue(win.clipboard_pill.isHidden())
+            win._check_clipboard_suggestion()
+            self.assertTrue(win.clipboard_pill.isHidden())
+
+            # Drag-and-drop URL & .txt URL extraction
+            from PySide6.QtCore import QMimeData, QUrl
+            mime = QMimeData()
+            mime.setUrls([QUrl("https://www.instagram.com/reel/ABC123/")])
+            self.assertEqual(win._extract_dropped_url(mime), "https://www.instagram.com/reel/ABC123/")
+
+            urls_txt = root / "links.txt"
+            urls_txt.write_text("# comment\nhttps://x.com/user/status/42\n", encoding="utf-8")
+            file_mime = QMimeData()
+            file_mime.setUrls([QUrl.fromLocalFile(str(urls_txt))])
+            self.assertEqual(win._extract_dropped_url(file_mime), "https://x.com/user/status/42")
+
+            # DualRangeSlider + clip presets sync
+            win.on_fetched((
+                "video",
+                {"id": "v1", "title": "Sample", "duration": 120, "formats": [{"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "h264", "acodec": "aac"}]},
+                downloader.summarize_video({"id": "v1", "title": "Sample", "duration": 120}),
+                [downloader.FormatOption(value=360, label="360p", badge="SD", details="MP4", size=1000)],
+                None,
+            ))
+            win._apply_clip_preset("last30")
+            self.assertEqual(win.clip_start_input.text(), "01:30")
+            self.assertEqual(win.clip_end_input.text(), "02:00")
+            self.assertIn("00:30", win.clip_summary_label.text())
+
+    def test_cli_history_filter_and_urls_file_batch(self):
+        sample_entries = [
+            {"id": "1", "title": "Python Tutorial", "kind": "video", "platform": "YouTube", "quality": "1080p"},
+            {"id": "2", "title": "English Subtitles", "kind": "subtitles", "platform": "YouTube", "quality": "en.srt"},
+            {"id": "3", "title": "Lo-fi Mix", "kind": "audio", "platform": "YouTube", "quality": "320 kbps"},
+        ]
+        self.assertEqual(len(main._filter_history_entries(sample_entries, "subs")), 1)
+        self.assertEqual(len(main._filter_history_entries(sample_entries, "lo-fi")), 1)
+
+        out = io.StringIO()
+        test_console = Console(file=out, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
+        with mock.patch.object(main, "load_history", return_value=sample_entries), \
+                mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "prompt_line", side_effect=["f subs", "q"]):
+            main.show_history()
+        self.assertIn("1 of 3 saved", out.getvalue())
+
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        good_file = root / "batch.txt"
+        good_file.write_text("# queue\n\nhttps://youtu.be/abc\nhttps://www.instagram.com/p/xyz/\n", encoding="utf-8")
+        self.assertEqual(
+            main._load_urls_file(good_file),
+            ["https://youtu.be/abc", "https://www.instagram.com/p/xyz/"],
+        )
+
+        bad_file = root / "bad.txt"
+        bad_file.write_text("http://127.0.0.1/secret\n", encoding="utf-8")
+        with mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "console", test_console):
+            self.assertEqual(main.run(["--urls-file", str(bad_file)]), 2)
+
+        with mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "run_direct_cli", return_value=0) as direct_mock:
+            self.assertEqual(main.run(["--urls-file", str(good_file), "--kind", "audio"]), 0)
+            self.assertEqual(direct_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
