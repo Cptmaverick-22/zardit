@@ -1,6 +1,7 @@
 """Zardit - modern terminal interface (Rich)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
@@ -54,6 +55,7 @@ from config import (
     audio_label,
     get_download_dir,
     get_ig_browser,
+    get_playlist_concurrency,
     image_label,
     load_settings,
     remember_setting,
@@ -1367,6 +1369,7 @@ def inspect_single(kind):
 
 _CLIP_CANCEL = object()
 _CLI_PRESET_CLIP = (None, None)
+_CLI_CONCURRENCY = None
 
 
 def select_clip_range(duration_seconds=None, preset_start=None, preset_end=None):
@@ -1795,8 +1798,18 @@ def _inspect_loaded_playlist(playlist, url, preset_kind=None):
     console.print()
 
     try:
+        workers = (
+            max(1, min(int(_CLI_CONCURRENCY), 4))
+            if _CLI_CONCURRENCY is not None
+            else get_playlist_concurrency()
+        )
         result = download_playlist(
-            selected, kind, setting, folder_name, reporter=RichReporter()
+            selected,
+            kind,
+            setting,
+            folder_name,
+            reporter=RichReporter(),
+            max_workers=workers,
         )
     except DownloadError as error:
         show_error(error)
@@ -2211,6 +2224,13 @@ def build_cli_parser():
         metavar="TIME",
         help="Optional clip end time in MM:SS or HH:MM:SS format (e.g. 01:45 or 00:02:15).",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Parallel download workers (1-4) for --urls-file batch or playlist downloads.",
+    )
     return parser
 
 
@@ -2310,26 +2330,114 @@ def _load_urls_file(file_path):
 
 
 def run_batch_cli(args):
-    """Execute sequential direct CLI downloads for every URL in --urls-file."""
+    """Execute direct CLI downloads for every URL in --urls-file."""
 
     check_requirements()
+    if args.concurrency is not None and args.concurrency < 1:
+        show_error("--concurrency must be at least 1.")
+        return 2
+
     try:
         urls = _load_urls_file(args.urls_file)
     except DownloadError as error:
         show_error(error)
         return 2
 
-    failures = 0
+    workers = (
+        max(1, min(int(args.concurrency), 4))
+        if args.concurrency is not None
+        else get_playlist_concurrency()
+    )
     total = len(urls)
-    for index, url in enumerate(urls, start=1):
-        print_line(f"\n[accent.bold]Batch item {index}/{total}:[/] {escape(url)}")
-        single_args = argparse.Namespace(**vars(args))
-        single_args.url = url
-        code = run_direct_cli(single_args)
-        if code == 2:
+
+    if workers <= 1 or total <= 1:
+        failures = 0
+        for index, url in enumerate(urls, start=1):
+            print_line(f"\n[accent.bold]Batch item {index}/{total}:[/] {escape(url)}")
+            single_args = argparse.Namespace(**vars(args))
+            single_args.url = url
+            code = run_direct_cli(single_args)
+            if code == 2:
+                return 2
+            if code != 0:
+                failures += 1
+    else:
+        _, clip_err = validate_clip_range(args.start, args.end)
+        if clip_err:
+            show_error(clip_err)
             return 2
-        if code != 0:
-            failures += 1
+
+        output_lock = threading.Lock()
+        history_lock = threading.Lock()
+
+        class _BatchReporter(Reporter):
+            def __init__(self, idx):
+                self._idx = idx
+
+            def message(self, text, level="info"):
+                if level in ("warning", "error"):
+                    style = "error" if level == "error" else "warning"
+                    with output_lock:
+                        print_line(f"[{style}][{self._idx}/{total}] {escape(text)}[/]")
+
+        def _process_one(index, url):
+            with output_lock:
+                print_line(f"[accent.bold][{index}/{total}][/] Starting: {escape(url)}")
+            try:
+                info = fetch_video_info(url)
+                clip = None
+                if args.start or args.end:
+                    clip, item_clip_err = validate_clip_range(
+                        args.start, args.end, duration_seconds=info.get("duration")
+                    )
+                    if item_clip_err:
+                        with output_lock:
+                            print_line(f"[error][{index}/{total}] {escape(item_clip_err)}[/]")
+                        return 2
+                setting = _resolve_direct_setting(args.kind, args.quality, info)
+                function = download_audio if args.kind == "audio" else download_video
+                dl_kwargs = {"info": info, "reporter": _BatchReporter(index)}
+                if clip is not None:
+                    dl_kwargs["start_time"] = clip.start_label
+                    dl_kwargs["end_time"] = clip.end_label
+                result = function(url, setting, **dl_kwargs)
+                with output_lock:
+                    if result.status == "completed" and result.file_path is not None:
+                        print_line(f"[success][{index}/{total}] Saved:[/] {escape(result.filename)}")
+                    elif result.status == "exists":
+                        print_line(f"[muted][{index}/{total}] Already downloaded:[/] {escape(result.filename)}")
+                    else:
+                        print_line(f"[warning][{index}/{total}] Cancelled[/]")
+                        return 1
+                if result.status == "completed" and result.file_path is not None:
+                    q_label = choice_text(args.kind, setting)
+                    if clip is not None:
+                        q_label = f"{q_label} ({clip.start_label}-{clip.end_label})"
+                    with history_lock:
+                        add_history_entry(
+                            title=info.get("title") or result.file_path.stem,
+                            file_path=result.file_path,
+                            kind=args.kind,
+                            quality=q_label,
+                            video_id=info.get("id", ""),
+                            duration=clip.duration_seconds if clip is not None else info.get("duration"),
+                            platform=detect_platform(url),
+                        )
+                return 0
+            except DownloadError as err:
+                with output_lock:
+                    print_line(f"[error][{index}/{total}] {escape(str(err))}[/]")
+                return 1
+
+        print_line(f"[accent.bold]Running {total} batch items across {workers} parallel workers…[/]")
+        failures = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            codes = list(pool.map(lambda pair: _process_one(pair[0], pair[1]), enumerate(urls, start=1)))
+        for code in codes:
+            if code == 2:
+                return 2
+            if code != 0:
+                failures += 1
 
     if failures:
         print_line(f"\n[warning]Batch completed with {failures} failure(s) out of {total}.[/]")
@@ -2339,7 +2447,7 @@ def run_batch_cli(args):
 
 
 def run(argv=None):
-    global _CLI_PRESET_CLIP
+    global _CLI_PRESET_CLIP, _CLI_CONCURRENCY
     setup_logging()
 
     parser = build_cli_parser()
@@ -2348,6 +2456,10 @@ def run(argv=None):
     if args.diagnostics:
         print(diagnostics_text())
         return 0
+
+    if args.concurrency is not None and args.concurrency < 1:
+        show_error("--concurrency must be at least 1.")
+        return 2
 
     if args.theme is not None:
         refresh_console(normalize_theme_mode(args.theme))
@@ -2368,6 +2480,7 @@ def run(argv=None):
         return run_direct_cli(args)
 
     _CLI_PRESET_CLIP = (args.start, args.end)
+    _CLI_CONCURRENCY = args.concurrency
     try:
         main()
         return 0
@@ -2377,6 +2490,7 @@ def run(argv=None):
         return 0
     finally:
         _CLI_PRESET_CLIP = (None, None)
+        _CLI_CONCURRENCY = None
 
 
 if __name__ == "__main__":

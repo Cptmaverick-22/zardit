@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -61,6 +62,11 @@ private val DEFAULT_AUDIO_CHOICES = listOf(
     "mp3_192" to "192 kbps MP3",
     "mp3_128" to "128 kbps MP3",
 )
+private val FRAGMENT_CONCURRENCY_CHOICES = listOf(
+    2 to "2x Standard",
+    4 to "4x Balanced",
+    6 to "6x Turbo",
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -72,6 +78,8 @@ internal fun SettingsTab(
     onDefaultQualitySelected: (Int) -> Unit,
     onDefaultAudioSelected: (String) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
+    onFragmentConcurrencySelected: (Int) -> Unit,
+    onMultiRangeChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onDockStyleSelected: (DockStyle) -> Unit,
@@ -231,6 +239,62 @@ internal fun SettingsTab(
                     Switch(
                         checked = ui.wifiOnlyDownloads,
                         onCheckedChange = onWifiOnlyChanged,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Parallel fragment streams",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Concurrent connections used for HLS/DASH streams",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FRAGMENT_CONCURRENCY_CHOICES.forEach { (count, label) ->
+                            FilterChip(
+                                selected = ui.fragmentConcurrency == count,
+                                onClick = { onFragmentConcurrencySelected(count) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Multi-part download boost",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Split large direct streams across 3 parallel range chunks",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ui.multiRangeDownloadEnabled,
+                        onCheckedChange = onMultiRangeChanged,
                     )
                 }
             }

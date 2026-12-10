@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import inspect
 import logging
 from pathlib import Path
 import shutil
@@ -89,14 +90,18 @@ from config import (
     clear_playlist_selection,
     get_build_info,
     get_download_dir,
+    get_fragment_concurrency,
     get_ig_browser,
+    get_playlist_concurrency,
     get_playlist_selection,
     image_label,
     load_settings,
     remember_setting,
     resource_dir,
     save_download_dir,
+    save_fragment_concurrency,
     save_ig_browser,
+    save_playlist_concurrency,
     save_playlist_selection,
 )
 
@@ -410,12 +415,38 @@ def _package_single_or_carousel(info):
             thumb_bytes,
         )
 
+    probe_cache = {}
+
+    def _compute_formats():
+        v_sig = inspect.signature(video_format_options).parameters
+        v_opts = (
+            video_format_options(info, probe_cache=probe_cache)
+            if "probe_cache" in v_sig
+            else video_format_options(info)
+        )
+        a_sig = inspect.signature(audio_format_options).parameters
+        a_opts = (
+            audio_format_options(info, probe_cache=probe_cache)
+            if "probe_cache" in a_sig
+            else audio_format_options(info)
+        )
+        return v_opts, a_opts
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        thumb_fut = pool.submit(load_thumbnail, summary.thumbnail)
+        fmt_fut = pool.submit(_compute_formats)
+        video_opts, audio_opts = fmt_fut.result()
+        thumb_bytes = thumb_fut.result()
+
+    if isinstance(info, dict):
+        info["_zardit_audio_options"] = audio_opts
+
     return (
         "video",
         info,
         summary,
-        video_format_options(info),
-        load_thumbnail(summary.thumbnail),
+        video_opts,
+        thumb_bytes,
     )
 
 
@@ -681,6 +712,57 @@ def make_platform_icon(platform_name):
 
     painter.end()
     return QIcon(pix)
+
+
+class ThemedComboBox(QComboBox):
+    """Compact dropdown that always draws an antialiased chevron arrow."""
+
+    def __init__(self, parent=None, max_width=210):
+        super().__init__(parent)
+        self._chevron_color = QColor("#64748B")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(140)
+        if max_width:
+            self.setMaximumWidth(max_width)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def setChevronColor(self, color_hex):
+        self._chevron_color = QColor(color_hex)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(
+            self._chevron_color,
+            1.7,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(pen)
+        cx = self.width() - 15
+        cy = self.height() / 2.0 + 1.0
+        painter.drawPolyline(
+            QPolygonF([
+                QPointF(cx - 4.0, cy - 2.5),
+                QPointF(cx, cy + 2.0),
+                QPointF(cx + 4.0, cy - 2.5),
+            ])
+        )
+        painter.end()
+
+
+class ClickableLabel(QLabel):
+    """Wrapping plain-text label that emits clicked() when pressed."""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
 
 class DualRangeSlider(QWidget):
@@ -1787,6 +1869,7 @@ class MainWindow(QWidget):
         self._subtitle_workflow_mode = SUBTITLE_MODE_VIDEO_ONLY
         self._subtitle_delivery = SUBTITLE_DELIVERY_SEPARATE
         self._subtitle_drawer_open = False
+        self._drawer_restore_height = None
         self.playlist = None
         self._playlist_selection_kind = ""
         self._playlist_selection_url = ""
@@ -1900,6 +1983,8 @@ class MainWindow(QWidget):
         c = GUI_PALETTES["dark" if self.active_theme == "dark" else "light"]
         if hasattr(self, "clip_slider"):
             self.clip_slider.setPaletteColors(c)
+        for combo in getattr(self, "_themed_combos", ()):
+            combo.setChevronColor(c["text_secondary"])
 
         self.show_status(self._status_text, self._status_level)
 
@@ -2806,50 +2891,57 @@ class MainWindow(QWidget):
     def _build_settings_page(self):
         self.settings_page = QWidget()
         self.settings_page.setObjectName("scrollContent")
-        layout = QVBoxLayout(self.settings_page)
-        layout.setContentsMargins(24, 10, 24, 24)
-        layout.setSpacing(14)
+        self.settings_layout = QVBoxLayout(self.settings_page)
+        self.settings_layout.setContentsMargins(24, 10, 24, 24)
+        self.settings_layout.setSpacing(14)
 
         # Card 1: Downloads & Default Qualities
         dl_card = QFrame()
         dl_card.setObjectName("card")
         dl_col = QVBoxLayout(dl_card)
         dl_col.setContentsMargins(16, 14, 16, 14)
-        dl_col.setSpacing(10)
+        dl_col.setSpacing(12)
 
         dl_title = QLabel("Downloads & Defaults")
         dl_title.setObjectName("sectionTitle")
         dl_col.addWidget(dl_title)
 
-        folder_row = QHBoxLayout()
-        folder_row.setSpacing(10)
-        folder_lbl = QLabel("Save folder")
-        folder_lbl.setObjectName("fieldLabel")
+        self.settings_folder_grid = QGridLayout()
+        self.settings_folder_grid.setHorizontalSpacing(8)
+        self.settings_folder_grid.setVerticalSpacing(6)
+        self.settings_folder_lbl = QLabel("Save folder")
+        self.settings_folder_lbl.setObjectName("fieldLabel")
         self.settings_folder_label = plain_label(
             str(get_download_dir()), object_name="mutedText"
         )
-        settings_folder_btn = QPushButton("Change…")
-        settings_folder_btn.setObjectName("compactBtn")
-        settings_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        settings_folder_btn.clicked.connect(self.choose_folder)
-        settings_open_btn = QPushButton("Open")
-        settings_open_btn.setObjectName("compactBtn")
-        settings_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        settings_open_btn.clicked.connect(
+        self.settings_folder_label.setMinimumWidth(0)
+        self.settings_open_btn = QPushButton("Open")
+        self.settings_open_btn.setObjectName("compactBtn")
+        self.settings_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_open_btn.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_download_dir())))
         )
-        folder_row.addWidget(folder_lbl)
-        folder_row.addWidget(self.settings_folder_label, 1)
-        folder_row.addWidget(settings_open_btn)
-        folder_row.addWidget(settings_folder_btn)
-        dl_col.addLayout(folder_row)
+        self.settings_folder_btn = QPushButton("Change…")
+        self.settings_folder_btn.setObjectName("compactBtn")
+        self.settings_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_folder_btn.clicked.connect(self.choose_folder)
+        self.settings_folder_btns_row = QWidget()
+        folder_btns_layout = QHBoxLayout(self.settings_folder_btns_row)
+        folder_btns_layout.setContentsMargins(0, 0, 0, 0)
+        folder_btns_layout.setSpacing(6)
+        folder_btns_layout.addWidget(self.settings_open_btn)
+        folder_btns_layout.addWidget(self.settings_folder_btn)
+        dl_col.addLayout(self.settings_folder_grid)
+
+        divider_dl = QFrame()
+        divider_dl.setObjectName("divider")
+        divider_dl.setFrameShape(QFrame.Shape.HLine)
+        dl_col.addWidget(divider_dl)
 
         prefs = load_settings()
-        qual_row = QHBoxLayout()
-        qual_row.setSpacing(10)
-        vq_lbl = QLabel("Default video quality")
-        vq_lbl.setObjectName("fieldLabel")
-        self.default_video_combo = QComboBox()
+        self.settings_vq_lbl = QLabel("Default video quality")
+        self.settings_vq_lbl.setObjectName("fieldLabel")
+        self.default_video_combo = ThemedComboBox(max_width=205)
         for q in PLAYLIST_QUALITIES:
             self.default_video_combo.addItem(f"{q}p", q)
         saved_vq = prefs.get("video_quality")
@@ -2859,9 +2951,9 @@ class MainWindow(QWidget):
             lambda idx: remember_setting("video_quality", self.default_video_combo.itemData(idx))
         )
 
-        ab_lbl = QLabel("Default audio")
-        ab_lbl.setObjectName("fieldLabel")
-        self.default_audio_combo = QComboBox()
+        self.settings_ab_lbl = QLabel("Default audio")
+        self.settings_ab_lbl.setObjectName("fieldLabel")
+        self.default_audio_combo = ThemedComboBox(max_width=205)
         for choice in AUDIO_CHOICES:
             self.default_audio_combo.addItem(audio_label(choice), choice)
         saved_ab = prefs.get("audio_bitrate")
@@ -2871,12 +2963,59 @@ class MainWindow(QWidget):
             lambda idx: remember_setting("audio_bitrate", self.default_audio_combo.itemData(idx))
         )
 
-        qual_row.addWidget(vq_lbl)
-        qual_row.addWidget(self.default_video_combo, 1)
-        qual_row.addWidget(ab_lbl)
-        qual_row.addWidget(self.default_audio_combo, 1)
-        dl_col.addLayout(qual_row)
-        layout.addWidget(dl_card)
+        self.settings_pc_lbl = QLabel("Playlist downloads")
+        self.settings_pc_lbl.setObjectName("fieldLabel")
+        self.playlist_concurrency_combo = ThemedComboBox(max_width=205)
+        for count, text in (
+            (1, "1 at a time (safest)"),
+            (2, "2 in parallel"),
+            (3, "3 in parallel"),
+            (4, "4 in parallel"),
+        ):
+            self.playlist_concurrency_combo.addItem(text, count)
+        self.playlist_concurrency_combo.setToolTip(
+            "How many playlist items to download simultaneously (higher values can trigger site rate limits)"
+        )
+        saved_pc = get_playlist_concurrency()
+        pc_idx = self.playlist_concurrency_combo.findData(saved_pc)
+        self.playlist_concurrency_combo.setCurrentIndex(max(0, pc_idx))
+        self.playlist_concurrency_combo.currentIndexChanged.connect(
+            lambda idx: save_playlist_concurrency(self.playlist_concurrency_combo.itemData(idx))
+        )
+
+        self.settings_fc_lbl = QLabel("Fragment streams")
+        self.settings_fc_lbl.setObjectName("fieldLabel")
+        self.fragment_concurrency_combo = ThemedComboBox(max_width=205)
+        for count, text in (
+            (1, "1 stream"),
+            (2, "2 streams"),
+            (4, "4 streams (balanced)"),
+            (6, "6 streams"),
+            (8, "8 streams (fastest)"),
+        ):
+            self.fragment_concurrency_combo.addItem(text, count)
+        self.fragment_concurrency_combo.setToolTip(
+            "Parallel HTTP connections used for segmented DASH/HLS video and audio streams"
+        )
+        saved_fc = get_fragment_concurrency()
+        fc_idx = self.fragment_concurrency_combo.findData(saved_fc)
+        self.fragment_concurrency_combo.setCurrentIndex(max(0, fc_idx))
+        self.fragment_concurrency_combo.currentIndexChanged.connect(
+            lambda idx: save_fragment_concurrency(self.fragment_concurrency_combo.itemData(idx))
+        )
+
+        self._themed_combos = (
+            self.default_video_combo,
+            self.default_audio_combo,
+            self.playlist_concurrency_combo,
+            self.fragment_concurrency_combo,
+        )
+
+        self.settings_defaults_grid = QGridLayout()
+        self.settings_defaults_grid.setHorizontalSpacing(14)
+        self.settings_defaults_grid.setVerticalSpacing(10)
+        dl_col.addLayout(self.settings_defaults_grid)
+        self.settings_layout.addWidget(dl_card)
 
         # Card 2: Appearance
         app_card = QFrame()
@@ -2888,8 +3027,8 @@ class MainWindow(QWidget):
         app_title.setObjectName("sectionTitle")
         app_col.addWidget(app_title)
 
-        theme_row = QHBoxLayout()
-        theme_row.setSpacing(10)
+        self.settings_theme_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.settings_theme_row.setSpacing(10)
         theme_lbl = QLabel("Theme")
         theme_lbl.setObjectName("fieldLabel")
         theme_frame = QFrame()
@@ -2914,11 +3053,11 @@ class MainWindow(QWidget):
             theme_layout.addWidget(btn)
             self.theme_buttons[mode] = btn
 
-        theme_row.addWidget(theme_lbl)
-        theme_row.addWidget(theme_frame)
-        theme_row.addStretch(1)
-        app_col.addLayout(theme_row)
-        layout.addWidget(app_card)
+        self.settings_theme_row.addWidget(theme_lbl)
+        self.settings_theme_row.addWidget(theme_frame, 0, Qt.AlignmentFlag.AlignLeft)
+        self.settings_theme_row.addStretch(1)
+        app_col.addLayout(self.settings_theme_row)
+        self.settings_layout.addWidget(app_card)
 
         # Card 3: Accounts, Updates & Support
         sys_card = QFrame()
@@ -2930,8 +3069,9 @@ class MainWindow(QWidget):
         sys_title.setObjectName("sectionTitle")
         sys_col.addWidget(sys_title)
 
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(8)
+        self.settings_actions_grid = QGridLayout()
+        self.settings_actions_grid.setHorizontalSpacing(8)
+        self.settings_actions_grid.setVerticalSpacing(8)
         self.ig_button = QPushButton("IG / FB")
         self.ig_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ig_button.setToolTip(
@@ -2955,29 +3095,44 @@ class MainWindow(QWidget):
         self.about_button.setToolTip(f"Version and {APP_LICENSE} license")
         self.about_button.clicked.connect(self.show_about)
 
-        logs_btn = QPushButton("Open Logs")
-        logs_btn.setObjectName("secondaryBtn")
-        logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        logs_btn.clicked.connect(
+        self.settings_logs_btn = QPushButton("Open Logs")
+        self.settings_logs_btn.setObjectName("secondaryBtn")
+        self.settings_logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_logs_btn.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_FILE.parent)))
         )
 
-        for w in (self.ig_button, self.update_button, logs_btn, self.about_button):
+        for w in (self.ig_button, self.update_button, self.settings_logs_btn, self.about_button):
             w.setFixedHeight(32)
-            actions_row.addWidget(w)
-        actions_row.addStretch(1)
-        sys_col.addLayout(actions_row)
+            w.setMinimumWidth(0)
+        sys_col.addLayout(self.settings_actions_grid)
 
-        self.settings_daily_check = QCheckBox(
+        daily_row = QHBoxLayout()
+        daily_row.setContentsMargins(0, 2, 0, 0)
+        daily_row.setSpacing(8)
+        self.settings_daily_check = QCheckBox("")
+        self.settings_daily_check.setAccessibleName(
             "Check automatically once a day for Zardit and yt-dlp updates"
         )
         self.settings_daily_check.setChecked(
             updater.auto_check_enabled() and app_updater.auto_check_enabled()
         )
         self.settings_daily_check.toggled.connect(self._on_settings_daily_toggled)
-        sys_col.addWidget(self.settings_daily_check)
-        layout.addWidget(sys_card)
-        layout.addStretch(1)
+        self.settings_daily_label = ClickableLabel(
+            "Check automatically once a day for Zardit and yt-dlp updates"
+        )
+        self.settings_daily_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.settings_daily_label.setWordWrap(True)
+        self.settings_daily_label.setMinimumWidth(0)
+        self.settings_daily_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_daily_label.clicked.connect(self.settings_daily_check.toggle)
+        daily_row.addWidget(self.settings_daily_check, 0, Qt.AlignmentFlag.AlignTop)
+        daily_row.addWidget(self.settings_daily_label, 1)
+        sys_col.addLayout(daily_row)
+        self.settings_layout.addWidget(sys_card)
+        self.settings_layout.addStretch(1)
+
+        self._layout_settings_page(narrow=False)
 
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setObjectName("mainScroll")
@@ -3312,6 +3467,71 @@ class MainWindow(QWidget):
         for idx, tile in enumerate(self.platform_tiles):
             self.platforms_grid.addWidget(tile, idx // cols, idx % cols)
 
+    def _layout_settings_page(self, narrow):
+        """Reflow Settings grids cleanly so compact controls never clip at 420px."""
+
+        while self.settings_folder_grid.count():
+            self.settings_folder_grid.takeAt(0)
+        for col in range(4):
+            self.settings_folder_grid.setColumnStretch(col, 0)
+        if narrow:
+            self.settings_folder_grid.addWidget(self.settings_folder_lbl, 0, 0)
+            self.settings_folder_grid.addWidget(self.settings_folder_label, 0, 1)
+            self.settings_folder_grid.addWidget(self.settings_folder_btns_row, 1, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+            self.settings_folder_grid.setColumnStretch(1, 1)
+        else:
+            self.settings_folder_grid.addWidget(self.settings_folder_lbl, 0, 0)
+            self.settings_folder_grid.addWidget(self.settings_folder_label, 0, 1)
+            self.settings_folder_grid.addWidget(self.settings_folder_btns_row, 0, 2)
+            self.settings_folder_grid.setColumnStretch(1, 1)
+
+        while self.settings_defaults_grid.count():
+            self.settings_defaults_grid.takeAt(0)
+        for col in range(5):
+            self.settings_defaults_grid.setColumnStretch(col, 0)
+        pairs = (
+            (self.settings_vq_lbl, self.default_video_combo),
+            (self.settings_ab_lbl, self.default_audio_combo),
+            (self.settings_pc_lbl, self.playlist_concurrency_combo),
+            (self.settings_fc_lbl, self.fragment_concurrency_combo),
+        )
+        if narrow:
+            for row, (lbl, combo) in enumerate(pairs):
+                self.settings_defaults_grid.addWidget(lbl, row, 0)
+                self.settings_defaults_grid.addWidget(combo, row, 1, Qt.AlignmentFlag.AlignLeft)
+            self.settings_defaults_grid.setColumnStretch(1, 1)
+        else:
+            for idx, (lbl, combo) in enumerate(pairs):
+                row = idx // 2
+                col_base = (idx % 2) * 2
+                self.settings_defaults_grid.addWidget(lbl, row, col_base)
+                self.settings_defaults_grid.addWidget(combo, row, col_base + 1)
+            self.settings_defaults_grid.setColumnStretch(4, 1)
+
+        self.settings_theme_row.setDirection(
+            QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
+        )
+
+        while self.settings_actions_grid.count():
+            self.settings_actions_grid.takeAt(0)
+        for col in range(5):
+            self.settings_actions_grid.setColumnStretch(col, 0)
+        action_btns = (
+            self.ig_button,
+            self.update_button,
+            self.settings_logs_btn,
+            self.about_button,
+        )
+        if narrow:
+            for idx, btn in enumerate(action_btns):
+                self.settings_actions_grid.addWidget(btn, idx // 2, idx % 2)
+            self.settings_actions_grid.setColumnStretch(0, 1)
+            self.settings_actions_grid.setColumnStretch(1, 1)
+        else:
+            for col, btn in enumerate(action_btns):
+                self.settings_actions_grid.addWidget(btn, 0, col)
+            self.settings_actions_grid.setColumnStretch(4, 1)
+
     def update_responsive_layout(self, width):
         """Stretch layout cleanly across full window width at every breakpoint."""
 
@@ -3323,6 +3543,7 @@ class MainWindow(QWidget):
         self.header_outer_layout.setContentsMargins(side_margin, 14, side_margin, 8)
         self.content_layout.setContentsMargins(side_margin, 10, side_margin, 24)
         self.history_page_layout.setContentsMargins(side_margin, 10, side_margin, 24)
+        self.settings_layout.setContentsMargins(side_margin, 10, side_margin, 24)
 
         if medium != self._is_medium:
             self._is_medium = medium
@@ -3352,6 +3573,7 @@ class MainWindow(QWidget):
             self._layout_platform_tiles(narrow)
             self._layout_url_inputs(narrow)
             self._layout_playlist_inputs(narrow)
+            self._layout_settings_page(narrow)
 
         if wide != self._is_wide:
             self._is_wide = wide
@@ -3452,8 +3674,50 @@ class MainWindow(QWidget):
             and bool(self.item_label.text())
         )
 
+        if state == "idle":
+            self._drawer_restore_height = None
         self.update_download_button()
         self.fit_window(shrink=(state == "idle"))
+
+    def _compute_needed_height(self):
+        """Calculate ideal unclipped height for the current downloader content."""
+
+        self.content_layout.invalidate()
+        self.content_layout.activate()
+        header_h = self.header_widget.sizeHint().height()
+        content_h = max(
+            self.content_layout.sizeHint().height(),
+            self.scroll_content.sizeHint().height(),
+        )
+        needed = max(self.minimumHeight(), header_h + content_h + 6)
+        screen = self.screen()
+        if screen is not None:
+            max_height = int(screen.availableGeometry().height() * 0.88)
+            needed = min(needed, max_height)
+        return needed
+
+    def _adjust_window_for_transient_panel(self, expanded):
+        """Expand if a transient panel needs room and restore exact pre-open height on collapse."""
+
+        if (
+            self.isMaximized()
+            or self.isFullScreen()
+            or self._active_page != "downloader"
+        ):
+            return
+        needed = self._compute_needed_height()
+        if expanded:
+            if self.height() < needed:
+                if self._drawer_restore_height is None:
+                    self._drawer_restore_height = self.height()
+                self.resize(self.width(), needed)
+        elif self._drawer_restore_height is not None:
+            restore_h = self._drawer_restore_height
+            target_h = max(restore_h, needed)
+            if needed <= restore_h:
+                self._drawer_restore_height = None
+            if self.height() > target_h:
+                self.resize(self.width(), target_h)
 
     def fit_window(self, shrink=False):
         """Grow the window when content needs room; never override maximized windows."""
@@ -3465,20 +3729,7 @@ class MainWindow(QWidget):
         ):
             return
 
-        self.content_layout.activate()
-        self.scroll_content.adjustSize()
-
-        header_h = self.header_widget.sizeHint().height()
-        needed = max(
-            self.minimumHeight(),
-            header_h + self.scroll_content.sizeHint().height() + 4,
-        )
-
-        screen = self.screen()
-        if screen is not None:
-            max_height = int(screen.availableGeometry().height() * 0.88)
-            needed = min(needed, max_height)
-
+        needed = self._compute_needed_height()
         if shrink or self.height() < needed:
             self.resize(self.width(), needed)
 
@@ -4245,8 +4496,17 @@ class MainWindow(QWidget):
 
         elif self.audio_radio.isChecked():
             self.quality_label.setText("Audio formats")
-            options = audio_format_options(
-                self.info if self.mode == "video" else None
+            cached_audio = (
+                self.info.get("_zardit_audio_options")
+                if self.mode == "video" and isinstance(self.info, dict)
+                else None
+            )
+            options = (
+                list(cached_audio)
+                if cached_audio is not None
+                else audio_format_options(
+                    self.info if self.mode == "video" else None
+                )
             )
             saved = settings.get("audio_bitrate")
 
@@ -4340,7 +4600,7 @@ class MainWindow(QWidget):
             self.clip_last30_btn.setVisible(total > 35)
         self._update_clip_feedback()
         if resize:
-            self.fit_window(shrink=True)
+            self.fit_window(shrink=False)
 
     def _clear_clip_range(self, resize=True):
         self.clip_start_input.blockSignals(True)
@@ -4354,7 +4614,7 @@ class MainWindow(QWidget):
             self.clip_slider.setValues(0, int(duration))
         self._update_clip_feedback()
         if resize:
-            self.fit_window(shrink=True)
+            self.fit_window(shrink=False)
 
     def _update_clip_feedback(self):
         start_txt = self.clip_start_input.text().strip()
@@ -4393,9 +4653,19 @@ class MainWindow(QWidget):
         is_video_single = self.video_radio.isChecked() and self.mode == "video"
         mode = self._subtitle_workflow_mode if is_video_single else SUBTITLE_MODE_VIDEO_ONLY
         show_video_formats = not (is_video_single and mode == SUBTITLE_MODE_SUBTITLES_ONLY)
+        show_sub_picker = (
+            is_video_single
+            and self._has_selectable_subtitles
+            and mode != SUBTITLE_MODE_VIDEO_ONLY
+        )
         self.quality_label.setVisible(show_video_formats)
         self.format_count_label.setVisible(show_video_formats)
         self.format_list.setVisible(show_video_formats)
+        self.subtitle_toggle_btn.setVisible(show_sub_picker)
+        if not show_sub_picker and self._subtitle_drawer_open:
+            self._subtitle_drawer_open = False
+            self.subtitle_drawer.hide()
+            self._update_subtitle_trigger()
         self.subtitle_delivery_row.setVisible(
             is_video_single
             and mode == SUBTITLE_MODE_VIDEO_WITH_SUBS
@@ -4412,7 +4682,9 @@ class MainWindow(QWidget):
         self.clip_section.setVisible(self._should_show_clip_section())
         self._update_clip_feedback()
         if resize:
-            self.fit_window(shrink=True)
+            self._adjust_window_for_transient_panel(
+                expanded=show_sub_picker and self._subtitle_drawer_open
+            )
 
     def _set_subtitle_workflow_mode(self, mode, resize=True):
         if mode not in (
@@ -4449,6 +4721,7 @@ class MainWindow(QWidget):
         self._subtitle_workflow_mode = SUBTITLE_MODE_VIDEO_ONLY
         self._subtitle_delivery = SUBTITLE_DELIVERY_SEPARATE
         self._subtitle_drawer_open = False
+        self._drawer_restore_height = None
         self.subtitle_drawer.hide()
         self.subtitle_count_label.setText(subtitle_availability_summary(tracks))
         self._has_selectable_subtitles = bool(tracks)
@@ -4563,7 +4836,11 @@ class MainWindow(QWidget):
         repolish(self.subtitle_toggle_btn)
 
     def _set_subtitle_drawer_open(self, opened, resize=True):
-        want_open = bool(opened) and self._has_selectable_subtitles
+        want_open = (
+            bool(opened)
+            and self._has_selectable_subtitles
+            and self._subtitle_workflow_mode != SUBTITLE_MODE_VIDEO_ONLY
+        )
         self._subtitle_drawer_open = want_open
         if want_open:
             self._rebuild_subtitle_list()
@@ -4572,7 +4849,7 @@ class MainWindow(QWidget):
         if want_open and self.subtitle_search_input.isVisible():
             self.subtitle_search_input.setFocus()
         if resize:
-            self.fit_window(shrink=not want_open)
+            self._adjust_window_for_transient_panel(expanded=want_open)
 
     def _toggle_subtitle_drawer(self):
         self._set_subtitle_drawer_open(not self._subtitle_drawer_open)
@@ -4796,7 +5073,7 @@ class MainWindow(QWidget):
             folder_name = (
                 self.subfolder_input.text().strip() or self.playlist.title
             )
-            workers = max(1, min(int(load_settings().get("playlist_concurrency", 1) or 1), 4))
+            workers = get_playlist_concurrency()
             self._playlist_workers = workers
 
             def job(thread):

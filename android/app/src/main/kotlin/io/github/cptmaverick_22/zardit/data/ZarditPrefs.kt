@@ -57,6 +57,23 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_WIFI_ONLY_DOWNLOADS, enabled).apply()
     }
 
+    fun getFragmentConcurrency(): Int =
+        prefs.getInt(KEY_FRAGMENT_CONCURRENCY, DEFAULT_FRAGMENT_CONCURRENCY)
+            .coerceIn(MIN_FRAGMENT_CONCURRENCY, MAX_FRAGMENT_CONCURRENCY)
+
+    fun setFragmentConcurrency(count: Int) {
+        prefs.edit().putInt(
+            KEY_FRAGMENT_CONCURRENCY,
+            count.coerceIn(MIN_FRAGMENT_CONCURRENCY, MAX_FRAGMENT_CONCURRENCY),
+        ).apply()
+    }
+
+    fun isMultiRangeDownloadEnabled(): Boolean = prefs.getBoolean(KEY_MULTI_RANGE_DOWNLOAD, true)
+
+    fun setMultiRangeDownloadEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MULTI_RANGE_DOWNLOAD, enabled).apply()
+    }
+
     fun getTreeUri(): Uri? {
         val raw = prefs.getString(KEY_TREE_URI, null) ?: return null
         return runCatching { Uri.parse(raw) }.getOrNull()
@@ -147,5 +164,10 @@ class ZarditPrefs(context: Context) {
         private const val KEY_DISMISSED_APK_SHA = "dismissed_apk_sha256"
         private const val KEY_DISMISSED_VERSION = "dismissed_app_version"
         private const val KEY_PLAYLIST_SELECTIONS = "playlist_selections"
+        private const val KEY_FRAGMENT_CONCURRENCY = "fragment_concurrency"
+        private const val KEY_MULTI_RANGE_DOWNLOAD = "multi_range_download"
+        const val MIN_FRAGMENT_CONCURRENCY = 2
+        const val DEFAULT_FRAGMENT_CONCURRENCY = 4
+        const val MAX_FRAGMENT_CONCURRENCY = 6
     }
 }

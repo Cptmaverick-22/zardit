@@ -47,6 +47,7 @@ def probe_stream_size(stream, probe_cache, open_url=None):
     open_fn = open_url or safe_urlopen
     headers = dict(stream.get("http_headers") or {})
     headers.setdefault("User-Agent", "Mozilla/5.0")
+    headers.setdefault("Accept-Encoding", "identity")
 
     size = None
     try:

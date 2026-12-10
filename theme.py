@@ -504,7 +504,7 @@ def build_qt_stylesheet(theme_name):
         color: {c["text"]};
         border: 1px solid {c["border_strong"]};
         border-radius: 8px;
-        padding: 7px 12px;
+        padding: 7px 30px 7px 12px;
         min-height: 22px;
     }}
 

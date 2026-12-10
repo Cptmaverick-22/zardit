@@ -661,6 +661,124 @@ class SharedParserFixtureTests(unittest.TestCase):
             totally_missing = root / "nope" / "missing.mp4"
             self.assertFalse(desktop.reveal_file(totally_missing))
 
+    def test_probe_stream_size_uses_identity_encoding_and_caches(self):
+        from zardit_core import media_probe
+
+        seen_headers = []
+
+        class _Resp:
+            headers = {"Content-Length": "2048"}
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def fake_open(req, **kwargs):
+            seen_headers.append(dict(req.header_items()))
+            return _Resp()
+
+        cache = {}
+        url = "https://cdn.example.com/video.mp4"
+        with mock.patch.object(media_probe, "validate_url", return_value=True):
+            self.assertEqual(media_probe.probe_stream_size({"url": url}, cache, open_url=fake_open), 2048)
+            self.assertEqual(media_probe.probe_stream_size({"url": url}, cache, open_url=fake_open), 2048)
+        self.assertEqual(len(seen_headers), 1)
+        self.assertEqual(seen_headers[0].get("Accept-encoding"), "identity")
+
+        # Manifest URLs skip HTTP probe
+        with mock.patch.object(media_probe, "validate_url", return_value=True):
+            self.assertIsNone(
+                media_probe.probe_stream_size({"url": "https://cdn.example.com/index.m3u8"}, cache, open_url=fake_open)
+            )
+        self.assertEqual(len(seen_headers), 1)
+
+    def test_shared_probe_cache_and_concurrent_playlist_progress(self):
+        import downloader
+        from zardit_core import media_probe
+
+        info = {
+            "id": "v_perf",
+            "title": "Perf Sample",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "url": "https://cdn.example.com/v1080.mp4",
+                },
+                {
+                    "format_id": "140",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "url": "https://cdn.example.com/a140.m4a",
+                },
+            ],
+        }
+        calls = []
+
+        def fake_core_probe(stream, probe_cache, open_url=None):
+            u = stream.get("url")
+            if u in probe_cache:
+                return probe_cache[u]
+            calls.append(u)
+            val = 5_000_000 if u.endswith(".mp4") else 1_000_000
+            probe_cache[u] = val
+            return val
+
+        shared_cache = {}
+        with mock.patch.object(downloader, "_core_probe_stream_size", side_effect=fake_core_probe), \
+                mock.patch.object(media_probe, "probe_stream_size", side_effect=fake_core_probe):
+            vid_opts = downloader.video_format_options(info, probe_cache=shared_cache)
+            aud_opts = downloader.audio_format_options(info, probe_cache=shared_cache)
+
+        self.assertEqual(calls.count("https://cdn.example.com/a140.m4a"), 1)
+        self.assertEqual(vid_opts[0].size, 6_000_000)
+        orig_opt = next(o for o in aud_opts if o.value == downloader.ORIGINAL_AUDIO)
+        self.assertEqual(orig_opt.size, 1_000_000)
+
+        # _ydl defaults include socket_timeout and extractor_retries
+        with mock.patch("downloader.yt_dlp.YoutubeDL") as ydl_cls:
+            downloader._ydl(noplaylist=True)
+            ydl_cls.assert_called_once()
+            opts = ydl_cls.call_args[0][0]
+            self.assertEqual(opts["socket_timeout"], 20)
+            self.assertEqual(opts["extractor_retries"], 2)
+
+        # Concurrent playlist aggregates worker progress cleanly
+        class _RecordingReporter(downloader.Reporter):
+            def __init__(self):
+                self.progress_updates = []
+                self.done_count = 0
+
+            def progress(self, downloaded, total, speed, eta):
+                self.progress_updates.append((downloaded, total))
+
+            def progress_done(self):
+                self.done_count += 1
+
+        rep = _RecordingReporter()
+        entries = [
+            {"id": "p1", "title": "One", "webpage_url": "https://youtu.be/p1"},
+            {"id": "p2", "title": "Two", "webpage_url": "https://youtu.be/p2"},
+        ]
+
+        def fake_dl(url, kind, setting, folder, pre_info, ceiling, r, cancel, **kw):
+            r.progress(500, 1000, 100.0, 5.0)
+            r.progress_done()
+            return downloader.DownloadResult("completed", folder, f"{kw['video_id']}.mp4", folder / f"{kw['video_id']}.mp4")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(downloader, "get_output_directory", return_value=root), \
+                    mock.patch.object(downloader, "_download", side_effect=fake_dl):
+                res = downloader.download_playlist(entries, "video", 720, "Mix", reporter=rep, max_workers=2)
+        self.assertEqual(res.completed, 2)
+        self.assertEqual(rep.done_count, 1)
+        self.assertGreaterEqual(len(rep.progress_updates), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

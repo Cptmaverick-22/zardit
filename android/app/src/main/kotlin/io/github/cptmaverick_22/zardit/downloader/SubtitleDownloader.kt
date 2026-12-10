@@ -7,6 +7,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import io.github.cptmaverick_22.zardit.data.DiagnosticLog
 import io.github.cptmaverick_22.zardit.data.FacebookAuth
 import io.github.cptmaverick_22.zardit.data.InstagramAuth
+import io.github.cptmaverick_22.zardit.data.ZarditPrefs
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.CancellationException
@@ -19,9 +20,20 @@ internal object SubtitleDownloader {
         req: YoutubeDLRequest,
         processId: String,
         useInstagramCookies: Boolean,
+        fastTransfer: Boolean = false,
         progressCallback: (Float, Long, String) -> Unit,
     ) {
         req.addOption("-c")
+        if (fastTransfer) {
+            val fragments = ZarditPrefs(context).getFragmentConcurrency()
+            req.addOption("--concurrent-fragments", fragments.toString())
+            req.addOption("--http-chunk-size", "10M")
+            req.addOption("--buffer-size", "65536")
+            req.addOption("--retries", "5")
+            req.addOption("--fragment-retries", "10")
+            req.addOption("--socket-timeout", "20")
+            req.addOption("--no-check-formats")
+        }
         val platform = ZarditParser.detectPlatformName(url)
         if (platform == "Facebook" && FacebookAuth.hasSession(context)) {
             req.addOption("--user-agent", MediaTransfer.genuineBrowserUserAgent(context))

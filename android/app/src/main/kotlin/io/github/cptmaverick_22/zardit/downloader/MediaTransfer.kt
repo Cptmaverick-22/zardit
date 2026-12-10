@@ -16,15 +16,26 @@ import io.github.cptmaverick_22.zardit.data.HistoryStore
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal object MediaTransfer {
+    private const val IO_BUFFER_BYTES = 64 * 1024
+    private const val PROBE_TIMEOUT_MS = 2_500
+    private const val MAX_PROBE_CACHE_SIZE = 512
+    private const val MULTI_RANGE_MIN_BYTES = 4L * 1024L * 1024L
+    private const val MULTI_RANGE_CHUNKS = 3
     private val cancelledDirectIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val probeSizeCache = ConcurrentHashMap<String, Long>()
 
     fun markCancelled(processId: String) {
         cancelledDirectIds.add(processId)
@@ -104,19 +115,56 @@ internal object MediaTransfer {
         }.getOrDefault(fallback)
     }
 
+    internal fun computeChunkRanges(totalBytes: Long, chunks: Int): List<Pair<Long, Long>> {
+        if (totalBytes <= 0L) return emptyList()
+        val count = chunks.coerceAtLeast(1).toLong().coerceAtMost(totalBytes)
+        val chunkSize = totalBytes / count
+        val ranges = ArrayList<Pair<Long, Long>>(count.toInt())
+        var start = 0L
+        for (i in 0 until count.toInt()) {
+            val end = if (i == count.toInt() - 1) totalBytes - 1L else (start + chunkSize - 1L)
+            ranges += start to end
+            start = end + 1L
+        }
+        return ranges
+    }
+
+    private fun isManifestStreamUrl(url: String): Boolean {
+        val path = runCatching { URI(url).path.orEmpty().lowercase(Locale.US) }
+            .getOrElse { url.substringBefore('?').lowercase(Locale.US) }
+        return path.endsWith(".m3u8") || path.endsWith(".mpd")
+    }
+
+    private fun rememberProbeSize(url: String, size: Long) {
+        if (size <= 0L) return
+        if (probeSizeCache.size >= MAX_PROBE_CACHE_SIZE) {
+            probeSizeCache.clear()
+        }
+        probeSizeCache[url] = size
+    }
+
     fun probeUrlSize(url: String): Long? {
+        if (url.isBlank() || isManifestStreamUrl(url)) return null
+        probeSizeCache[url]?.let { return it }
+
         runCatching {
             val (conn, _) = openSafePublicConnection(
                 url,
                 method = "HEAD",
-                connectTimeoutMs = 3000,
-                readTimeoutMs = 3000,
-                headers = mapOf("User-Agent" to "Mozilla/5.0"),
+                connectTimeoutMs = PROBE_TIMEOUT_MS,
+                readTimeoutMs = PROBE_TIMEOUT_MS,
+                headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0",
+                    "Accept-Encoding" to "identity",
+                ),
             )
             try {
                 if (conn.responseCode in 200..299) {
                     val len = conn.contentLengthLong
-                    if (len > 0L) return len
+                    if (len > 0L) {
+                        rememberProbeSize(url, len)
+                        return len
+                    }
                 }
             } finally {
                 conn.disconnect()
@@ -126,19 +174,61 @@ internal object MediaTransfer {
             val (conn, _) = openSafePublicConnection(
                 url,
                 method = "GET",
-                connectTimeoutMs = 3000,
-                readTimeoutMs = 3000,
-                headers = mapOf("User-Agent" to "Mozilla/5.0", "Range" to "bytes=0-0"),
+                connectTimeoutMs = PROBE_TIMEOUT_MS,
+                readTimeoutMs = PROBE_TIMEOUT_MS,
+                headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0",
+                    "Accept-Encoding" to "identity",
+                    "Range" to "bytes=0-0",
+                ),
             )
             try {
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val contentRange = conn.getHeaderField("Content-Range") ?: return@runCatching null
                 val total = contentRange.substringAfterLast("/").trim().toLongOrNull()
-                if (total != null && total > 0L) total else null
+                if (total != null && total > 0L) {
+                    rememberProbeSize(url, total)
+                    total
+                } else {
+                    null
+                }
             } finally {
                 conn.disconnect()
             }
         }.getOrNull()
+    }
+
+    fun probeUrlSizesBatch(urls: Collection<String>, maxWorkers: Int = 4): Map<String, Long?> {
+        val unique = urls.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, Long?>(unique.size)
+        val pending = ArrayList<String>()
+        for (u in unique) {
+            val cached = probeSizeCache[u]
+            if (cached != null) {
+                out[u] = cached
+            } else if (!isManifestStreamUrl(u)) {
+                pending += u
+            } else {
+                out[u] = null
+            }
+        }
+        if (pending.size <= 1) {
+            for (u in pending) {
+                out[u] = probeUrlSize(u)
+            }
+            return out
+        }
+        val pool = Executors.newFixedThreadPool(minOf(maxWorkers.coerceAtLeast(1), pending.size))
+        try {
+            val futures = pending.map { u -> u to pool.submit<Long?> { probeUrlSize(u) } }
+            for ((u, fut) in futures) {
+                out[u] = runCatching { fut.get() }.getOrNull()
+            }
+        } finally {
+            pool.shutdown()
+        }
+        return out
     }
 
     fun findExistingDownload(
@@ -290,6 +380,174 @@ internal object MediaTransfer {
         }.getOrNull()
     }
 
+    private fun sleepWithCancel(processId: String?, delayMs: Long) {
+        var remaining = delayMs
+        while (remaining > 0L) {
+            if (isCancelled(processId)) {
+                throw CancellationException("Download cancelled or paused.")
+            }
+            val chunk = minOf(remaining, 200L)
+            Thread.sleep(chunk)
+            remaining -= chunk
+        }
+    }
+
+    private fun tryMultiRangeDirectHttp(
+        fileUrl: String,
+        destFile: File,
+        baseHeaders: Map<String, String>,
+        progressStart: Float,
+        progressSpan: Float,
+        processId: String?,
+        onProgress: (Float, String) -> Unit,
+    ): Boolean {
+        val lower = fileUrl.lowercase(Locale.US)
+        if ("instagram" in lower || "cdninstagram" in lower || "facebook" in lower || "fbcdn" in lower || isManifestStreamUrl(fileUrl)) {
+            return false
+        }
+
+        val headInfo = runCatching {
+            val (conn, _) = openSafePublicConnection(
+                fileUrl,
+                method = "HEAD",
+                connectTimeoutMs = PROBE_TIMEOUT_MS,
+                readTimeoutMs = PROBE_TIMEOUT_MS,
+                headers = baseHeaders,
+            )
+            try {
+                if (conn.responseCode in 200..299) {
+                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.trim().orEmpty()
+                    val len = conn.contentLengthLong
+                    if (acceptRanges.equals("bytes", ignoreCase = true) && len >= MULTI_RANGE_MIN_BYTES) {
+                        len
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull() ?: return false
+
+        val ranges = computeChunkRanges(headInfo, MULTI_RANGE_CHUNKS)
+        if (ranges.size < 2) return false
+
+        val partFile = File(destFile.parentFile, ".${destFile.name}.mrpart")
+        partFile.delete()
+        val copied = AtomicLong(0L)
+        val aborted = AtomicBoolean(false)
+        val failureRef = AtomicReference<Throwable?>(null)
+        val progressLock = Any()
+        var lastReportedMs = 0L
+
+        val pool = Executors.newFixedThreadPool(ranges.size)
+        try {
+            RandomAccessFile(partFile, "rw").use { raf ->
+                raf.setLength(headInfo)
+            }
+            val futures = ranges.map { (rangeStart, rangeEnd) ->
+                pool.submit {
+                    var offset = rangeStart
+                    var lastErr: Throwable? = null
+                    val maxAttempts = 2
+                    for (attempt in 1..maxAttempts) {
+                        if (aborted.get() || isCancelled(processId)) {
+                            throw CancellationException("Download cancelled or paused.")
+                        }
+                        val chunkHeaders = HashMap(baseHeaders).apply {
+                            put("Range", "bytes=$offset-$rangeEnd")
+                        }
+                        try {
+                            val (conn, _) = openSafePublicConnection(
+                                fileUrl,
+                                connectTimeoutMs = 10_000,
+                                readTimeoutMs = 20_000,
+                                headers = chunkHeaders,
+                            )
+                            try {
+                                if (conn.responseCode != 206) {
+                                    throw IOException("Range unsupported for chunk (HTTP ${conn.responseCode}).")
+                                }
+                                conn.inputStream.use { input ->
+                                    RandomAccessFile(partFile, "rw").use { raf ->
+                                        raf.seek(offset)
+                                        val buf = ByteArray(IO_BUFFER_BYTES)
+                                        while (offset <= rangeEnd) {
+                                            if (aborted.get() || isCancelled(processId)) {
+                                                throw CancellationException("Download cancelled or paused.")
+                                            }
+                                            val maxRead = minOf(buf.size.toLong(), (rangeEnd - offset) + 1L).toInt()
+                                            val read = input.read(buf, 0, maxRead)
+                                            if (read <= 0) break
+                                            raf.write(buf, 0, read)
+                                            offset += read
+                                            val totalDone = copied.addAndGet(read.toLong())
+                                            val now = System.currentTimeMillis()
+                                            synchronized(progressLock) {
+                                                if (now - lastReportedMs >= 100L || totalDone >= headInfo) {
+                                                    lastReportedMs = now
+                                                    val pct = (progressStart + (totalDone.toFloat() / headInfo) * progressSpan)
+                                                        .coerceIn(0f, 99f)
+                                                    onProgress(pct, ZarditFlavor.formatProgressLine("", pct))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                conn.disconnect()
+                            }
+                            if (offset > rangeEnd) {
+                                lastErr = null
+                                break
+                            }
+                            throw IOException("Short read on chunk $rangeStart-$rangeEnd")
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            lastErr = t
+                            if (attempt < maxAttempts) {
+                                sleepWithCancel(processId, 400L)
+                            }
+                        }
+                    }
+                    if (lastErr != null) throw lastErr
+                }
+            }
+            for (f in futures) {
+                try {
+                    f.get()
+                } catch (t: Throwable) {
+                    val cause = t.cause ?: t
+                    aborted.set(true)
+                    failureRef.compareAndSet(null, cause)
+                }
+            }
+            val err = failureRef.get()
+            if (err is CancellationException) throw err
+            if (err != null) {
+                partFile.delete()
+                return false
+            }
+            if (!partFile.isFile || partFile.length() != headInfo) {
+                partFile.delete()
+                return false
+            }
+            destFile.delete()
+            if (!partFile.renameTo(destFile)) {
+                partFile.copyTo(destFile, overwrite = true)
+                partFile.delete()
+            }
+            return true
+        } finally {
+            pool.shutdownNow()
+            if (partFile.exists() && partFile != destFile) {
+                runCatching { partFile.delete() }
+            }
+        }
+    }
+
     fun downloadDirectHttp(
         fileUrl: String,
         destFile: File,
@@ -297,64 +555,103 @@ internal object MediaTransfer {
         progressSpan: Float = 90f,
         processId: String? = null,
         allowResume: Boolean = false,
+        multiRange: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ) {
-        val existingBytes = if (allowResume && destFile.isFile) destFile.length() else 0L
         val lower = fileUrl.lowercase(Locale.US)
-        val headers = buildMap {
+        val baseHeaders = buildMap {
             put("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
+            put("Accept-Encoding", "identity")
             if ("instagram" in lower || "cdninstagram" in lower) {
                 put("Referer", "https://www.instagram.com/")
             } else if ("facebook" in lower || "fbcdn" in lower) {
                 put("Referer", "https://www.facebook.com/")
             }
-            if (existingBytes > 0L) {
-                put("Range", "bytes=$existingBytes-")
-            }
         }
-        val (conn, _) = openSafePublicConnection(
-            fileUrl,
-            connectTimeoutMs = 10_000,
-            readTimeoutMs = 20_000,
-            headers = headers,
-        )
-        try {
-            val code = conn.responseCode
-            if (code == 416 && existingBytes > 0L) {
+
+        val initialExisting = if (allowResume && destFile.isFile) destFile.length() else 0L
+        if (multiRange && initialExisting == 0L) {
+            if (tryMultiRangeDirectHttp(fileUrl, destFile, baseHeaders, progressStart, progressSpan, processId, onProgress)) {
                 return
             }
-            if (code !in 200..299) {
-                throw IOException("HTTP $code downloading media.")
+        }
+
+        val retryBackoffMs = longArrayOf(500L, 1_500L)
+        var lastError: Throwable? = null
+        for (attempt in 0..retryBackoffMs.size) {
+            if (isCancelled(processId)) {
+                throw CancellationException("Download cancelled or paused.")
             }
-            val appendMode = existingBytes > 0L && code == 206
-            val contentLen = conn.contentLengthLong
-            val total = if (contentLen > 0L) {
-                if (appendMode) existingBytes + contentLen else contentLen
+            val existingBytes = if ((allowResume || attempt > 0) && destFile.isFile) destFile.length() else 0L
+            val headers = if (existingBytes > 0L) {
+                HashMap(baseHeaders).apply { put("Range", "bytes=$existingBytes-") }
             } else {
-                -1L
+                baseHeaders
             }
-            conn.inputStream.use { input ->
-                FileOutputStream(destFile, appendMode).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var copied = if (appendMode) existingBytes else 0L
-                    while (true) {
-                        if (isCancelled(processId)) {
-                            throw CancellationException("Download cancelled or paused.")
+            try {
+                val (conn, _) = openSafePublicConnection(
+                    fileUrl,
+                    connectTimeoutMs = 10_000,
+                    readTimeoutMs = 20_000,
+                    headers = headers,
+                )
+                try {
+                    val code = conn.responseCode
+                    if (code == 416 && existingBytes > 0L) {
+                        return
+                    }
+                    if (code !in 200..299) {
+                        val ioErr = IOException("HTTP $code downloading media.")
+                        if (code in setOf(408, 429, 500, 502, 503, 504) && attempt < retryBackoffMs.size) {
+                            lastError = ioErr
+                            sleepWithCancel(processId, retryBackoffMs[attempt])
+                            continue
                         }
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        copied += read
-                        if (total > 0L) {
-                            val pct = (progressStart + (copied.toFloat() / total) * progressSpan).coerceIn(0f, 99f)
-                            onProgress(pct, ZarditFlavor.formatProgressLine("", pct))
+                        throw ioErr
+                    }
+                    val appendMode = existingBytes > 0L && code == 206
+                    val contentLen = conn.contentLengthLong
+                    val total = if (contentLen > 0L) {
+                        if (appendMode) existingBytes + contentLen else contentLen
+                    } else {
+                        -1L
+                    }
+                    conn.inputStream.use { input ->
+                        FileOutputStream(destFile, appendMode).use { output ->
+                            val buf = ByteArray(IO_BUFFER_BYTES)
+                            var copied = if (appendMode) existingBytes else 0L
+                            while (true) {
+                                if (isCancelled(processId)) {
+                                    throw CancellationException("Download cancelled or paused.")
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                copied += read
+                                if (total > 0L) {
+                                    val pct = (progressStart + (copied.toFloat() / total) * progressSpan).coerceIn(0f, 99f)
+                                    onProgress(pct, ZarditFlavor.formatProgressLine("", pct))
+                                }
+                            }
                         }
                     }
+                    return
+                } finally {
+                    conn.disconnect()
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ioe: IOException) {
+                lastError = ioe
+                if (attempt < retryBackoffMs.size) {
+                    DiagnosticLog.log("HttpRetry", "Attempt ${attempt + 1} failed (${ioe.message}); retrying…")
+                    sleepWithCancel(processId, retryBackoffMs[attempt])
+                    continue
+                }
+                throw ioe
             }
-        } finally {
-            conn.disconnect()
         }
+        throw (lastError ?: IOException("Failed downloading media."))
     }
 
     fun deleteSavedFile(context: Context, contentUriStr: String?): Boolean {
@@ -423,7 +720,7 @@ internal object MediaTransfer {
                 error("Image file exceeds 50 MB limit.")
             }
             conn.inputStream.use { input ->
-                val buf = ByteArray(16 * 1024)
+                val buf = ByteArray(IO_BUFFER_BYTES)
                 val out = java.io.ByteArrayOutputStream()
                 var total = 0
                 while (true) {
@@ -502,7 +799,7 @@ internal object MediaTransfer {
             val created = dir.createFile(mimeType, sourceFile.name)
                 ?: error("Could not create file in ${dir.name ?: "selected folder"}.")
             context.contentResolver.openOutputStream(created.uri)?.use { out ->
-                sourceFile.inputStream().use { input -> input.copyTo(out) }
+                sourceFile.inputStream().use { input -> input.copyTo(out, IO_BUFFER_BYTES) }
             } ?: error("Could not write to selected folder.")
             val folderName = dir.name?.ifBlank { null } ?: "Custom folder"
             return SaveResult(
@@ -527,7 +824,7 @@ internal object MediaTransfer {
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create file in Downloads/Zardit.")
             resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input -> input.copyTo(out) }
+                sourceFile.inputStream().use { input -> input.copyTo(out, IO_BUFFER_BYTES) }
             } ?: error("Could not write to Downloads/Zardit.")
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)

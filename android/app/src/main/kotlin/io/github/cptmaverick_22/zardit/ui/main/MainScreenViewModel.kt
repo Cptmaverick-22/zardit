@@ -55,6 +55,8 @@ data class MainUiState(
     val defaultVideoQuality: Int = 1080,
     val defaultAudioId: String = "orig_m4a",
     val wifiOnlyDownloads: Boolean = false,
+    val fragmentConcurrency: Int = ZarditPrefs.DEFAULT_FRAGMENT_CONCURRENCY,
+    val multiRangeDownloadEnabled: Boolean = true,
     val folderDisplayName: String = "Downloads/Zardit",
     val hasCustomFolder: Boolean = false,
     val isFetching: Boolean = false,
@@ -128,6 +130,8 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             defaultVideoQuality = prefs.getDefaultVideoQuality(),
             defaultAudioId = prefs.getDefaultAudioId(),
             wifiOnlyDownloads = prefs.isWifiOnlyDownloadsEnabled(),
+            fragmentConcurrency = prefs.getFragmentConcurrency(),
+            multiRangeDownloadEnabled = prefs.isMultiRangeDownloadEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
             autoCheckUpdates = prefs.isAppUpdateAutoCheckEnabled(),
@@ -265,6 +269,17 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setWifiOnlyDownloads(enabled: Boolean) {
         prefs.setWifiOnlyDownloadsEnabled(enabled)
         _uiState.update { it.copy(wifiOnlyDownloads = enabled) }
+    }
+
+    fun setFragmentConcurrency(count: Int) {
+        val normalized = count.coerceIn(ZarditPrefs.MIN_FRAGMENT_CONCURRENCY, ZarditPrefs.MAX_FRAGMENT_CONCURRENCY)
+        prefs.setFragmentConcurrency(normalized)
+        _uiState.update { it.copy(fragmentConcurrency = normalized) }
+    }
+
+    fun setMultiRangeDownloadEnabled(enabled: Boolean) {
+        prefs.setMultiRangeDownloadEnabled(enabled)
+        _uiState.update { it.copy(multiRangeDownloadEnabled = enabled) }
     }
 
     fun onFolderPicked(uri: Uri?) {

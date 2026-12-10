@@ -110,6 +110,31 @@ class DownloadFolderTests(unittest.TestCase):
         self.save(playlist_selections=["broken"])
         self.assertIsNone(config.get_playlist_selection("k3"))
 
+    def test_fragment_and_playlist_concurrency_settings(self):
+        self.assertEqual(config.get_fragment_concurrency(), config.DEFAULT_FRAGMENT_CONCURRENCY)
+        self.assertEqual(config.get_playlist_concurrency(), config.DEFAULT_PLAYLIST_CONCURRENCY)
+
+        config.save_fragment_concurrency(6)
+        config.save_playlist_concurrency(3)
+        self.assertEqual(config.get_fragment_concurrency(), 6)
+        self.assertEqual(config.get_playlist_concurrency(), 3)
+
+        # Clamp out-of-range values
+        config.save_fragment_concurrency(99)
+        config.save_playlist_concurrency(99)
+        self.assertEqual(config.get_fragment_concurrency(), config.MAX_FRAGMENT_CONCURRENCY)
+        self.assertEqual(config.get_playlist_concurrency(), config.MAX_PLAYLIST_CONCURRENCY)
+
+        config.save_fragment_concurrency(0)
+        config.save_playlist_concurrency(-2)
+        self.assertEqual(config.get_fragment_concurrency(), 1)
+        self.assertEqual(config.get_playlist_concurrency(), 1)
+
+        # Corrupt / non-int settings values fall back safely
+        self.save(fragment_concurrency="fast", playlist_concurrency=True)
+        self.assertEqual(config.get_fragment_concurrency(), config.DEFAULT_FRAGMENT_CONCURRENCY)
+        self.assertEqual(config.get_playlist_concurrency(), config.DEFAULT_PLAYLIST_CONCURRENCY)
+
 
 if __name__ == "__main__":
     unittest.main()

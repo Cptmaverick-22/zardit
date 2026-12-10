@@ -586,6 +586,8 @@ fun MainScreen(
                         onDefaultQualitySelected = viewModel::setDefaultVideoQuality,
                         onDefaultAudioSelected = viewModel::setDefaultAudioId,
                         onWifiOnlyChanged = viewModel::setWifiOnlyDownloads,
+                        onFragmentConcurrencySelected = viewModel::setFragmentConcurrency,
+                        onMultiRangeChanged = viewModel::setMultiRangeDownloadEnabled,
                         onThemeModeSelected = viewModel::onThemeModeSelected,
                         onDynamicColorChanged = viewModel::setDynamicColorEnabled,
                         onDockStyleSelected = viewModel::onDockStyleSelected,

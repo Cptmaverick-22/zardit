@@ -52,12 +52,30 @@ class HistoryStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun add(item: HistoryItem) {
         val current = loadAll().filterNot { it.id == item.id }
         val kept = listOf(item) + current.take(99)
         saveAll(kept)
     }
 
+    @Synchronized
+    fun updateThumbnail(id: String, thumbnailPath: String) {
+        if (id.isBlank() || thumbnailPath.isBlank()) return
+        val current = loadAll()
+        var changed = false
+        val updated = current.map { entry ->
+            if (entry.id == id) {
+                changed = true
+                entry.copy(thumbnailPath = thumbnailPath)
+            } else {
+                entry
+            }
+        }
+        if (changed) saveAll(updated)
+    }
+
+    @Synchronized
     fun remove(id: String) {
         val current = loadAll()
         val removed = current.firstOrNull { it.id == id }
@@ -67,6 +85,7 @@ class HistoryStore(context: Context) {
         saveAll(current.filterNot { it.id == id })
     }
 
+    @Synchronized
     fun clear() {
         runCatching {
             thumbnailsDir(appContext).listFiles()?.forEach { it.delete() }

@@ -37,6 +37,7 @@ from config import (
     ORIGINAL_IMAGE,
     PLAYLIST_QUALITIES,
     get_download_dir,
+    get_fragment_concurrency,
     get_ig_browser,
 )
 from zardit_core.errors import (
@@ -364,7 +365,12 @@ class _YtdlpLogger:
 def _ydl(**options):
     """A quiet YoutubeDL instance whose messages go to the log."""
 
-    settings = {"quiet": True, "logger": _YtdlpLogger()}
+    settings = {
+        "quiet": True,
+        "logger": _YtdlpLogger(),
+        "socket_timeout": 20,
+        "extractor_retries": 2,
+    }
     settings.update(options)
 
     return yt_dlp.YoutubeDL(settings)
@@ -495,8 +501,7 @@ def fetch_video_info(url, use_cache=False):
 
     direct = _probe_direct_image(url)
     if direct is not None:
-        if use_cache:
-            _remember_video_info(url, direct)
+        _remember_video_info(url, direct)
         return direct
 
     started = time.monotonic()
@@ -533,8 +538,7 @@ def fetch_video_info(url, use_cache=False):
                     raise PlaylistLinkError(
                         "This post contains multiple items."
                     ) from error
-                if use_cache:
-                    _remember_video_info(url, fallback)
+                _remember_video_info(url, fallback)
                 return fallback
 
         log.warning("Could not fetch %s: %s", url, error, exc_info=True)
@@ -566,8 +570,7 @@ def fetch_video_info(url, use_cache=False):
         if detect_platform(url) == "Threads":
             threads_info = _extract_threads_media(url)
             if threads_info is not None:
-                if use_cache:
-                    _remember_video_info(url, threads_info)
+                _remember_video_info(url, threads_info)
                 return threads_info
         img_url, width, height = best_image_details(info)
         if img_url:
@@ -583,12 +586,10 @@ def fetch_video_info(url, use_cache=False):
                 if fallback.get("_type") == "playlist":
                     _remember_video_info(url, fallback)
                     raise PlaylistLinkError("This post contains multiple items.")
-                if use_cache:
-                    _remember_video_info(url, fallback)
+                _remember_video_info(url, fallback)
                 return fallback
 
-    if use_cache:
-        _remember_video_info(url, info)
+    _remember_video_info(url, info)
 
     return info
 
@@ -933,13 +934,14 @@ def _readable_vcodec(vcodec):
     return ""
 
 
-def video_format_options(info):
+def video_format_options(info, probe_cache=None):
     """Return structured FormatOption objects for available video qualities."""
 
     started = time.monotonic()
     qualities = list(available_qualities(info))
     selections = []
     streams_to_probe = []
+    probe_cache = {} if probe_cache is None else probe_cache
     seen_probe_urls = set()
 
     for quality in qualities:
@@ -959,11 +961,15 @@ def video_format_options(info):
                     )
                 )
                 s_url = stream.get("url")
-                if not has_meta_size and isinstance(s_url, str) and s_url not in seen_probe_urls:
+                if (
+                    not has_meta_size
+                    and isinstance(s_url, str)
+                    and s_url not in seen_probe_urls
+                    and s_url not in probe_cache
+                ):
                     seen_probe_urls.add(s_url)
                     streams_to_probe.append(stream)
 
-    probe_cache = {}
     if len(streams_to_probe) > 1:
         local_results = {}
         with ThreadPoolExecutor(max_workers=min(4, len(streams_to_probe))) as pool:
@@ -1051,7 +1057,7 @@ _AUDIO_META = {
 }
 
 
-def audio_format_options(info=None):
+def audio_format_options(info=None, probe_cache=None):
     """Return structured FormatOption objects for available audio choices."""
 
     duration = (info or {}).get("duration")
@@ -1060,7 +1066,8 @@ def audio_format_options(info=None):
         selected = select_formats(info, {"format": "bestaudio[ext=m4a]"})
         if selected is None:
             selected = select_formats(info, {"format": "bestaudio/best"})
-        original_size = _streams_size(selected, probe_cache={}) if selected else None
+        cache = {} if probe_cache is None else probe_cache
+        original_size = _streams_size(selected, probe_cache=cache) if selected else None
 
     options = []
     for choice in AUDIO_CHOICES:
@@ -2341,28 +2348,38 @@ def _download(
 
         tracker = ProgressTracker(reporter, expected, cancel)
         started = time.monotonic()
+        fragment_workers = get_fragment_concurrency()
+
+        def _build_dl_options(target_dir):
+            opts = {
+                **active_selection,
+                "paths": {"home": str(target_dir)},
+                "outtmpl": build_outtmpl(target_dir, info.get("title"), video_id, tag),
+                "windowsfilenames": True,
+                "noplaylist": True,
+                "noprogress": True,
+                "nooverwrites": True,
+                "continuedl": True,
+                "retries": 5,
+                "fragment_retries": 10,
+                "extractor_retries": 3,
+                "socket_timeout": 20,
+                "http_chunk_size": 10 * 1024 * 1024,
+                "buffersize": 65536,
+                "check_formats": False,
+                "progress_hooks": [tracker],
+                "postprocessor_hooks": [_postprocessor_hook(reporter)],
+            }
+            if fragment_workers > 1:
+                opts["concurrent_fragment_downloads"] = fragment_workers
+            opts.update(active_options)
+            opts.update(_ig_cookie_options(url))
+            return opts
 
         if clip is not None:
             with tempfile.TemporaryDirectory(dir=str(folder), prefix=".zardit_clip_") as tmp_name:
                 tmp_dir = Path(tmp_name)
-                options = {
-                    **active_selection,
-                    "paths": {"home": str(tmp_dir)},
-                    "outtmpl": build_outtmpl(tmp_dir, info.get("title"), video_id, tag),
-                    "windowsfilenames": True,
-                    "noplaylist": True,
-                    "noprogress": True,
-                    "nooverwrites": True,
-                    "continuedl": True,
-                    "retries": 5,
-                    "fragment_retries": 10,
-                    "extractor_retries": 3,
-                    "socket_timeout": 30,
-                    "progress_hooks": [tracker],
-                    "postprocessor_hooks": [_postprocessor_hook(reporter)],
-                }
-                options.update(active_options)
-                options.update(_ig_cookie_options(url))
+                options = _build_dl_options(tmp_dir)
 
                 try:
                     _run_with_retries(options, url, reporter, cancel, info)
@@ -2386,24 +2403,7 @@ def _download(
                     raw_file, dest_path, clip, kind, setting, reporter, cancel
                 )
         else:
-            options = {
-                **active_selection,
-                "paths": {"home": str(folder)},
-                "outtmpl": build_outtmpl(folder, info.get("title"), video_id, tag),
-                "windowsfilenames": True,
-                "noplaylist": True,
-                "noprogress": True,
-                "nooverwrites": True,
-                "continuedl": True,
-                "retries": 5,
-                "fragment_retries": 10,
-                "extractor_retries": 3,
-                "socket_timeout": 30,
-                "progress_hooks": [tracker],
-                "postprocessor_hooks": [_postprocessor_hook(reporter)],
-            }
-            options.update(active_options)
-            options.update(_ig_cookie_options(url))
+            options = _build_dl_options(folder)
 
             try:
                 _run_with_retries(options, url, reporter, cancel, info)
@@ -2875,6 +2875,49 @@ def download_playlist(
     workers = max(1, min(int(max_workers or 1), 4))
     lock = threading.Lock()
     video_locks = {}
+    worker_progress = {}
+
+    class _ConcurrentEntryReporter:
+        """Forward worker updates cleanly under lock and aggregate concurrent byte progress."""
+
+        def __init__(self, key):
+            self._key = key
+
+        def stage(self, text):
+            with lock:
+                reporter.stage(text)
+
+        def message(self, text, level="info"):
+            with lock:
+                reporter.message(text, level)
+
+        def progress(self, downloaded, total, speed, eta):
+            with lock:
+                worker_progress[self._key] = (
+                    int(downloaded or 0),
+                    int(total or 0),
+                    float(speed or 0.0),
+                )
+                agg_dl = sum(v[0] for v in worker_progress.values())
+                known_totals = [v[1] for v in worker_progress.values() if v[1] > 0]
+                agg_total = sum(known_totals) if len(known_totals) == len(worker_progress) else None
+                agg_speed = sum(v[2] for v in worker_progress.values()) or None
+                agg_eta = (
+                    max(0.0, (agg_total - agg_dl) / agg_speed)
+                    if agg_total and agg_speed and agg_total >= agg_dl
+                    else None
+                )
+                reporter.progress(agg_dl, agg_total, agg_speed, agg_eta)
+
+        def progress_done(self):
+            with lock:
+                prev = worker_progress.get(self._key)
+                if prev is not None and prev[1] > 0:
+                    worker_progress[self._key] = (prev[1], prev[1], 0.0)
+
+        def playlist_item(self, current, total, title):
+            with lock:
+                reporter.playlist_item(current, total, title)
 
     def _entry_lock(vid):
         if not vid:
@@ -2892,15 +2935,15 @@ def download_playlist(
                 result.cancelled = True
             return
 
+        entry_reporter = _ConcurrentEntryReporter(number) if workers > 1 else reporter
         video_id = entry.get("id")
         title = entry.get("title") or video_id or f"Item {number}"
 
-        with lock:
-            reporter.playlist_item(number, result.total, title)
+        entry_reporter.playlist_item(number, result.total, title)
 
         if not video_id and not (entry.get("webpage_url") or entry.get("url")):
+            entry_reporter.message(f"{title}: missing video ID.", "error")
             with lock:
-                reporter.message(f"{title}: missing video ID.", "error")
                 result.failed.append((title, "Missing video ID."))
             return
 
@@ -2910,8 +2953,7 @@ def download_playlist(
         try:
             is_image_entry = entry.get("_zardit_media_kind") == "image"
             if kind == "audio" and is_image_entry:
-                with lock:
-                    reporter.message(f"Skipped photo in audio mode: {title}")
+                entry_reporter.message(f"Skipped photo in audio mode: {title}")
                 return
             if id_lock is not None:
                 id_lock.acquire()
@@ -2928,7 +2970,7 @@ def download_playlist(
                         img_fmt,
                         output_dir=folder,
                         info=entry_info,
-                        reporter=reporter,
+                        reporter=entry_reporter,
                         cancel=cancel,
                     )
                 else:
@@ -2939,7 +2981,7 @@ def download_playlist(
                         dl_kwargs["subtitle_auto"] = subtitle_auto
                     outcome = _download(
                         entry_url,
-                        kind, setting, folder, pre_info, True, reporter, cancel,
+                        kind, setting, folder, pre_info, True, entry_reporter, cancel,
                         **dl_kwargs,
                     )
             finally:
@@ -2947,8 +2989,8 @@ def download_playlist(
                     id_lock.release()
 
         except DownloadError as error:
+            entry_reporter.message(str(error), "error")
             with lock:
-                reporter.message(str(error), "error")
                 result.failed.append((title, str(error)))
             return
 
@@ -3018,10 +3060,13 @@ def download_playlist(
             if result.cancelled:
                 break
     else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_run_entry, number, entry) for number, entry in enumerate(entries, start=1)]
-            for fut in futures:
-                fut.result()
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_run_entry, number, entry) for number, entry in enumerate(entries, start=1)]
+                for fut in futures:
+                    fut.result()
+        finally:
+            reporter.progress_done()
 
     log.info(
         "Playlist done: %d completed, %d skipped, %d failed%s",

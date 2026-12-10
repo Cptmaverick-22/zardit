@@ -178,5 +178,7 @@ class FfmpegAddonManagerTest {
         assertFalse(ui.dynamicColorEnabled)
         assertEquals("orig_m4a", ui.defaultAudioId)
         assertEquals(null, ui.clipboardSuggestionUrl)
+        assertEquals(4, ui.fragmentConcurrency)
+        assertTrue(ui.multiRangeDownloadEnabled)
     }
 }

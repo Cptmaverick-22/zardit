@@ -256,7 +256,7 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 - Enter **`1`–`6`**, **`S`**, **`I`**, **`H`**, **`G`**, or **`T`** (`tc` to quick-cycle **Auto / Light / Dark**, or launch with `--theme auto|light|dark`).
 - Choose **`[S] Download Subtitles`** for direct `.srt` downloads without video, or select **Video + Subtitles** (`Separate .srt`, `Embed in MP4`, or `Both`) when downloading via **`[1]`**.
 - In **`[H] Download History`**, enter **`F <term|type>`** (e.g., `F subs` or `F audio`) to filter entries by type or keyword, **`R <#>`** to remove, **`C`** to clear, or a number to play.
-- Run non-interactive direct or batch downloads directly from the shell: `zardit-cli --url "<URL>" --kind video --quality 1080 --start 00:30 --end 01:15`, or `zardit-cli --urls-file urls.txt --kind audio --quality 320`.
+- Run non-interactive direct or batch downloads directly from the shell: `zardit-cli --url "<URL>" --kind video --quality 1080 --start 00:30 --end 01:15`, or `zardit-cli --urls-file urls.txt --kind audio --quality 320 --concurrency 2`.
 - Choose **`[G] IG / FB Access`** to pick a signed-in browser or paste/load saved page HTML/JSON offline.
 - Type **`Q`** at prompts to go back, or press **`Ctrl+C`** during a download to cancel cleanly.
 
@@ -269,7 +269,7 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 3. **Floating Dock, Live Transfer Details & Output Folder:** Saves to `Downloads/Zardit` by default, or any folder picked via **Settings** / **Change…** (Storage Access Framework). Monitor live speed/percentage and **Pause / Resume / Cancel** from both the inline Home transfer card and the morphing floating dock pill, and navigate back cleanly across visited tabs (`Home → History → Settings → Back`).
 4. **History with Thumbnails, Filters & File Cleanup:** Scroll smoothly through virtualized `LazyColumn` **History** cards with **All / Video / Audio / Image / Subs** filters, total saved storage summary, **Open**, **Share**, remove single entries, or **Clear all** (`History only` vs. `Delete files too`).
 5. **Optional Instagram & Facebook Sign-In (`IG/FB`):** Tap **IG/FB** at the top to sign in locally (`Android Keystore AES-256-GCM`) using a realistic WebView session that persists across app updates.
-6. **Settings, Material You, Dock Themes & Updates (`Settings` / `Updates`):** Configure theme (**Auto / Light / Dark** + opt-in Android 12+ **Material You dynamic color**), **Dock style** (**Liquid Glass**, **Frosted**, or **Solid**), default video quality, default audio format, Wi-Fi only mode, optional slim **FFmpeg Addon**, **Engine** (`yt-dlp`) updates, and **Zardit** app updates (with SHA-256 verification).
+6. **Settings, Material You, Boost & Updates (`Settings` / `Updates`):** Configure theme (**Auto / Light / Dark** + opt-in Android 12+ **Material You dynamic color**), **Dock style** (**Liquid Glass**, **Frosted**, or **Solid**), default video quality, default audio format, **Parallel fragment streams** (`2x`/`4x`/`6x`), **Multi-part download boost** (3-chunk parallel range transfers), Wi-Fi only mode, optional slim **FFmpeg Addon**, **Engine** (`yt-dlp`) updates, and **Zardit** app updates (with SHA-256 verification).
 
 ---
 

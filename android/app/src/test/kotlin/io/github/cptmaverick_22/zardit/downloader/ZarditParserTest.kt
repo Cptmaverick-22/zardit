@@ -720,4 +720,22 @@ class ZarditParserTest {
             assertEquals(sec, ZarditParser.parseClipTimestamp(formatted))
         }
     }
+
+    @Test
+    fun computeChunkRanges_coversFullFileEvenlyWithoutGaps() {
+        assertEquals(emptyList<Pair<Long, Long>>(), MediaTransfer.computeChunkRanges(0L, 3))
+        assertEquals(emptyList<Pair<Long, Long>>(), MediaTransfer.computeChunkRanges(-5L, 3))
+
+        val exact = MediaTransfer.computeChunkRanges(9_000L, 3)
+        assertEquals(listOf(0L to 2_999L, 3_000L to 5_999L, 6_000L to 8_999L), exact)
+
+        val uneven = MediaTransfer.computeChunkRanges(10L, 3)
+        assertEquals(listOf(0L to 2L, 3L to 5L, 6L to 9L), uneven)
+
+        val tiny = MediaTransfer.computeChunkRanges(2L, 5)
+        assertEquals(listOf(0L to 0L, 1L to 1L), tiny)
+
+        val single = MediaTransfer.computeChunkRanges(1_024L, 1)
+        assertEquals(listOf(0L to 1_023L), single)
+    }
 }

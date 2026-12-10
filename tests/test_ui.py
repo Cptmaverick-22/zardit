@@ -1589,14 +1589,16 @@ class GuiInterfaceTests(unittest.TestCase):
         self.window.on_fetched(("video", info, summary, vid_opts, None))
         self.assertFalse(self.window.subtitle_section.isHidden())
         self.assertEqual(self.window.subtitle_count_label.text(), "1 manual · 2 auto")
+        self.assertTrue(self.window.subtitle_toggle_btn.isHidden())
         self.assertTrue(self.window.subtitle_drawer.isHidden())
         self.assertTrue(self.window.subtitle_toggle_btn.isEnabled())
         self.assertIn("None (video only)", self.window.subtitle_toggle_btn.text())
         self.assertEqual(self.window.subtitle_list.count(), 4)
         self.assertEqual(self.window.selected_subtitle(), (None, False))
 
-        # Expanding selector shows compact rows + hides search for short lists (<= 6 tracks)
-        self.window.subtitle_toggle_btn.click()
+        # Switching to Video + Subtitles reveals trigger and expands drawer with compact rows
+        self.window.sub_mode_buttons[gui.SUBTITLE_MODE_VIDEO_WITH_SUBS].click()
+        self.assertFalse(self.window.subtitle_toggle_btn.isHidden())
         self.assertFalse(self.window.subtitle_drawer.isHidden())
         self.assertTrue(self.window.subtitle_search_input.isHidden())
 
@@ -1689,7 +1691,8 @@ class GuiInterfaceTests(unittest.TestCase):
             "automatic_captions": {},
         }
         self.window.on_fetched(("video", many_info, summary, vid_opts, None))
-        self.window.subtitle_toggle_btn.click()
+        self.window.sub_mode_buttons[gui.SUBTITLE_MODE_VIDEO_WITH_SUBS].click()
+        self.assertFalse(self.window.subtitle_drawer.isHidden())
         self.assertFalse(self.window.subtitle_search_input.isHidden())
         self.assertEqual(self.window.subtitle_list.count(), 9)
         self.window.subtitle_search_input.setText("Lang 3")
@@ -2399,6 +2402,119 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertEqual(new_win.checked_count(), 2)
         self.assertEqual(new_win.range_input.text(), "1, 3")
 
+    def test_gui_precomputed_audio_and_concurrency_settings(self):
+        sample_info = {
+            "id": "g1",
+            "title": "Sample Video",
+            "duration": 100,
+            "thumbnail": "https://cdn.example.com/thumb.jpg",
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "h264", "acodec": "aac", "filesize": 1000},
+                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "filesize": 500},
+            ],
+        }
+        with mock.patch.object(gui, "load_thumbnail", return_value=b""), \
+                mock.patch("downloader._probe_stream_size", return_value=None):
+            packaged = gui._package_single_or_carousel(sample_info)
+
+        self.assertEqual(len(packaged), 5)
+        self.assertIn("_zardit_audio_options", packaged[1])
+
+        self.window.on_fetched(packaged)
+        with mock.patch.object(gui, "audio_format_options", side_effect=AssertionError("Should use precomputed audio options")):
+            self.window.audio_radio.setChecked(True)
+            self.window.populate_quality()
+        self.assertGreaterEqual(self.window.format_list.count(), 1)
+
+        pc_combo = self.window.playlist_concurrency_combo
+        fc_combo = self.window.fragment_concurrency_combo
+        idx_p = pc_combo.findData(3)
+        idx_f = fc_combo.findData(8)
+        self.assertGreaterEqual(idx_p, 0)
+        self.assertGreaterEqual(idx_f, 0)
+        pc_combo.setCurrentIndex(idx_p)
+        fc_combo.setCurrentIndex(idx_f)
+        self.assertEqual(config.get_playlist_concurrency(), 3)
+        self.assertEqual(config.get_fragment_concurrency(), 8)
+
+    def test_settings_page_responsive_layout_and_compact_dropdowns(self):
+        self.window.resize(420, 520)
+        self.window.show_page("settings")
+        self.window.show()
+        self.app.processEvents()
+
+        self.assertTrue(self.window._is_narrow)
+        self.assertLessEqual(self.window.settings_page.minimumSizeHint().width(), 420)
+        self.assertTrue(self.window.settings_daily_label.wordWrap())
+        self.assertLessEqual(
+            self.window.settings_daily_label.geometry().right(),
+            self.window.settings_page.width(),
+        )
+        # Actions wrap into 2x2 grid at narrow widths
+        idx_about = self.window.settings_actions_grid.indexOf(self.window.about_button)
+        r_a, c_a, _, _ = self.window.settings_actions_grid.getItemPosition(idx_about)
+        self.assertEqual((r_a, c_a), (1, 1))
+        # Defaults stack into 1 pair per row at narrow widths
+        idx_fc = self.window.settings_defaults_grid.indexOf(self.window.fragment_concurrency_combo)
+        r_fc, c_fc, _, _ = self.window.settings_defaults_grid.getItemPosition(idx_fc)
+        self.assertEqual((r_fc, c_fc), (3, 1))
+
+        # Wide screen places 2 pairs per row with compact capped combo boxes
+        self.window.resize(1400, 900)
+        self.app.processEvents()
+        self.assertFalse(self.window._is_narrow)
+        self.assertEqual(
+            self.window.settings_defaults_grid.getItemPosition(idx_fc)[:2],
+            (1, 3),
+        )
+        self.assertLessEqual(self.window.default_video_combo.width(), 215)
+        self.assertLessEqual(self.window.default_audio_combo.width(), 215)
+        self.assertLessEqual(self.window.playlist_concurrency_combo.width(), 215)
+        self.assertLessEqual(self.window.fragment_concurrency_combo.width(), 215)
+
+    def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):
+        info = {
+            "id": "winSize1",
+            "title": "Responsive Window Test",
+            "uploader": "Creator",
+            "duration": 180,
+            "subtitles": {"en": [{"ext": "srt", "name": "English"}]},
+            "automatic_captions": {"bn": [{"ext": "vtt", "name": "Bangla"}]},
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "h264", "acodec": "aac", "filesize": 1000},
+            ],
+        }
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+
+        # Simulated half-screen tiled tall window (must never shrink/cut from bottom on close)
+        self.window.resize(740, 960)
+        self.window.show()
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.app.processEvents()
+
+        self.assertEqual(self.window.subtitle_workflow_mode(), gui.SUBTITLE_MODE_VIDEO_ONLY)
+        self.assertTrue(self.window.subtitle_toggle_btn.isHidden())
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertTrue(self.window.subtitle_delivery_row.isHidden())
+
+        tall_height = self.window.height()
+        self.window.sub_mode_buttons[gui.SUBTITLE_MODE_VIDEO_WITH_SUBS].click()
+        self.app.processEvents()
+        self.assertFalse(self.window.subtitle_toggle_btn.isHidden())
+        self.assertFalse(self.window.subtitle_drawer.isHidden())
+
+        self.window.subtitle_toggle_btn.click()
+        self.app.processEvents()
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertEqual(self.window.height(), tall_height)
+
+        self.window.sub_mode_buttons[gui.SUBTITLE_MODE_VIDEO_ONLY].click()
+        self.app.processEvents()
+        self.assertTrue(self.window.subtitle_toggle_btn.isHidden())
+        self.assertTrue(self.window.subtitle_drawer.isHidden())
+        self.assertEqual(self.window.height(), tall_height)
+
 
 class TerminalUiTests(unittest.TestCase):
     def setUp(self):
@@ -2867,6 +2983,21 @@ class LauncherAndPackagingTests(unittest.TestCase):
                 mock.patch.object(main, "run_direct_cli", return_value=0) as direct_mock:
             self.assertEqual(main.run(["--urls-file", str(good_file), "--kind", "audio"]), 0)
             self.assertEqual(direct_mock.call_count, 2)
+
+        with mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "console", test_console):
+            self.assertEqual(main.run(["--urls-file", str(good_file), "--concurrency", "0"]), 2)
+
+        saved_paths = []
+        sample_info = {"id": "b1", "title": "Batch Video", "duration": 30, "formats": []}
+        with mock.patch.object(main, "check_requirements"), \
+                mock.patch.object(main, "console", test_console), \
+                mock.patch.object(main, "fetch_video_info", return_value=sample_info), \
+                mock.patch.object(main, "video_format_options", return_value=[downloader.FormatOption(value=720, label="720p", badge="HD", details="MP4", size=100)]), \
+                mock.patch.object(main, "download_video", side_effect=lambda u, s, **kw: (saved_paths.append(u), downloader.DownloadResult("completed", root, "v.mp4", root / "v.mp4"))[1]), \
+                mock.patch.object(main, "add_history_entry"):
+            self.assertEqual(main.run(["--urls-file", str(good_file), "--concurrency", "2"]), 0)
+        self.assertEqual(len(saved_paths), 2)
 
 
 if __name__ == "__main__":

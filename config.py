@@ -38,6 +38,11 @@ ORIGINAL_AUDIO = "original"     # Source audio saved as it is, no conversion
 AUDIO_CHOICES = AUDIO_BITRATES + [ORIGINAL_AUDIO]
 PLAYLIST_QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
+DEFAULT_FRAGMENT_CONCURRENCY = 4
+MAX_FRAGMENT_CONCURRENCY = 8
+DEFAULT_PLAYLIST_CONCURRENCY = 1
+MAX_PLAYLIST_CONCURRENCY = 4
+
 ORIGINAL_IMAGE = "original"
 IMAGE_FORMATS = [ORIGINAL_IMAGE, "png", "jpg", "webp"]
 
@@ -338,3 +343,47 @@ def get_build_info():
     except (OSError, ValueError):
         pass
     return info
+
+
+def get_fragment_concurrency():
+    """Return bounded parallel fragment count (1..8) for DASH/HLS downloads."""
+
+    raw = load_settings().get("fragment_concurrency", DEFAULT_FRAGMENT_CONCURRENCY)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_FRAGMENT_CONCURRENCY
+    return max(1, min(value, MAX_FRAGMENT_CONCURRENCY))
+
+
+def save_fragment_concurrency(count):
+    """Persist bounded parallel fragment count (1..8)."""
+
+    try:
+        value = max(1, min(int(count), MAX_FRAGMENT_CONCURRENCY))
+    except (TypeError, ValueError):
+        value = DEFAULT_FRAGMENT_CONCURRENCY
+    save_setting("fragment_concurrency", value)
+    return value
+
+
+def get_playlist_concurrency():
+    """Return bounded concurrent playlist item worker count (1..4)."""
+
+    raw = load_settings().get("playlist_concurrency", DEFAULT_PLAYLIST_CONCURRENCY)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_PLAYLIST_CONCURRENCY
+    return max(1, min(value, MAX_PLAYLIST_CONCURRENCY))
+
+
+def save_playlist_concurrency(count):
+    """Persist bounded concurrent playlist item worker count (1..4)."""
+
+    try:
+        value = max(1, min(int(count), MAX_PLAYLIST_CONCURRENCY))
+    except (TypeError, ValueError):
+        value = DEFAULT_PLAYLIST_CONCURRENCY
+    save_setting("playlist_concurrency", value)
+    return value

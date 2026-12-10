@@ -321,11 +321,11 @@ class DownloadService : Service() {
                             updateProgress(title, pct, "$prefix$status")
                         }
                         downloadedSlides++
-                        val thumbPath = ZarditEngine.cacheHistoryThumbnail(applicationContext, historyId, imgUrl)
                         lastLocation = saved.savedLocation
                         lastContentUri = saved.contentUri
                         lastFileName = saved.fileName
-                        historyStore.add(
+                        recordHistoryWithAsyncThumb(
+                            historyStore,
                             HistoryItem(
                                 id = historyId,
                                 mediaId = itemId,
@@ -336,9 +336,10 @@ class DownloadService : Service() {
                                 savedLocation = saved.savedLocation,
                                 contentUri = saved.contentUri,
                                 timestampMs = System.currentTimeMillis(),
-                                thumbnailPath = thumbPath,
+                                thumbnailPath = null,
                                 fileSizeBytes = saved.fileSizeBytes,
                             ),
+                            imgUrl,
                         )
                     }
                     if (!cancelled.get() && !paused.get()) {
@@ -483,12 +484,9 @@ class DownloadService : Service() {
                         downloadedCount++
                         lastLocation = saved.savedLocation
                         val historyId = "${itemId}_${itemQTag}_$itemExt"
-                        val thumbPath = ZarditEngine.cacheHistoryThumbnail(
-                            applicationContext,
-                            historyId,
-                            if (itemIsImage) itemUrl else itemThumb,
-                        )
-                        historyStore.add(
+                        val thumbSrc = if (itemIsImage) itemUrl else itemThumb
+                        recordHistoryWithAsyncThumb(
+                            historyStore,
                             HistoryItem(
                                 id = historyId,
                                 mediaId = itemId,
@@ -499,9 +497,10 @@ class DownloadService : Service() {
                                 savedLocation = saved.savedLocation,
                                 contentUri = saved.contentUri,
                                 timestampMs = System.currentTimeMillis(),
-                                thumbnailPath = thumbPath,
+                                thumbnailPath = null,
                                 fileSizeBytes = saved.fileSizeBytes,
                             ),
+                            thumbSrc,
                         )
                     }
 
@@ -579,8 +578,8 @@ class DownloadService : Service() {
                         val firstSaved = savedFiles.firstOrNull()
                         if (firstSaved != null) {
                             val historyId = "${mediaId}_subs_${savedFiles.size}"
-                            val thumbPath = ZarditEngine.cacheHistoryThumbnail(applicationContext, historyId, thumbnailUrl)
-                            historyStore.add(
+                            recordHistoryWithAsyncThumb(
+                                historyStore,
                                 HistoryItem(
                                     id = historyId,
                                     mediaId = mediaId,
@@ -591,9 +590,10 @@ class DownloadService : Service() {
                                     savedLocation = firstSaved.savedLocation,
                                     contentUri = firstSaved.contentUri,
                                     timestampMs = System.currentTimeMillis(),
-                                    thumbnailPath = thumbPath,
+                                    thumbnailPath = null,
                                     fileSizeBytes = savedFiles.sumOf { it.fileSizeBytes ?: 0L }.takeIf { it > 0L },
                                 ),
+                                thumbnailUrl,
                             )
                         }
                         val allNames = savedFiles.map { it.fileName } + existingFiles.map { it.substringAfterLast('/') }
@@ -724,8 +724,8 @@ class DownloadService : Service() {
                     pausedWorkDir = null
                     lastStartIntent = null
                     val historyId = "${mediaId}_${qTag}_$ext"
-                    val thumbPath = ZarditEngine.cacheHistoryThumbnail(applicationContext, historyId, thumbnailUrl)
-                    historyStore.add(
+                    recordHistoryWithAsyncThumb(
+                        historyStore,
                         HistoryItem(
                             id = historyId,
                             mediaId = mediaId,
@@ -736,9 +736,10 @@ class DownloadService : Service() {
                             savedLocation = saved.savedLocation,
                             contentUri = saved.contentUri,
                             timestampMs = System.currentTimeMillis(),
-                            thumbnailPath = thumbPath,
+                            thumbnailPath = null,
                             fileSizeBytes = saved.fileSizeBytes,
                         ),
+                        thumbnailUrl,
                     )
                     finishCompleted(
                         title = title,
@@ -893,6 +894,24 @@ class DownloadService : Service() {
             }
         }
         .build()
+
+    private fun recordHistoryWithAsyncThumb(
+        historyStore: HistoryStore,
+        item: HistoryItem,
+        thumbUrl: String?,
+    ) {
+        historyStore.add(item)
+        if (!thumbUrl.isNullOrBlank()) {
+            scope.launch {
+                val cached = runCatching {
+                    ZarditEngine.cacheHistoryThumbnail(applicationContext, item.id, thumbUrl)
+                }.getOrNull()
+                if (!cached.isNullOrBlank()) {
+                    historyStore.updateThumbnail(item.id, cached)
+                }
+            }
+        }
+    }
 
     override fun onDestroy() {
         scope.cancel()
