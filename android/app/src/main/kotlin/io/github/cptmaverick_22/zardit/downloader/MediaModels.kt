@@ -6,6 +6,16 @@ enum class ThemeMode(val label: String) {
     DARK("Dark"),
 }
 
+enum class AccentColor(val label: String) {
+    RED("Red"),
+    BLUE("Blue"),
+    GREEN("Green"),
+    PURPLE("Purple"),
+    TEAL("Teal"),
+    ORANGE("Orange"),
+    PINK("Pink"),
+}
+
 enum class DockStyle(val label: String) {
     SOLID("Solid"),
     FROSTED("Frosted"),

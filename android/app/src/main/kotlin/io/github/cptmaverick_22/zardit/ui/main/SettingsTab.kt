@@ -1,9 +1,12 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
 import androidx.compose.foundation.BorderStroke
-import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,12 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -42,17 +47,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.cptmaverick_22.zardit.BuildConfig
+import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
+import io.github.cptmaverick_22.zardit.ui.theme.accentPaletteFor
 
 private val DEFAULT_QUALITY_CHOICES = listOf(2160, 1440, 1080, 720, 480)
 private val DEFAULT_AUDIO_CHOICES = listOf(
@@ -81,7 +89,7 @@ internal fun SettingsTab(
     onFragmentConcurrencySelected: (Int) -> Unit,
     onMultiRangeChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
-    onDynamicColorChanged: (Boolean) -> Unit,
+    onAccentColorSelected: (AccentColor) -> Unit,
     onDockStyleSelected: (DockStyle) -> Unit,
     onManageAccounts: () -> Unit,
     onInstallFfmpeg: () -> Unit,
@@ -373,28 +381,72 @@ internal fun SettingsTab(
                     )
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Accent color",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Customize buttons, highlights, and progress indicators",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Material You dynamic color",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Match system wallpaper colors instead of Zardit Red",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        AccentColor.entries.forEach { accent ->
+                            val selected = ui.accentColor == accent
+                            val palette = accentPaletteFor(accent)
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.RadioButton) { onAccentColorSelected(accent) }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(2.dp, palette.swatch, CircleShape)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(4.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.swatch),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "${accent.label} selected",
+                                            tint = palette.darkOnPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = accent.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
-                        Switch(
-                            checked = ui.dynamicColorEnabled,
-                            onCheckedChange = onDynamicColorChanged,
-                        )
                     }
                 }
             }

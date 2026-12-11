@@ -29,6 +29,7 @@ import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
 import io.github.cptmaverick_22.zardit.downloader.SubtitleSelection
 import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
+import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditFlavor
@@ -50,7 +51,7 @@ data class MainUiState(
     val tabBackStack: List<AppTab> = listOf(AppTab.DOWNLOADER),
     val url: String = "",
     val themeMode: ThemeMode = ThemeMode.AUTO,
-    val dynamicColorEnabled: Boolean = false,
+    val accentColor: AccentColor = AccentColor.RED,
     val dockStyle: DockStyle = DockStyle.FROSTED,
     val defaultVideoQuality: Int = 1080,
     val defaultAudioId: String = "orig_m4a",
@@ -125,7 +126,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     private val _uiState = MutableStateFlow(
         MainUiState(
             themeMode = prefs.getThemeMode(),
-            dynamicColorEnabled = prefs.isDynamicColorEnabled(),
+            accentColor = prefs.getAccentColor(),
             dockStyle = prefs.getDockStyle(),
             defaultVideoQuality = prefs.getDefaultVideoQuality(),
             defaultAudioId = prefs.getDefaultAudioId(),
@@ -246,9 +247,9 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(themeMode = mode) }
     }
 
-    fun setDynamicColorEnabled(enabled: Boolean) {
-        prefs.setDynamicColorEnabled(enabled)
-        _uiState.update { it.copy(dynamicColorEnabled = enabled) }
+    fun onAccentColorSelected(accent: AccentColor) {
+        prefs.setAccentColor(accent)
+        _uiState.update { it.copy(accentColor = accent) }
     }
 
     fun onDockStyleSelected(style: DockStyle) {

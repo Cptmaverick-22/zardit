@@ -589,7 +589,7 @@ fun MainScreen(
                         onFragmentConcurrencySelected = viewModel::setFragmentConcurrency,
                         onMultiRangeChanged = viewModel::setMultiRangeDownloadEnabled,
                         onThemeModeSelected = viewModel::onThemeModeSelected,
-                        onDynamicColorChanged = viewModel::setDynamicColorEnabled,
+                        onAccentColorSelected = viewModel::onAccentColorSelected,
                         onDockStyleSelected = viewModel::onDockStyleSelected,
                         onManageAccounts = { showAccountsSheet = true },
                         onInstallFfmpeg = viewModel::installFfmpegAddon,
@@ -2044,27 +2044,9 @@ private fun HomeTab(
                     }
 
                     when (val state = downloadState) {
-                        is DownloadState.Running -> {
-                            ActiveTransferHomeDetails(
-                                title = state.title,
-                                progressPercent = state.progressPercent,
-                                statusLine = state.statusLine,
-                                isPaused = false,
-                                onPauseOrResume = onPauseDownload,
-                                onCancel = onCancelDownload,
-                            )
-                        }
-
-                        is DownloadState.Paused -> {
-                            ActiveTransferHomeDetails(
-                                title = state.title,
-                                progressPercent = state.progressPercent,
-                                statusLine = state.statusLine,
-                                isPaused = true,
-                                onPauseOrResume = onResumeDownload,
-                                onCancel = onCancelDownload,
-                            )
-                        }
+                        // Active transfer progress & Pause/Resume/Cancel controls live exclusively
+                        // in the floating dock pill so they don't duplicate above it.
+                        is DownloadState.Running, is DownloadState.Paused -> Unit
 
                         is DownloadState.Completed -> {
                             val prefix = if (state.alreadyExisted) "Already downloaded: " else "Saved to "
@@ -3422,94 +3404,6 @@ private fun SkeletonPreviewCard() {
                             .background(blockColor),
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveTransferHomeDetails(
-    title: String,
-    progressPercent: Float,
-    statusLine: String,
-    isPaused: Boolean,
-    onPauseOrResume: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = if (isPaused) "Paused" else "Downloading",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (progressPercent > 0f) {
-                Text(
-                    text = "${progressPercent.toInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-        if (title.isNotBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (progressPercent > 0f) {
-            LinearProgressIndicator(
-                progress = { (progressPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-            )
-        } else {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-            )
-        }
-        if (statusLine.isNotBlank()) {
-            Text(
-                text = statusLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onPauseOrResume,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Icon(
-                    imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(if (isPaused) "Resume" else "Pause", style = MaterialTheme.typography.labelMedium)
-            }
-            OutlinedButton(
-                onClick = onCancel,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Cancel", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

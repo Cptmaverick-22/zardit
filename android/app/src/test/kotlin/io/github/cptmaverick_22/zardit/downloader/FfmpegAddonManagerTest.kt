@@ -1,12 +1,15 @@
 package io.github.cptmaverick_22.zardit.downloader
 
+import androidx.compose.ui.graphics.Color
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.ui.main.HistoryFilter
 import io.github.cptmaverick_22.zardit.ui.main.MainScreenViewModel
 import io.github.cptmaverick_22.zardit.ui.main.MainUiState
 import io.github.cptmaverick_22.zardit.ui.main.historyMediaKind
+import io.github.cptmaverick_22.zardit.ui.theme.buildZarditColorScheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -175,10 +178,31 @@ class FfmpegAddonManagerTest {
         assertTrue(HistoryFilter.entries.contains(HistoryFilter.SUBS))
 
         val ui = MainUiState()
-        assertFalse(ui.dynamicColorEnabled)
+        assertEquals(AccentColor.RED, ui.accentColor)
         assertEquals("orig_m4a", ui.defaultAudioId)
         assertEquals(null, ui.clipboardSuggestionUrl)
         assertEquals(4, ui.fragmentConcurrency)
         assertTrue(ui.multiRangeDownloadEnabled)
+    }
+
+    @Test
+    fun `all AccentColor entries build distinct high-contrast dark and light schemes`() {
+        val darkPrimaries = mutableSetOf<Color>()
+        val lightPrimaries = mutableSetOf<Color>()
+        AccentColor.entries.forEach { accent ->
+            val dark = buildZarditColorScheme(darkTheme = true, accentColor = accent)
+            val light = buildZarditColorScheme(darkTheme = false, accentColor = accent)
+
+            assertNotEquals(dark.background, dark.surface)
+            assertNotEquals(light.background, light.surface)
+            assertNotEquals(dark.primary, dark.onPrimary)
+            assertNotEquals(light.primary, light.onPrimary)
+            assertEquals(dark.primaryContainer, dark.secondaryContainer)
+            assertEquals(light.primaryContainer, light.secondaryContainer)
+
+            assertTrue(darkPrimaries.add(dark.primary))
+            assertTrue(lightPrimaries.add(light.primary))
+        }
+        assertEquals(7, AccentColor.entries.size)
     }
 }

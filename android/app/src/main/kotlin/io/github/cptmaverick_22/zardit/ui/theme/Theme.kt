@@ -1,66 +1,86 @@
 package io.github.cptmaverick_22.zardit.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 
-private val DarkColorScheme = darkColorScheme(
-    primary = ZarditRed,
-    onPrimary = Color.White,
-    primaryContainer = ZarditRedContainerDark,
-    onPrimaryContainer = Color(0xFFFFDADC),
-    secondary = Color(0xFF8B95A8),
-    background = DarkBackground,
-    onBackground = DarkTextPrimary,
-    surface = DarkSurface,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkTextSecondary,
-    outline = DarkOutline,
-)
+internal fun buildZarditColorScheme(
+    darkTheme: Boolean,
+    accentColor: AccentColor = AccentColor.RED,
+): ColorScheme {
+    val palette = accentPaletteFor(accentColor)
+    return if (darkTheme) {
+        darkColorScheme(
+            primary = palette.darkPrimary,
+            onPrimary = palette.darkOnPrimary,
+            primaryContainer = palette.darkPrimaryContainer,
+            onPrimaryContainer = palette.darkOnPrimaryContainer,
+            secondary = Color(0xFF8B95A8),
+            secondaryContainer = palette.darkPrimaryContainer,
+            onSecondaryContainer = palette.darkOnPrimaryContainer,
+            tertiary = palette.darkPrimary,
+            background = DarkBackground,
+            onBackground = DarkTextPrimary,
+            surface = DarkSurface,
+            onSurface = DarkTextPrimary,
+            surfaceVariant = DarkSurfaceVariant,
+            onSurfaceVariant = DarkTextSecondary,
+            surfaceContainerLowest = DarkBackground,
+            surfaceContainerLow = DarkSurface,
+            surfaceContainer = DarkSurface,
+            surfaceContainerHigh = DarkSurfaceContainerHigh,
+            surfaceContainerHighest = DarkSurfaceContainerHighest,
+            surfaceTint = Color.Transparent,
+            outline = DarkOutline,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.lightPrimary,
+            onPrimary = palette.lightOnPrimary,
+            primaryContainer = palette.lightPrimaryContainer,
+            onPrimaryContainer = palette.lightOnPrimaryContainer,
+            secondary = Color(0xFF4B5563),
+            secondaryContainer = palette.lightPrimaryContainer,
+            onSecondaryContainer = palette.lightOnPrimaryContainer,
+            tertiary = palette.lightPrimary,
+            background = LightBackground,
+            onBackground = LightTextPrimary,
+            surface = LightSurface,
+            onSurface = LightTextPrimary,
+            surfaceVariant = LightSurfaceVariant,
+            onSurfaceVariant = LightTextSecondary,
+            surfaceContainerLowest = LightSurface,
+            surfaceContainerLow = LightBackground,
+            surfaceContainer = LightSurfaceVariant,
+            surfaceContainerHigh = LightSurfaceContainerHigh,
+            surfaceContainerHighest = LightSurfaceContainerHighest,
+            surfaceTint = Color.Transparent,
+            outline = LightOutline,
+        )
+    }
+}
 
-private val LightColorScheme = lightColorScheme(
-    primary = ZarditRedDark,
-    onPrimary = Color.White,
-    primaryContainer = ZarditRedContainerLight,
-    onPrimaryContainer = Color(0xFF410008),
-    secondary = Color(0xFF4B5563),
-    background = LightBackground,
-    onBackground = LightTextPrimary,
-    surface = LightSurface,
-    onSurface = LightTextPrimary,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightTextSecondary,
-    outline = LightOutline,
-)
+@Composable
+fun resolveDarkTheme(themeMode: ThemeMode): Boolean = when (themeMode) {
+    ThemeMode.AUTO -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
 
 @Composable
 fun ZarditTheme(
     themeMode: ThemeMode = ThemeMode.AUTO,
-    dynamicColor: Boolean = false,
+    accentColor: AccentColor = AccentColor.RED,
     content: @Composable () -> Unit,
 ) {
-    val darkTheme = when (themeMode) {
-        ThemeMode.AUTO -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-    }
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val darkTheme = resolveDarkTheme(themeMode)
+    val colorScheme = buildZarditColorScheme(darkTheme = darkTheme, accentColor = accentColor)
 
     MaterialTheme(
         colorScheme = colorScheme,

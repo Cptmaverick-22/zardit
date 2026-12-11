@@ -22,8 +22,8 @@ android {
     applicationId = "io.github.cptmaverick_22.zardit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 25
-    versionName = "1.8.0"
+    versionCode = 26
+    versionName = "1.8.1"
     buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
     buildConfigField("long", "BUILD_TIME_SEC", "${buildTimeSec}L")
   }

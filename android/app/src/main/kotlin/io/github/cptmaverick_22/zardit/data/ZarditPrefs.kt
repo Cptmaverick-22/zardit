@@ -3,6 +3,7 @@ package io.github.cptmaverick_22.zardit.data
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
 import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
@@ -45,10 +46,14 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putString(KEY_DEFAULT_AUDIO_ID, clean).apply()
     }
 
-    fun isDynamicColorEnabled(): Boolean = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
+    fun getAccentColor(): AccentColor {
+        val raw = prefs.getString(KEY_ACCENT_COLOR, AccentColor.RED.name)
+        return runCatching { AccentColor.valueOf(raw ?: AccentColor.RED.name) }
+            .getOrDefault(AccentColor.RED)
+    }
 
-    fun setDynamicColorEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    fun setAccentColor(accent: AccentColor) {
+        prefs.edit().putString(KEY_ACCENT_COLOR, accent.name).apply()
     }
 
     fun isWifiOnlyDownloadsEnabled(): Boolean = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false)
@@ -155,7 +160,7 @@ class ZarditPrefs(context: Context) {
         private const val KEY_DOCK_STYLE = "dock_style"
         private const val KEY_DEFAULT_VIDEO_QUALITY = "default_video_quality"
         private const val KEY_DEFAULT_AUDIO_ID = "default_audio_id"
-        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+        private const val KEY_ACCENT_COLOR = "accent_color"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_TREE_URI = "download_tree_uri"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_app_updates"

@@ -5,9 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,12 +18,14 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import io.github.cptmaverick_22.zardit.ui.main.MainScreen
 import io.github.cptmaverick_22.zardit.ui.main.MainScreenViewModel
 import io.github.cptmaverick_22.zardit.ui.theme.ZarditTheme
+import io.github.cptmaverick_22.zardit.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -46,9 +50,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val uiState by viewModel.uiState.collectAsState()
+            val darkTheme = resolveDarkTheme(uiState.themeMode)
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT,
+                        AndroidColor.TRANSPARENT,
+                    ) { darkTheme },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.argb(0x80, 0x1b, 0x1b, 0x1b),
+                        )
+                    },
+                )
+                onDispose {}
+            }
             ZarditTheme(
                 themeMode = uiState.themeMode,
-                dynamicColor = uiState.dynamicColorEnabled,
+                accentColor = uiState.accentColor,
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
