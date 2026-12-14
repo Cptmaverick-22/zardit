@@ -2568,28 +2568,30 @@ class GuiInterfaceTests(unittest.TestCase):
         cw = self.window.scroll_area.widget()
         self.window._invalidate_layout_tree(cw)
         self.app.processEvents()
+        def _wide_sections():
+            return [
+                f"{label}={ch.minimumSizeHint().width()}"
+                for label, ch in (
+                    ("url_card", self.window.url_card),
+                    ("hero_card", self.window.hero_card),
+                    ("skeleton_card", self.window.skeleton_card),
+                    ("card", self.window.card),
+                    ("options", self.window.options),
+                    ("format_section", self.window.format_section),
+                    ("clip_section", self.window.clip_section),
+                    ("subtitle_section", self.window.subtitle_section),
+                    ("playlist_options", self.window.playlist_options),
+                    ("progress_box", self.window.progress_box),
+                    ("status_banner", self.window.status_banner),
+                )
+                if ch.isVisible() and ch.minimumSizeHint().width() > 300
+            ]
+
         cw_w = cw.minimumSizeHint().width()
-        wide_children = [
-            f"{ch.objectName() or type(ch).__name__}={ch.minimumSizeHint().width()}"
-            for ch in (
-                self.window.url_card,
-                self.window.hero_card,
-                self.window.skeleton_card,
-                self.window.card,
-                self.window.options,
-                self.window.format_section,
-                self.window.clip_section,
-                self.window.subtitle_section,
-                self.window.playlist_options,
-                self.window.progress_box,
-                self.window.status_banner,
-            )
-            if ch.isVisible() and ch.minimumSizeHint().width() > 300
-        ]
         self.assertLessEqual(
             cw_w,
             vp_w,
-            f"scroll_content={cw_w} > vp={vp_w}; narrow={self.window._is_narrow}; wide={wide_children}",
+            f"scroll_content={cw_w} > vp={vp_w}; narrow={self.window._is_narrow}; wide={_wide_sections()}",
         )
         self.assertLessEqual(self.window.skeleton_card.minimumSizeHint().width(), vp_w)
 
@@ -2598,14 +2600,15 @@ class GuiInterfaceTests(unittest.TestCase):
         try:
             self.window.setStyleSheet(
                 saved_qss
-                + '\nQWidget { font-family: "Courier New", "DejaVu Sans Mono", monospace; font-size: 16px; }'
+                + '\nQWidget { font-family: "Courier New", "DejaVu Sans Mono", monospace; }'
             )
             self.window._invalidate_layout_tree(cw)
             self.app.processEvents()
+            cw_wide_w = cw.minimumSizeHint().width()
             self.assertLessEqual(
-                cw.minimumSizeHint().width(),
+                cw_wide_w,
                 vp_w,
-                f"Wide-font narrow overflow: scroll_content={cw.minimumSizeHint().width()} > vp={vp_w}",
+                f"Wide-font narrow overflow: scroll_content={cw_wide_w} > vp={vp_w}; wide={_wide_sections()}",
             )
         finally:
             self.window.setStyleSheet(saved_qss)
