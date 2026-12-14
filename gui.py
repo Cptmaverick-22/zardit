@@ -3586,29 +3586,38 @@ class MainWindow(QWidget):
             self.clip_presets_grid.addWidget(presets[2], 1, 0)
             self.clip_presets_grid.setColumnStretch(0, 1)
             self.clip_presets_grid.setColumnStretch(1, 1)
+            self.clip_presets_grid.setColumnStretch(2, 0)
+            self.clip_presets_grid.setColumnStretch(3, 0)
         else:
             for col, btn in enumerate(presets):
                 self.clip_presets_grid.addWidget(btn, 0, col)
+            self.clip_presets_grid.setColumnStretch(0, 0)
+            self.clip_presets_grid.setColumnStretch(1, 0)
+            self.clip_presets_grid.setColumnStretch(2, 0)
             self.clip_presets_grid.setColumnStretch(3, 1)
 
         self._clear_grid_layout(self.clip_inputs_grid)
         if narrow:
             self.clip_inputs_grid.addWidget(self.clip_start_label, 0, 0)
             self.clip_inputs_grid.addWidget(self.clip_start_input, 0, 1)
-            self.clip_inputs_grid.addWidget(self.clip_end_label, 0, 2)
-            self.clip_inputs_grid.addWidget(self.clip_end_input, 0, 3)
+            self.clip_inputs_grid.addWidget(self.clip_end_label, 1, 0)
+            self.clip_inputs_grid.addWidget(self.clip_end_input, 1, 1)
             self.clip_inputs_grid.addWidget(
-                self.clip_clear_btn, 1, 0, 1, 4, Qt.AlignmentFlag.AlignRight
+                self.clip_clear_btn, 2, 0, 1, 2, Qt.AlignmentFlag.AlignRight
             )
+            self.clip_inputs_grid.setColumnStretch(0, 0)
             self.clip_inputs_grid.setColumnStretch(1, 1)
-            self.clip_inputs_grid.setColumnStretch(3, 1)
+            self.clip_inputs_grid.setColumnStretch(2, 0)
+            self.clip_inputs_grid.setColumnStretch(3, 0)
         else:
             self.clip_inputs_grid.addWidget(self.clip_start_label, 0, 0)
             self.clip_inputs_grid.addWidget(self.clip_start_input, 0, 1)
             self.clip_inputs_grid.addWidget(self.clip_end_label, 0, 2)
             self.clip_inputs_grid.addWidget(self.clip_end_input, 0, 3)
             self.clip_inputs_grid.addWidget(self.clip_clear_btn, 0, 4)
+            self.clip_inputs_grid.setColumnStretch(0, 0)
             self.clip_inputs_grid.setColumnStretch(1, 1)
+            self.clip_inputs_grid.setColumnStretch(2, 0)
             self.clip_inputs_grid.setColumnStretch(3, 1)
         self.clip_presets_grid.invalidate()
         self.clip_presets_widget.updateGeometry()
@@ -3952,7 +3961,10 @@ class MainWindow(QWidget):
                 else QBoxLayout.Direction.LeftToRight
             )
 
-        if narrow != self._is_narrow:
+        narrow_changed = narrow != self._is_narrow
+        wide_changed = wide != self._is_wide
+
+        if narrow_changed:
             self._is_narrow = narrow
             direction = (
                 QBoxLayout.Direction.TopToBottom
@@ -3986,13 +3998,15 @@ class MainWindow(QWidget):
             self.content_layout.activate()
             self.options.updateGeometry()
             self.scroll_content.updateGeometry()
+
+        if wide_changed:
+            self._is_wide = wide
+            self._layout_options_sections(wide)
+
+        if narrow_changed or wide_changed:
             self._invalidate_layout_tree(self.scroll_content)
             self._invalidate_layout_tree(self.history_page)
             self._invalidate_layout_tree(self.settings_page)
-
-        if wide != self._is_wide:
-            self._is_wide = wide
-            self._layout_options_sections(wide)
 
         if self._active_page == "history" and self.history_list.count() > 0:
             self._sync_history_list_layout()
@@ -4096,6 +4110,7 @@ class MainWindow(QWidget):
         if state == "idle":
             self._drawer_restore_height = None
         self.update_download_button()
+        self._invalidate_layout_tree(self.scroll_content)
         self.fit_window(shrink=(state == "idle"))
 
     def _compute_needed_height(self):
