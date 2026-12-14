@@ -2566,9 +2566,7 @@ class GuiInterfaceTests(unittest.TestCase):
 
         vp_w = self.window.scroll_area.viewport().width()
         cw = self.window.scroll_area.widget()
-        cw.layout().invalidate()
-        cw.layout().activate()
-        cw.updateGeometry()
+        self.window._invalidate_layout_tree(cw)
         self.app.processEvents()
         cw_w = cw.minimumSizeHint().width()
         wide_children = [
@@ -2579,6 +2577,10 @@ class GuiInterfaceTests(unittest.TestCase):
                 self.window.skeleton_card,
                 self.window.card,
                 self.window.options,
+                self.window.format_section,
+                self.window.clip_section,
+                self.window.subtitle_section,
+                self.window.playlist_options,
                 self.window.progress_box,
                 self.window.status_banner,
             )
@@ -2587,7 +2589,7 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertLessEqual(
             cw_w,
             vp_w,
-            f"scroll_content={cw_w} > vp={vp_w}; wide={wide_children}",
+            f"scroll_content={cw_w} > vp={vp_w}; narrow={self.window._is_narrow}; wide={wide_children}",
         )
         self.assertLessEqual(self.window.skeleton_card.minimumSizeHint().width(), vp_w)
 

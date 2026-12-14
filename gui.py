@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -2263,6 +2264,7 @@ class MainWindow(QWidget):
         self.url_inputs_layout.setVerticalSpacing(8)
 
         self.url_input = QLineEdit()
+        self.url_input.setMinimumWidth(0)
         self.url_input.setPlaceholderText(
             "Paste or drop a link from YouTube, Instagram, Facebook, X, or Threads…"
         )
@@ -2483,6 +2485,10 @@ class MainWindow(QWidget):
 
         self.format_list = QListWidget()
         self.format_list.setObjectName("formatList")
+        self.format_list.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
+        )
+        self.format_list.setMinimumWidth(0)
         self.format_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
@@ -2511,9 +2517,11 @@ class MainWindow(QWidget):
         clip_header.setSpacing(8)
         self.clip_title_label = QLabel("Clip range (optional)")
         self.clip_title_label.setObjectName("sectionTitle")
+        self.clip_title_label.setMinimumWidth(0)
         self.clip_summary_label = plain_label(
             "Full length", wrap=False, object_name="countBadge"
         )
+        self.clip_summary_label.setMinimumWidth(0)
         self.clip_summary_label.setSizePolicy(
             QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
         )
@@ -2641,6 +2649,7 @@ class MainWindow(QWidget):
 
         self.subtitle_toggle_btn = QPushButton("No subtitles available")
         self.subtitle_toggle_btn.setObjectName("subtitleTrigger")
+        self.subtitle_toggle_btn.setMinimumWidth(0)
         self.subtitle_toggle_btn.setProperty("selected", "false")
         self.subtitle_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.subtitle_toggle_btn.setAccessibleName("Subtitle tracks")
@@ -2656,6 +2665,7 @@ class MainWindow(QWidget):
         drawer_actions = QHBoxLayout()
         drawer_actions.setSpacing(6)
         self.subtitle_search_input = QLineEdit()
+        self.subtitle_search_input.setMinimumWidth(0)
         self.subtitle_search_input.setPlaceholderText("Filter languages or codes…")
         self.subtitle_search_input.setClearButtonEnabled(True)
         self.subtitle_search_input.setAccessibleName("Filter subtitles")
@@ -2678,6 +2688,10 @@ class MainWindow(QWidget):
 
         self.subtitle_list = QListWidget()
         self.subtitle_list.setObjectName("subtitleList")
+        self.subtitle_list.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
+        )
+        self.subtitle_list.setMinimumWidth(0)
         self.subtitle_list.setSelectionMode(
             QAbstractItemView.SelectionMode.NoSelection
         )
@@ -2761,6 +2775,10 @@ class MainWindow(QWidget):
 
         self.image_format_list = QListWidget()
         self.image_format_list.setObjectName("formatList")
+        self.image_format_list.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
+        )
+        self.image_format_list.setMinimumWidth(0)
         self.image_format_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
@@ -2795,6 +2813,7 @@ class MainWindow(QWidget):
 
         self.playlist_title_label = QLabel("Playlist items")
         self.playlist_title_label.setObjectName("sectionTitle")
+        self.playlist_title_label.setMinimumWidth(0)
 
         self.selection_count_label = plain_label(
             wrap=False, object_name="countBadge"
@@ -2838,6 +2857,7 @@ class MainWindow(QWidget):
         self.range_field_label = QLabel("Range")
         self.range_field_label.setObjectName("fieldLabel")
         self.range_input = QLineEdit()
+        self.range_input.setMinimumWidth(0)
         self.range_input.setClearButtonEnabled(True)
         self.range_input.textEdited.connect(self.on_range_edited)
         self.range_input.editingFinished.connect(self._save_current_playlist_selection)
@@ -2845,6 +2865,7 @@ class MainWindow(QWidget):
         self.filter_field_label = QLabel("Filter")
         self.filter_field_label.setObjectName("fieldLabel")
         self.search_input = QLineEdit()
+        self.search_input.setMinimumWidth(0)
         self.search_input.setPlaceholderText("Filter videos by title…")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self.on_search_changed)
@@ -2853,6 +2874,10 @@ class MainWindow(QWidget):
         playlist_layout.addLayout(self.playlist_inputs_layout)
 
         self.playlist_list = QListWidget()
+        self.playlist_list.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
+        )
+        self.playlist_list.setMinimumWidth(0)
         self.playlist_list.setIconSize(QSize(78, 52))
         self.playlist_list.setMinimumHeight(210)
         self.playlist_list.setSizePolicy(
@@ -2872,6 +2897,7 @@ class MainWindow(QWidget):
         subfolder_label = QLabel("Subfolder")
         subfolder_label.setObjectName("fieldLabel")
         self.subfolder_input = QLineEdit()
+        self.subfolder_input.setMinimumWidth(0)
         self.subfolder_input.setClearButtonEnabled(True)
         subfolder_row.addWidget(subfolder_label)
         subfolder_row.addWidget(self.subfolder_input, 1)
@@ -3516,6 +3542,26 @@ class MainWindow(QWidget):
         for col in range(grid.columnCount()):
             grid.setColumnStretch(col, 0)
 
+    @staticmethod
+    def _invalidate_layout_tree(root_widget):
+        """Recursively clear cached size hints across nested layouts after breakpoint changes."""
+
+        if root_widget is None:
+            return
+        nested = list(root_widget.findChildren(QLayout))
+        for lay in nested:
+            lay.invalidate()
+        top_lay = root_widget.layout()
+        if top_lay is not None:
+            top_lay.invalidate()
+        for lay in reversed(nested):
+            lay.activate()
+        if top_lay is not None:
+            top_lay.activate()
+        for child in root_widget.findChildren(QWidget):
+            child.updateGeometry()
+        root_widget.updateGeometry()
+
     def _layout_kind_row(self, narrow):
         self._clear_grid_layout(self.kind_grid)
         if narrow:
@@ -3940,6 +3986,9 @@ class MainWindow(QWidget):
             self.content_layout.activate()
             self.options.updateGeometry()
             self.scroll_content.updateGeometry()
+            self._invalidate_layout_tree(self.scroll_content)
+            self._invalidate_layout_tree(self.history_page)
+            self._invalidate_layout_tree(self.settings_page)
 
         if wide != self._is_wide:
             self._is_wide = wide
@@ -5862,14 +5911,12 @@ class MainWindow(QWidget):
 
         if is_history:
             self.refresh_history()
+            self._invalidate_layout_tree(self.history_page)
             self.history_scroll.verticalScrollBar().setValue(0)
-        elif not is_settings:
-            if self.format_section.layout() is not None:
-                self.format_section.layout().invalidate()
-            self.options_grid.invalidate()
-            self.content_layout.invalidate()
-            self.content_layout.activate()
-            self.scroll_content.updateGeometry()
+        elif is_settings:
+            self._invalidate_layout_tree(self.settings_page)
+        else:
+            self._invalidate_layout_tree(self.scroll_content)
 
     def set_history_filter(self, kind):
         self._history_filter = kind
