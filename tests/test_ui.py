@@ -2593,6 +2593,25 @@ class GuiInterfaceTests(unittest.TestCase):
         )
         self.assertLessEqual(self.window.skeleton_card.minimumSizeHint().width(), vp_w)
 
+        # Wide-metric fallback fonts (matching Windows offscreen metrics) must still fit 420px.
+        saved_qss = self.window.styleSheet()
+        try:
+            self.window.setStyleSheet(
+                saved_qss
+                + '\nQWidget { font-family: "Courier New", "DejaVu Sans Mono", monospace; font-size: 16px; }'
+            )
+            self.window._invalidate_layout_tree(cw)
+            self.app.processEvents()
+            self.assertLessEqual(
+                cw.minimumSizeHint().width(),
+                vp_w,
+                f"Wide-font narrow overflow: scroll_content={cw.minimumSizeHint().width()} > vp={vp_w}",
+            )
+        finally:
+            self.window.setStyleSheet(saved_qss)
+            self.window._invalidate_layout_tree(cw)
+            self.app.processEvents()
+
     def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):
         info = {
             "id": "winSize1",

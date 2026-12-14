@@ -2365,17 +2365,20 @@ class MainWindow(QWidget):
         recent_layout = QVBoxLayout(self.recent_section)
         recent_layout.setContentsMargins(0, 6, 0, 0)
         recent_layout.setSpacing(8)
-        recent_hdr = QHBoxLayout()
-        recent_title = QLabel("Recent downloads")
-        recent_title.setObjectName("sectionTitle")
-        recent_all_btn = QPushButton("View all")
-        recent_all_btn.setObjectName("compactBtn")
-        recent_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        recent_all_btn.clicked.connect(lambda: self.show_page("history"))
-        recent_hdr.addWidget(recent_title)
-        recent_hdr.addStretch(1)
-        recent_hdr.addWidget(recent_all_btn)
-        recent_layout.addLayout(recent_hdr)
+        self.recent_hdr_grid = QGridLayout()
+        self.recent_hdr_grid.setContentsMargins(0, 0, 0, 0)
+        self.recent_hdr_grid.setSpacing(8)
+        self.recent_title = plain_label(
+            "Recent downloads", wrap=True, object_name="sectionTitle"
+        )
+        self.recent_title.setMinimumWidth(0)
+        self.recent_all_btn = QPushButton("View all")
+        self.recent_all_btn.setObjectName("compactBtn")
+        self.recent_all_btn.setMinimumWidth(0)
+        self.recent_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recent_all_btn.clicked.connect(lambda: self.show_page("history"))
+        self._layout_recent_header(narrow=False)
+        recent_layout.addLayout(self.recent_hdr_grid)
         self.recent_rows_layout = QVBoxLayout()
         self.recent_rows_layout.setSpacing(6)
         recent_layout.addLayout(self.recent_rows_layout)
@@ -2513,10 +2516,12 @@ class MainWindow(QWidget):
         clip_divider.setFrameShape(QFrame.Shape.HLine)
         clip_layout.addWidget(clip_divider)
 
-        clip_header = QHBoxLayout()
-        clip_header.setSpacing(8)
-        self.clip_title_label = QLabel("Clip range (optional)")
-        self.clip_title_label.setObjectName("sectionTitle")
+        self.clip_header_grid = QGridLayout()
+        self.clip_header_grid.setContentsMargins(0, 0, 0, 0)
+        self.clip_header_grid.setSpacing(8)
+        self.clip_title_label = plain_label(
+            "Clip range (optional)", wrap=True, object_name="sectionTitle"
+        )
         self.clip_title_label.setMinimumWidth(0)
         self.clip_summary_label = plain_label(
             "Full length", wrap=False, object_name="countBadge"
@@ -2525,10 +2530,7 @@ class MainWindow(QWidget):
         self.clip_summary_label.setSizePolicy(
             QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
         )
-        clip_header.addWidget(self.clip_title_label)
-        clip_header.addWidget(self.clip_summary_label)
-        clip_header.addStretch(1)
-        clip_layout.addLayout(clip_header)
+        clip_layout.addLayout(self.clip_header_grid)
 
         self.clip_slider = DualRangeSlider()
         self.clip_slider.rangeChanged.connect(self._on_clip_slider_changed)
@@ -3562,12 +3564,29 @@ class MainWindow(QWidget):
             child.updateGeometry()
         root_widget.updateGeometry()
 
+    def _layout_recent_header(self, narrow):
+        self._clear_grid_layout(self.recent_hdr_grid)
+        if narrow:
+            self.recent_hdr_grid.addWidget(self.recent_title, 0, 0)
+            self.recent_hdr_grid.addWidget(
+                self.recent_all_btn, 1, 0, Qt.AlignmentFlag.AlignLeft
+            )
+            self.recent_hdr_grid.setColumnStretch(0, 1)
+        else:
+            self.recent_hdr_grid.addWidget(self.recent_title, 0, 0)
+            self.recent_hdr_grid.setColumnStretch(1, 1)
+            self.recent_hdr_grid.addWidget(self.recent_all_btn, 0, 2)
+        self.recent_hdr_grid.invalidate()
+        self.hero_card.updateGeometry()
+
     def _layout_kind_row(self, narrow):
         self._clear_grid_layout(self.kind_grid)
         if narrow:
-            self.kind_grid.addWidget(self.video_radio, 0, 0)
-            self.kind_grid.addWidget(self.audio_radio, 0, 1)
-            self.kind_grid.addWidget(self.image_radio, 1, 0)
+            self.kind_grid.addWidget(
+                self.video_radio, 0, 0, 1, 2, Qt.AlignmentFlag.AlignLeft
+            )
+            self.kind_grid.addWidget(self.audio_radio, 1, 0)
+            self.kind_grid.addWidget(self.image_radio, 1, 1)
             self.kind_grid.setColumnStretch(2, 1)
         else:
             self.kind_grid.addWidget(self.video_radio, 0, 0)
@@ -3578,6 +3597,18 @@ class MainWindow(QWidget):
         self.format_section.updateGeometry()
 
     def _layout_clip_controls(self, narrow):
+        self._clear_grid_layout(self.clip_header_grid)
+        if narrow:
+            self.clip_header_grid.addWidget(self.clip_title_label, 0, 0)
+            self.clip_header_grid.addWidget(
+                self.clip_summary_label, 1, 0, Qt.AlignmentFlag.AlignLeft
+            )
+            self.clip_header_grid.setColumnStretch(0, 1)
+        else:
+            self.clip_header_grid.addWidget(self.clip_title_label, 0, 0)
+            self.clip_header_grid.addWidget(self.clip_summary_label, 0, 1)
+            self.clip_header_grid.setColumnStretch(2, 1)
+        self.clip_header_grid.invalidate()
         self._clear_grid_layout(self.clip_presets_grid)
         presets = (self.clip_first30_btn, self.clip_first60_btn, self.clip_last30_btn)
         if narrow:
@@ -3635,11 +3666,9 @@ class MainWindow(QWidget):
             self.sub_mode_buttons[SUBTITLE_MODE_SUBTITLES_ONLY],
         ]
         if narrow:
-            self.sub_mode_grid.addWidget(mode_btns[0], 0, 0)
-            self.sub_mode_grid.addWidget(mode_btns[1], 0, 1)
-            self.sub_mode_grid.addWidget(mode_btns[2], 1, 0, 1, 2)
+            for row, btn in enumerate(mode_btns):
+                self.sub_mode_grid.addWidget(btn, row, 0)
             self.sub_mode_grid.setColumnStretch(0, 1)
-            self.sub_mode_grid.setColumnStretch(1, 1)
         else:
             for col, btn in enumerate(mode_btns):
                 self.sub_mode_grid.addWidget(btn, 0, col)
@@ -3655,11 +3684,9 @@ class MainWindow(QWidget):
             self.sub_delivery_buttons[SUBTITLE_DELIVERY_BOTH],
         ]
         if narrow:
-            self.sub_delivery_grid.addWidget(del_btns[0], 0, 0)
-            self.sub_delivery_grid.addWidget(del_btns[1], 0, 1)
-            self.sub_delivery_grid.addWidget(del_btns[2], 1, 0, 1, 2)
+            for row, btn in enumerate(del_btns):
+                self.sub_delivery_grid.addWidget(btn, row, 0)
             self.sub_delivery_grid.setColumnStretch(0, 1)
-            self.sub_delivery_grid.setColumnStretch(1, 1)
         else:
             for col, btn in enumerate(del_btns):
                 self.sub_delivery_grid.addWidget(btn, 0, col)
@@ -3674,16 +3701,13 @@ class MainWindow(QWidget):
         self._clear_grid_layout(self.playlist_header_grid)
         if narrow:
             self.playlist_header_grid.addWidget(self.playlist_title_label, 0, 0)
-            self.playlist_header_grid.addWidget(self.selection_count_label, 0, 1)
+            self.playlist_header_grid.addWidget(
+                self.selection_count_label, 0, 1, Qt.AlignmentFlag.AlignLeft
+            )
+            self.playlist_header_grid.addWidget(self.preview_button, 1, 0)
+            self.playlist_header_grid.addWidget(self.select_all_button, 1, 1)
+            self.playlist_header_grid.addWidget(self.select_none_button, 2, 0)
             self.playlist_header_grid.setColumnStretch(2, 1)
-            actions_row = QHBoxLayout()
-            actions_row.setContentsMargins(0, 0, 0, 0)
-            actions_row.setSpacing(6)
-            actions_row.addWidget(self.preview_button)
-            actions_row.addWidget(self.select_all_button)
-            actions_row.addWidget(self.select_none_button)
-            actions_row.addStretch(1)
-            self.playlist_header_grid.addLayout(actions_row, 1, 0, 1, 3)
         else:
             self.playlist_header_grid.addWidget(self.playlist_title_label, 0, 0)
             self.playlist_header_grid.addWidget(self.selection_count_label, 0, 1)
@@ -3989,6 +4013,7 @@ class MainWindow(QWidget):
             self._layout_playlist_header(narrow)
             self._layout_action_buttons(narrow)
             self._layout_history_toolbar(narrow)
+            self._layout_recent_header(narrow)
             self._layout_platform_tiles(narrow)
             self._layout_url_inputs(narrow)
             self._layout_playlist_inputs(narrow)
