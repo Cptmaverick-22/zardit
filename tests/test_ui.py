@@ -2565,7 +2565,30 @@ class GuiInterfaceTests(unittest.TestCase):
         self.app.processEvents()
 
         vp_w = self.window.scroll_area.viewport().width()
-        self.assertLessEqual(self.window.scroll_area.widget().minimumSizeHint().width(), vp_w)
+        cw = self.window.scroll_area.widget()
+        cw.layout().invalidate()
+        cw.layout().activate()
+        cw.updateGeometry()
+        self.app.processEvents()
+        cw_w = cw.minimumSizeHint().width()
+        wide_children = [
+            f"{ch.objectName() or type(ch).__name__}={ch.minimumSizeHint().width()}"
+            for ch in (
+                self.window.url_card,
+                self.window.hero_card,
+                self.window.skeleton_card,
+                self.window.card,
+                self.window.options,
+                self.window.progress_box,
+                self.window.status_banner,
+            )
+            if ch.isVisible() and ch.minimumSizeHint().width() > 300
+        ]
+        self.assertLessEqual(
+            cw_w,
+            vp_w,
+            f"scroll_content={cw_w} > vp={vp_w}; wide={wide_children}",
+        )
         self.assertLessEqual(self.window.skeleton_card.minimumSizeHint().width(), vp_w)
 
     def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):

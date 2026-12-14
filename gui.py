@@ -3528,6 +3528,8 @@ class MainWindow(QWidget):
             self.kind_grid.addWidget(self.audio_radio, 0, 1)
             self.kind_grid.addWidget(self.image_radio, 0, 2)
             self.kind_grid.setColumnStretch(3, 1)
+        self.kind_grid.invalidate()
+        self.format_section.updateGeometry()
 
     def _layout_clip_controls(self, narrow):
         self._clear_grid_layout(self.clip_presets_grid)
@@ -3562,6 +3564,13 @@ class MainWindow(QWidget):
             self.clip_inputs_grid.addWidget(self.clip_clear_btn, 0, 4)
             self.clip_inputs_grid.setColumnStretch(1, 1)
             self.clip_inputs_grid.setColumnStretch(3, 1)
+        self.clip_presets_grid.invalidate()
+        self.clip_presets_widget.updateGeometry()
+        self.clip_inputs_grid.invalidate()
+        if self.clip_section.layout() is not None:
+            self.clip_section.layout().invalidate()
+            self.clip_section.layout().activate()
+        self.clip_section.updateGeometry()
 
     def _layout_subtitle_controls(self, narrow):
         self._clear_grid_layout(self.sub_mode_grid)
@@ -3738,6 +3747,9 @@ class MainWindow(QWidget):
             self.options_grid.addWidget(self.playlist_options, 1, 0)
             self.options_grid.setColumnStretch(0, 1)
             self.options_grid.setColumnStretch(1, 0)
+        self.options_grid.invalidate()
+        self.options_grid.activate()
+        self.options.updateGeometry()
 
     def _layout_url_inputs(self, narrow):
         """Place URL box + Paste & Fetch + Fetch on 1 row (wide) or 2 rows (narrow)."""
@@ -3759,6 +3771,8 @@ class MainWindow(QWidget):
             self.url_inputs_layout.setColumnStretch(0, 1)
             self.url_inputs_layout.setColumnStretch(1, 0)
             self.url_inputs_layout.setColumnStretch(2, 0)
+        self.url_inputs_layout.invalidate()
+        self.url_card.updateGeometry()
 
     def _layout_playlist_inputs(self, narrow):
         """Arrange Range and Filter controls in 2 columns (wide) or 1 column (narrow)."""
@@ -3780,6 +3794,8 @@ class MainWindow(QWidget):
             self.playlist_inputs_layout.addWidget(self.search_input, 0, 3)
             self.playlist_inputs_layout.setColumnStretch(1, 1)
             self.playlist_inputs_layout.setColumnStretch(3, 1)
+        self.playlist_inputs_layout.invalidate()
+        self.playlist_options.updateGeometry()
 
     def _layout_platform_tiles(self, narrow):
         while self.platforms_grid.count():
@@ -3789,6 +3805,8 @@ class MainWindow(QWidget):
             self.platforms_grid.setColumnStretch(c, 1 if c < cols else 0)
         for idx, tile in enumerate(self.platform_tiles):
             self.platforms_grid.addWidget(tile, idx // cols, idx % cols)
+        self.platforms_grid.invalidate()
+        self.hero_card.updateGeometry()
 
     def _layout_settings_page(self, narrow):
         """Reflow Settings grids cleanly so compact controls never clip at 420px."""
@@ -5845,6 +5863,13 @@ class MainWindow(QWidget):
         if is_history:
             self.refresh_history()
             self.history_scroll.verticalScrollBar().setValue(0)
+        elif not is_settings:
+            if self.format_section.layout() is not None:
+                self.format_section.layout().invalidate()
+            self.options_grid.invalidate()
+            self.content_layout.invalidate()
+            self.content_layout.activate()
+            self.scroll_content.updateGeometry()
 
     def set_history_filter(self, kind):
         self._history_filter = kind
