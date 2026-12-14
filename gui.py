@@ -33,6 +33,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractScrollArea,
     QApplication,
     QBoxLayout,
     QButtonGroup,
@@ -3363,9 +3364,9 @@ class MainWindow(QWidget):
         self.history_page_layout.setSpacing(14)
 
         # History toolbar card
-        toolbar = QFrame()
-        toolbar.setObjectName("card")
-        toolbar_layout = QVBoxLayout(toolbar)
+        self.history_toolbar = QFrame()
+        self.history_toolbar.setObjectName("card")
+        toolbar_layout = QVBoxLayout(self.history_toolbar)
         toolbar_layout.setContentsMargins(16, 14, 16, 14)
         toolbar_layout.setSpacing(12)
 
@@ -3374,10 +3375,12 @@ class MainWindow(QWidget):
         self.history_top_grid.setHorizontalSpacing(10)
         self.history_top_grid.setVerticalSpacing(6)
 
-        self.history_title_label = QLabel("Download History")
-        self.history_title_label.setObjectName("heroTitle")
+        self.history_title_label = plain_label(
+            "Download History", wrap=True, object_name="heroTitle"
+        )
+        self.history_title_label.setMinimumWidth(0)
         self.history_count_label = plain_label(
-            "0 items", wrap=False, object_name="countBadge"
+            "0 items", wrap=True, object_name="countBadge"
         )
         self.history_count_label.setMinimumWidth(0)
         self.history_count_label.setSizePolicy(
@@ -3405,9 +3408,9 @@ class MainWindow(QWidget):
         self.history_search.setClearButtonEnabled(True)
         self.history_search.textChanged.connect(self.refresh_history)
 
-        filter_frame = QFrame()
-        filter_frame.setObjectName("segmentGroup")
-        self.history_filter_grid = QGridLayout(filter_frame)
+        self.history_filter_frame = QFrame()
+        self.history_filter_frame.setObjectName("segmentGroup")
+        self.history_filter_grid = QGridLayout(self.history_filter_frame)
         self.history_filter_grid.setContentsMargins(3, 3, 3, 3)
         self.history_filter_grid.setSpacing(2)
 
@@ -3434,15 +3437,17 @@ class MainWindow(QWidget):
             filter_group.addButton(btn)
             self.history_filter_buttons[key] = btn
 
-        self._layout_history_toolbar(narrow=False)
         self.history_filter_layout.addWidget(self.history_search, 1)
-        self.history_filter_layout.addWidget(filter_frame)
+        self.history_filter_layout.addWidget(self.history_filter_frame)
         toolbar_layout.addLayout(self.history_filter_layout)
-        self.history_page_layout.addWidget(toolbar)
+        self.history_page_layout.addWidget(self.history_toolbar)
 
         # History list (single outer QScrollArea handles vertical scrolling without nested scrollbars)
         self.history_list = QListWidget()
         self.history_list.setObjectName("historyList")
+        self.history_list.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored
+        )
         self.history_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
@@ -3502,6 +3507,7 @@ class MainWindow(QWidget):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.history_scroll.setWidget(self.history_page)
+        self._layout_history_toolbar(narrow=False)
 
     @staticmethod
     def _clear_grid_layout(grid):
@@ -3595,6 +3601,11 @@ class MainWindow(QWidget):
                 self.sub_delivery_grid.addWidget(btn, 0, col)
                 self.sub_delivery_grid.setColumnStretch(col, 1)
 
+        self.sub_mode_grid.invalidate()
+        self.sub_delivery_grid.invalidate()
+        self.sub_delivery_outer.invalidate()
+        self.subtitle_section.updateGeometry()
+
     def _layout_playlist_header(self, narrow):
         self._clear_grid_layout(self.playlist_header_grid)
         if narrow:
@@ -3616,6 +3627,8 @@ class MainWindow(QWidget):
             self.playlist_header_grid.addWidget(self.preview_button, 0, 3)
             self.playlist_header_grid.addWidget(self.select_all_button, 0, 4)
             self.playlist_header_grid.addWidget(self.select_none_button, 0, 5)
+        self.playlist_header_grid.invalidate()
+        self.playlist_options.updateGeometry()
 
     def _layout_action_buttons(self, narrow):
         self._clear_grid_layout(self.action_buttons_grid)
@@ -3629,6 +3642,7 @@ class MainWindow(QWidget):
             for col, btn in enumerate(btns):
                 self.action_buttons_grid.addWidget(btn, 0, col)
             self.action_buttons_grid.setColumnStretch(4, 1)
+        self.action_buttons_grid.invalidate()
 
     def _layout_history_toolbar(self, narrow):
         self._clear_grid_layout(self.history_top_grid)
@@ -3659,6 +3673,18 @@ class MainWindow(QWidget):
             for col, key in enumerate(filter_keys):
                 self.history_filter_grid.addWidget(self.history_filter_buttons[key], 0, col)
                 self.history_filter_grid.setColumnStretch(col, 1)
+
+        self.history_top_grid.invalidate()
+        self.history_filter_grid.invalidate()
+        self.history_filter_layout.invalidate()
+        self.history_filter_frame.updateGeometry()
+        if self.history_toolbar.layout() is not None:
+            self.history_toolbar.layout().invalidate()
+            self.history_toolbar.layout().activate()
+        self.history_toolbar.updateGeometry()
+        self.history_page_layout.invalidate()
+        self.history_page_layout.activate()
+        self.history_page.updateGeometry()
 
     def _sync_history_list_layout(self):
         """Synchronize History row widget widths, wrapping heights, and outer list height."""
@@ -3891,6 +3917,11 @@ class MainWindow(QWidget):
             self._layout_url_inputs(narrow)
             self._layout_playlist_inputs(narrow)
             self._layout_settings_page(narrow)
+            self.options_grid.invalidate()
+            self.content_layout.invalidate()
+            self.content_layout.activate()
+            self.options.updateGeometry()
+            self.scroll_content.updateGeometry()
 
         if wide != self._is_wide:
             self._is_wide = wide

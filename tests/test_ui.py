@@ -2509,11 +2509,15 @@ class GuiInterfaceTests(unittest.TestCase):
 
         self.assertTrue(self.window._is_narrow)
         self.assertEqual(self.window.history_scroll.verticalScrollBar().value(), 0)
-        self.assertLessEqual(
-            self.window.history_page.minimumSizeHint().width(),
-            self.window.history_scroll.viewport().width(),
-        )
         toolbar = self.window.history_page_layout.itemAt(0).widget()
+        hp_w = self.window.history_page.minimumSizeHint().width()
+        vp_hist = self.window.history_scroll.viewport().width()
+        self.assertLessEqual(
+            hp_w,
+            vp_hist,
+            f"history_page={hp_w} > vp={vp_hist} "
+            f"(toolbar={toolbar.minimumSizeHint().width()}, list={self.window.history_list.minimumSizeHint().width()})",
+        )
         self.assertGreaterEqual(toolbar.geometry().top(), 0)
         self.assertLessEqual(
             self.window.clear_history_button.mapTo(
