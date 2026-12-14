@@ -2472,6 +2472,98 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertLessEqual(self.window.playlist_concurrency_combo.width(), 215)
         self.assertLessEqual(self.window.fragment_concurrency_combo.width(), 215)
 
+    def test_narrow_history_and_downloader_layout_no_clipping(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QColor, QImage
+
+        img = QImage(32, 18, QImage.Format.Format_RGB32)
+        img.fill(QColor("#E63946"))
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        png_bytes = bytes(buf.data())
+
+        media_dir = Path(self.temporary.name).resolve() / "media_narrow"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        for idx, title in enumerate((
+            "Everything YOU NEED Before Doomsday!",
+            "SuperLongNoSpaceTitleWithoutBreaks_" + ("X" * 32),
+        )):
+            target = media_dir / f"Clip_{idx}.mp4"
+            target.write_bytes(b"video-bytes")
+            history.add_history_entry(
+                title=title,
+                file_path=target,
+                kind="video",
+                quality=f"{240 - idx * 100}p MP4",
+                platform="YouTube",
+                channel="ComicVerse",
+                video_id=f"nar{idx}",
+                thumbnail_bytes=png_bytes,
+            )
+
+        self.window.resize(420, 460)
+        self.window.show_page("history")
+        self.window.show()
+        self.app.processEvents()
+
+        self.assertTrue(self.window._is_narrow)
+        self.assertEqual(self.window.history_scroll.verticalScrollBar().value(), 0)
+        self.assertLessEqual(
+            self.window.history_page.minimumSizeHint().width(),
+            self.window.history_scroll.viewport().width(),
+        )
+        toolbar = self.window.history_page_layout.itemAt(0).widget()
+        self.assertGreaterEqual(toolbar.geometry().top(), 0)
+        self.assertLessEqual(
+            self.window.clear_history_button.mapTo(
+                self.window, self.window.clear_history_button.rect().bottomRight()
+            ).x(),
+            self.window.width(),
+        )
+        for key, btn in self.window.history_filter_buttons.items():
+            self.assertLessEqual(
+                btn.mapTo(self.window, btn.rect().bottomRight()).x(),
+                self.window.width(),
+                f"History filter '{key}' clipped horizontally",
+            )
+        for i in range(self.window.history_list.count()):
+            row_w = self.window.history_list.itemWidget(self.window.history_list.item(i))
+            self.assertTrue(row_w._narrow)
+            self.assertLessEqual(
+                row_w.actions_widget.mapTo(
+                    self.window, row_w.actions_widget.rect().bottomRight()
+                ).x(),
+                self.window.width(),
+            )
+
+        # Wide screen places row buttons horizontally and keeps badge/title top-aligned.
+        self.window.resize(1400, 900)
+        self.app.processEvents()
+        row0 = self.window.history_list.itemWidget(self.window.history_list.item(0))
+        self.assertFalse(row0._narrow)
+        self.assertEqual(row0._badge.y(), row0._title.y())
+
+        # Downloader page with all option/downloading sections visible at 420x460 stays unclipped.
+        self.window.resize(420, 460)
+        self.window.show_page("downloader")
+        self.window.card.show()
+        self.window.options.show()
+        self.window.clip_section.show()
+        self.window.subtitle_section.show()
+        self.window.subtitle_delivery_row.show()
+        self.window.playlist_options.show()
+        self.window.progress_box.show()
+        self.window.item_label.setText("Downloading_" + ("Z" * 60))
+        self.window.status_banner.show()
+        self.window.diagnostics_button.show()
+        self.window.skeleton_card.show()
+        self.app.processEvents()
+
+        vp_w = self.window.scroll_area.viewport().width()
+        self.assertLessEqual(self.window.scroll_area.widget().minimumSizeHint().width(), vp_w)
+        self.assertLessEqual(self.window.skeleton_card.minimumSizeHint().width(), vp_w)
+
     def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):
         info = {
             "id": "winSize1",

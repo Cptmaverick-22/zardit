@@ -103,6 +103,9 @@ internal fun openHistoryMedia(
     }
     runCatching {
         val uri = Uri.parse(uriStr)
+        if (!uri.scheme.equals("content", ignoreCase = true)) {
+            error("Unsupported media URI scheme.")
+        }
         val mime = when {
             item.fileName.endsWith(".mp3", true) -> "audio/mpeg"
             item.fileName.endsWith(".m4a", true) -> "audio/mp4"
@@ -127,6 +130,7 @@ internal fun shareHistoryMedia(context: Context, item: HistoryItem) {
     val uriStr = item.contentUri ?: return
     runCatching {
         val uri = Uri.parse(uriStr)
+        if (!uri.scheme.equals("content", ignoreCase = true)) return
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "*/*"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -342,6 +346,9 @@ internal fun HistoryTab(
                             text = "${filtered.size} of ${items.size} saved$sizeSuffix",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = onClearAll) {
                             Text("Clear all")
@@ -443,6 +450,7 @@ internal fun HistoryTab(
                                             Surface(
                                                 color = MaterialTheme.colorScheme.primaryContainer,
                                                 shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
                                                     text = "${item.platform} · ${item.qualityLabel}",
@@ -459,6 +467,8 @@ internal fun HistoryTab(
                                                     text = ZarditEngine.formatFileSize(bytes),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                 )
                                             }
                                         }

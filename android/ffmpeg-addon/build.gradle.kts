@@ -19,17 +19,23 @@ android {
     applicationId = "io.github.cptmaverick_22.zardit.ffmpeg"
     minSdk = 24
     targetSdk = 36
-    versionCode = 15
-    versionName = "1.8.1"
+    versionCode = 16
+    versionName = "1.9.0"
   }
 
   signingConfigs {
+    getByName("debug") {
+      enableV2Signing = true
+      enableV3Signing = true
+    }
     if (hasReleaseSigning) {
       create("release") {
         storeFile = releaseKeystoreFile
         storePassword = releaseKeystorePass
         keyAlias = releaseKeyAlias
         keyPassword = releaseKeyPass
+        enableV2Signing = true
+        enableV3Signing = true
       }
     }
   }

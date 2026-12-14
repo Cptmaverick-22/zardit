@@ -73,6 +73,10 @@ object ZarditParser {
     private val dashBaseUrlRegex = Regex("""<BaseURL[^>]*>(.*?)</BaseURL>""", RegexOption.DOT_MATCHES_ALL)
     private val blockedHostSuffixes = listOf(".localhost", ".localdomain", ".local", ".internal", ".home", ".lan")
     private val numericIpOrV6Regex = Regex("""^(?:\d{1,3}(?:\.\d{1,3}){3}|.*:.*)$""")
+    private val dottedNumericEvasionRegex = Regex(
+        """^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){1,3}$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val allowedIgCookies = setOf(
         "sessionid",
         "csrftoken",
@@ -316,6 +320,7 @@ object ZarditParser {
             val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
             if (isNonPublicAddress(addr)) return false
         } else {
+            if (dottedNumericEvasionRegex.matches(host)) return false
             if ('.' !in host || host.startsWith('.') || ".." in host) return false
             if (resolveDns) {
                 val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
@@ -323,6 +328,33 @@ object ZarditParser {
             }
         }
         return true
+    }
+
+    fun isHostOrSubdomain(host: String, domain: String): Boolean {
+        val cleanHost = host.trim().trimEnd('.').lowercase(Locale.US)
+        val cleanDomain = domain.trim().trimStart('.').trimEnd('.').lowercase(Locale.US)
+        if (cleanHost.isEmpty() || cleanDomain.isEmpty()) return false
+        return cleanHost == cleanDomain || cleanHost.endsWith(".$cleanDomain")
+    }
+
+    fun isAllowedCookieDomain(url: String, domain: String): Boolean {
+        val uri = runCatching { URI(canonicalizeMediaUrl(url)) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.trim('[', ']') ?: return false
+        return isHostOrSubdomain(host, domain)
+    }
+
+    fun shouldPreserveSensitiveHeadersOnRedirect(initialUrl: String, hopUrl: String): Boolean {
+        val initUri = runCatching { URI(canonicalizeMediaUrl(initialUrl)) }.getOrNull() ?: return false
+        val hopUri = runCatching { URI(canonicalizeMediaUrl(hopUrl)) }.getOrNull() ?: return false
+        if (!hopUri.scheme.equals("https", ignoreCase = true)) return false
+        val initHost = initUri.host?.trim('[', ']')?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+        val hopHost = hopUri.host?.trim('[', ']')?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+        if (initHost == hopHost) return true
+        val trustedFamilies = listOf("instagram.com", "facebook.com", "threads.com", "threads.net")
+        return trustedFamilies.any { fam ->
+            isHostOrSubdomain(initHost, fam) && isHostOrSubdomain(hopHost, fam)
+        }
     }
 
     private fun isNonPublicAddress(addr: InetAddress): Boolean {
@@ -335,8 +367,8 @@ object ZarditParser {
             val b = addr.address
             val first = b[0].toInt() and 0xFF
             val second = b[1].toInt() and 0xFF
-            // 0.0.0.0/8 ("this network") & 100.64.0.0/10 (CGNAT)
-            if (first == 0) return true
+            // 0.0.0.0/8 ("this network"), 100.64.0.0/10 (CGNAT), 198.18.0.0/15, 240.0.0.0/4 (reserved/broadcast)
+            if (first == 0 || first >= 240) return true
             if (first == 100 && second in 64..127) return true
             if (first == 198 && (second == 18 || second == 19)) return true
         } else if (addr is Inet6Address) {
@@ -1760,7 +1792,8 @@ object ZarditParser {
 
     fun extractFirstHttpUrl(text: String?): String? {
         if (text.isNullOrBlank()) return null
-        return firstHttpUrlRegex.findAll(text)
+        val bounded = text.take(4096)
+        return firstHttpUrlRegex.findAll(bounded)
             .map { it.value.trimEnd('.', ',', '!', ')', ';', ']', '>', '"', '\'') }
             .firstOrNull { isSafePublicUrl(it) }
     }

@@ -1563,6 +1563,7 @@ def _postprocessor_hook(reporter):
         "Merger": "Merging video and audio...",
         "ExtractAudio": "Converting to MP3...",
         "FFmpegExtractAudio": "Converting to MP3...",
+        "EmbedThumbnail": "Embedding thumbnail...",
     }
     shown = set()
 
@@ -1611,6 +1612,84 @@ def _run_once(options, url, info):
             raise DownloadError("Download failed. See the log for details.")
 
 
+_THUMBNAIL_PP_KEYS = frozenset({"FFmpegThumbnailsConvertor", "EmbedThumbnail"})
+
+
+def _strip_thumbnail_options(options):
+    """Return a copy of yt-dlp options without thumbnail download/embedding."""
+
+    cleaned = dict(options)
+    cleaned.pop("writethumbnail", None)
+    cleaned.pop("write_all_thumbnails", None)
+    pps = cleaned.get("postprocessors")
+    if isinstance(pps, list):
+        filtered = [pp for pp in pps if pp.get("key") not in _THUMBNAIL_PP_KEYS]
+        if filtered:
+            cleaned["postprocessors"] = filtered
+        else:
+            cleaned.pop("postprocessors", None)
+    return cleaned
+
+
+def _is_thumbnail_pp_error(error):
+    msg = ANSI_PATTERN.sub("", str(error)).lower()
+    return (
+        type(error).__name__ == "EmbedThumbnailPPError"
+        or "thumbnail" in msg
+        or "embedthumbnail" in msg
+    )
+
+
+def _read_mp4_cover_art(media_path):
+    """Return raw `covr` tag list from an MP4/M4A file, or None if unavailable."""
+
+    if not media_path or not Path(media_path).is_file():
+        return None
+    if Path(media_path).suffix.lower() not in (".mp4", ".m4a", ".m4v", ".mov"):
+        return None
+    try:
+        from mutagen.mp4 import MP4
+        mp4 = MP4(str(media_path))
+        tags = mp4.tags
+        if not tags or "covr" not in tags:
+            return None
+        covr = list(tags["covr"])
+        return covr or None
+    except Exception:
+        return None
+
+
+def _write_mp4_cover_art(media_path, covr_items):
+    """Best-effort write of a `covr` artwork tag list into an MP4/M4A file."""
+
+    if not media_path or not covr_items or not Path(media_path).is_file():
+        return False
+    if Path(media_path).suffix.lower() not in (".mp4", ".m4a", ".m4v", ".mov"):
+        return False
+    try:
+        from mutagen.mp4 import MP4
+        mp4 = MP4(str(media_path))
+        if mp4.tags is None:
+            mp4.add_tags()
+        mp4.tags["covr"] = list(covr_items)
+        mp4.save()
+        return True
+    except Exception:
+        log.debug("Could not write MP4 cover art for %s", media_path, exc_info=True)
+        return False
+
+
+def _preserve_mp4_cover_art(src_path, dest_path):
+    """Copy existing MP4/M4A cover art from src_path onto dest_path if dest_path lacks it."""
+
+    if _read_mp4_cover_art(dest_path) is not None:
+        return True
+    covr = _read_mp4_cover_art(src_path)
+    if not covr:
+        return False
+    return _write_mp4_cover_art(dest_path, covr)
+
+
 def _run_with_retries(
     options, url, reporter, cancel, info=None, reuse_info_on_429=False
 ):
@@ -1624,10 +1703,12 @@ def _run_with_retries(
     """
 
     current_info = info
+    active_options = options
+    thumbnail_fallback_used = False
     max_attempts = len(RETRY_DELAYS) + 1
     for attempt in range(max_attempts):
         try:
-            _run_once(options, url, current_info)
+            _run_once(active_options, url, current_info)
             return
 
         except _YtdlpDownloadError as error:
@@ -1657,6 +1738,20 @@ def _run_with_retries(
 
             if (cancel or threading.Event()).wait(delay):
                 raise DownloadCancelled()
+
+        except Exception as error:
+            if (
+                not thumbnail_fallback_used
+                and active_options.get("writethumbnail")
+                and _is_thumbnail_pp_error(error)
+            ):
+                thumbnail_fallback_used = True
+                log.warning("Thumbnail embedding failed for %s (%s); continuing without cover art.", url, error)
+                reporter.message("Thumbnail embedding skipped; saving video without cover art.", "warning")
+                active_options = _strip_thumbnail_options(active_options)
+                _run_once(active_options, url, current_info)
+                return
+            raise
 
 def _check_request(url, kind, setting, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE, clip=None):
     """Raise DownloadError if the request can't be carried out."""
@@ -1718,7 +1813,18 @@ def _plan(kind, setting, ceiling, clip=None):
             "selection": video_selection(setting, ceiling),
             # In ceiling mode the name uses the resolution actually chosen.
             "tag": None if ceiling else f"[{q_label}]",
-            "options": {"merge_output_format": "mp4"},
+            "options": {
+                "merge_output_format": "mp4",
+                "writethumbnail": True,
+                "postprocessors": [
+                    {
+                        "key": "FFmpegThumbnailsConvertor",
+                        "format": "jpg",
+                        "when": "before_dl",
+                    },
+                    {"key": "EmbedThumbnail", "already_have_thumbnail": False},
+                ],
+            },
         }
 
     # Tags and cover art, for both kinds of audio.
@@ -1995,6 +2101,7 @@ def _embed_subtitles_in_mp4(video_path, track_pairs, reporter, cancel):
         return [], None
 
     reporter.stage("Embedding subtitles into MP4...")
+    existing_covr = _read_mp4_cover_art(video_path)
     tmp_out = Path(video_path).with_name(f"{Path(video_path).stem}.zardit_embed.tmp.mp4")
     tmp_out.unlink(missing_ok=True)
 
@@ -2036,6 +2143,8 @@ def _embed_subtitles_in_mp4(video_path, track_pairs, reporter, cancel):
             tmp_out.unlink(missing_ok=True)
             reporter.message(f"Subtitle embedding failed: {msg}", "warning")
             return [], f"Failed to embed subtitles in MP4: {msg}"
+        if existing_covr and _read_mp4_cover_art(tmp_out) is None:
+            _write_mp4_cover_art(tmp_out, existing_covr)
         os.replace(str(tmp_out), str(video_path))
         return embedded_labels, None
     except Exception as err:
@@ -2402,6 +2511,8 @@ def _download(
                 saved_file = _trim_media_with_ffmpeg(
                     raw_file, dest_path, clip, kind, setting, reporter, cancel
                 )
+                if saved_file is not None:
+                    _preserve_mp4_cover_art(raw_file, saved_file)
         else:
             options = _build_dl_options(folder)
 
@@ -2409,6 +2520,7 @@ def _download(
                 _run_with_retries(options, url, reporter, cancel, info)
             finally:
                 reporter.progress_done()
+                cleanup_incomplete_files(folder, video_id)
 
             saved_file = find_existing_download(
                 folder, video_id, plan["extension"], tag.strip("[]")

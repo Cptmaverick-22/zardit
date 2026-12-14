@@ -3,6 +3,7 @@ package io.github.cptmaverick_22.zardit.ffmpeg
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
@@ -24,7 +25,7 @@ class FfmpegAddonProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val ctx = context?.applicationContext ?: return failure("Missing addon context")
         val caller = callingPackage
-        if (caller != MAIN_APP_PACKAGE_ID) {
+        if (caller != MAIN_APP_PACKAGE_ID || !hasTrustedMainAppSignature(ctx)) {
             return failure("Unauthorized caller: ${caller ?: "unknown"}")
         }
 
@@ -287,13 +288,28 @@ class FfmpegAddonProvider : ContentProvider() {
         return exit to output
     }
 
+    @Suppress("DEPRECATION")
+    private fun hasTrustedMainAppSignature(ctx: Context): Boolean = runCatching {
+        ctx.packageManager.checkSignatures(ctx.packageName, MAIN_APP_PACKAGE_ID) == PackageManager.SIGNATURE_MATCH
+    }.getOrDefault(false)
+
+    private fun isAllowedSharedUri(uri: Uri): Boolean =
+        uri.scheme.equals("content", ignoreCase = true) &&
+            uri.authority == "$MAIN_APP_PACKAGE_ID.fileprovider"
+
     private fun copyFromUri(ctx: Context, uri: Uri, dst: File) {
+        if (!isAllowedSharedUri(uri)) {
+            throw SecurityException("Refused untrusted input URI.")
+        }
         ctx.contentResolver.openInputStream(uri)?.use { input ->
             dst.outputStream().use { output -> input.copyTo(output) }
         } ?: throw IllegalStateException("Could not open input URI")
     }
 
     private fun copyToUri(ctx: Context, src: File, uri: Uri) {
+        if (!isAllowedSharedUri(uri)) {
+            throw SecurityException("Refused untrusted output URI.")
+        }
         ctx.contentResolver.openOutputStream(uri, "wt")?.use { output ->
             src.inputStream().use { input -> input.copyTo(output) }
         } ?: throw IllegalStateException("Could not open output URI")

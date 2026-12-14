@@ -526,9 +526,13 @@ object ZarditEngine {
                 } else {
                     null
                 }
-                var hop = current
+                var hop = if (current.startsWith("http://", ignoreCase = true)) {
+                    "https://" + current.substring(7)
+                } else {
+                    current
+                }
                 repeat(5) {
-                    if (!ZarditParser.isSafePublicUrl(hop)) return@repeat
+                    if (!ZarditParser.isSafePublicUrl(hop, resolveDns = true)) return@repeat
                     val hopUrl = URL(hop)
                     val conn = (hopUrl.openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
@@ -537,10 +541,9 @@ object ZarditEngine {
                         readTimeout = 5000
                         setRequestProperty("User-Agent", "curl/8.5.0")
                         setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                        val hLow = hopUrl.host.lowercase(Locale.US)
-                        if (igCookie != null && hLow.endsWith("instagram.com")) {
+                        if (igCookie != null && ZarditParser.isAllowedCookieDomain(hop, "instagram.com")) {
                             setRequestProperty("Cookie", igCookie)
-                        } else if (fbCookie != null && hLow.endsWith("facebook.com")) {
+                        } else if (fbCookie != null && ZarditParser.isAllowedCookieDomain(hop, "facebook.com")) {
                             setRequestProperty("Cookie", fbCookie)
                         }
                     }
@@ -1462,12 +1465,25 @@ object ZarditEngine {
                 onProgress = onProgress,
             )
 
+            fun saveMediaWithCoverArt(targetFile: File): SaveResult {
+                val ext = targetFile.extension.lowercase(Locale.US)
+                if (ext in setOf("mp4", "m4a", "m4v", "mov") && !coverUrl.isNullOrBlank()) {
+                    runCatching {
+                        val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl)
+                        if (coverFile != null) {
+                            Mp4CoverArt.embedCover(targetFile, coverFile)
+                        }
+                    }
+                }
+                return MediaTransfer.saveOutputFile(context, targetFile, mode, treeUri)
+            }
+
             if (mode == DownloadMode.VIDEO && resolvedSubtitles.isNotEmpty()) {
                 val wantSeparate = subtitleDelivery == SubtitleDelivery.SEPARATE || subtitleDelivery == SubtitleDelivery.BOTH
                 val wantEmbed = subtitleDelivery == SubtitleDelivery.EMBED || subtitleDelivery == SubtitleDelivery.BOTH
 
                 if (!wantEmbed) {
-                    val savedVideo = MediaTransfer.saveOutputFile(context, localMediaFile, mode, treeUri)
+                    val savedVideo = saveMediaWithCoverArt(localMediaFile)
                     val subMulti = SubtitleDownloader.downloadSubtitleTracks(
                         context = context,
                         url = url,
@@ -1538,7 +1554,7 @@ object ZarditEngine {
                     }
                 }
 
-                val savedVideo = MediaTransfer.saveOutputFile(context, finalMediaFile, mode, treeUri)
+                val savedVideo = saveMediaWithCoverArt(finalMediaFile)
                 val subNames = subMulti.savedFiles.map { it.fileName }
                 val allErrors = buildList {
                     addAll(subMulti.errors)
@@ -1554,7 +1570,7 @@ object ZarditEngine {
                 )
             }
 
-            return MediaTransfer.saveOutputFile(context, localMediaFile, mode, treeUri)
+            return saveMediaWithCoverArt(localMediaFile)
         } finally {
             MediaTransfer.clearCancelled(processId)
             MediaTransfer.clearCancelled("${processId}_sub")

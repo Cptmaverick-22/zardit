@@ -10,14 +10,31 @@ class DiagnosticLogTest {
     @Test
     fun redact_masksInstagramAndFacebookSessionCookies() {
         val cleaned = DiagnosticLog.redact(
-            "sessionid=sess123; csrftoken=csrf123; ds_user_id=42; " +
+            "sessionid=sess123; csrftoken=csrf123; ds_user_id=42; ig_did=igdev1; mid=mid1; rur=rur1; " +
                 "c_user=99; xs=fbsecret; datr=dev1; sb=sbsecret",
         )
 
-        for (secret in listOf("sess123", "csrf123", "fbsecret", "dev1", "sbsecret")) {
+        for (secret in listOf("sess123", "csrf123", "igdev1", "mid1", "rur1", "fbsecret", "dev1", "sbsecret")) {
             assertFalse("Expected secret to be redacted: $secret", cleaned.contains(secret))
         }
         assertTrue(cleaned.contains("<redacted>"))
+    }
+
+    @Test
+    fun redact_masksCookieAndAuthorizationHeadersAndSensitiveQueryParams() {
+        val cleaned = DiagnosticLog.redact(
+            "Cookie: sessionid=abc; other=xyz\n" +
+                "Set-Cookie: xs=fb_val; HttpOnly\n" +
+                "Authorization: Basic dXNlcjpwYXNz\n" +
+                "https://cdn.example.com/v.mp4?token=secretTok&auth=secretAuth&sig=secretSig",
+        )
+
+        for (secret in listOf("other=xyz", "fb_val", "dXNlcjpwYXNz", "secretTok", "secretAuth", "secretSig")) {
+            assertFalse("Expected header/query secret to be redacted: $secret", cleaned.contains(secret))
+        }
+        assertTrue(cleaned.contains("Cookie: <redacted>"))
+        assertTrue(cleaned.contains("Set-Cookie: <redacted>"))
+        assertTrue(cleaned.contains("Authorization: <redacted>"))
     }
 
     @Test

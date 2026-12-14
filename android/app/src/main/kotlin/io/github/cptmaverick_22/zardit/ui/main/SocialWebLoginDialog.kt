@@ -123,6 +123,12 @@ internal fun SocialWebLoginDialog(
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
                                 javaScriptCanOpenWindowsAutomatically = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                allowUniversalAccessFromFileURLs = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 userAgentString = userAgentString.replace("; wv", "")
                                 @Suppress("DEPRECATION")
@@ -138,8 +144,10 @@ internal fun SocialWebLoginDialog(
                                     view: WebView?,
                                     request: WebResourceRequest?,
                                 ): Boolean {
-                                    val scheme = request?.url?.scheme ?: return false
-                                    return scheme != "http" && scheme != "https"
+                                    val target = request?.url?.toString() ?: return true
+                                    val scheme = request.url?.scheme?.lowercase() ?: return true
+                                    if (scheme != "https") return true
+                                    return !io.github.cptmaverick_22.zardit.downloader.ZarditParser.isSafePublicUrl(target)
                                 }
 
                                 override fun onReceivedError(

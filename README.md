@@ -51,7 +51,7 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
 ## ✨ Features
 
 ### Downloading & Formats
-- **Video as MP4** — Clean, deduplicated resolution list with estimated file sizes per stream (including probed direct-stream size estimates).
+- **Video as MP4** — Clean, deduplicated resolution list with estimated file sizes per stream (including probed direct-stream size estimates) and embedded MP4 cover-art thumbnails (`covr` atom) preserved across clips and soft subtitles on Desktop, CLI, and Android. *(Note: Linux GNOME Files / Nautilus uses system video-frame thumbnailers rather than `covr`, while Windows Explorer, macOS Finder, KDE Dolphin, VLC, and Android media taggers read embedded `covr` directly.)*
 - **Time-Range Clip Downloads (Desktop, CLI & Android)** — Specify **Start** and **End** timestamps (`MM:SS` or `HH:MM:SS`), drag visual dual-handle clip range sliders, or tap quick presets (**First 30s**, **First 1m**, **Last 30s**) to download trimmed clips of single videos or audio tracks without touching full-length files; Desktop uses lossless stream copy when keyframe-aligned and re-encodes mid-GOP only when needed, CLI supports `--start`/`--end`, and Android trims natively with Media3.
 - **Advanced Subtitle Workflows (Desktop, CLI & Android)** — Select **multiple subtitle tracks** simultaneously across languages while keeping **Manual** and **Auto** tracks independent (auto-translated `tlang=` duplicates filtered out). Choose from three modes:
   - **Video Only** — Standard MP4 download.
@@ -226,7 +226,7 @@ python zardit_app.py
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v1.8.0 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v1.9.0 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │
@@ -267,7 +267,7 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 1. **Paste, Share, or Quick-Detect a link:** Paste a URL and tap **Paste & Fetch** / **Fetch**, pick a **Quick browse platform** app, share links into **Zardit** via Android **Share**, or tap **Fetch** on the passive clipboard suggestion banner when returning to the app.
 2. **Inspect & Choose Mode, Quality, Clips & Subtitles:** Tap any preview image or carousel zoom icon to open the swipeable, pinch-to-zoom lightbox (with an inline selection toggle). Switch between **Video (MP4)** (or **Video & Photos** on mixed carousels), **Audio** (**Original M4A**, or **128–320 kbps MP3** with the optional FFmpeg addon), and **Image** (**Original**, **PNG**, **JPG**, or **WebP**). Optionally trim single tracks via the Material 3 clip `RangeSlider`, quick presets, or `MM:SS` / `HH:MM:SS` fields, and select **Manual** / **Auto** subtitle tracks from the subtitle bottom sheet.
 3. **Floating Dock & Output Folder:** Saves to `Downloads/Zardit` by default, or any folder picked via **Settings** / **Change…** (Storage Access Framework). Monitor live speed/percentage and **Pause / Resume / Cancel** directly in the morphing floating dock pill, and navigate back cleanly across visited tabs (`Home → History → Settings → Back`).
-4. **History with Thumbnails, Filters & File Cleanup:** Scroll smoothly through virtualized `LazyColumn` **History** cards with **All / Video / Audio / Image / Subs** filters, total saved storage summary, **Open**, **Share**, remove single entries, or **Clear all** (`History only` vs. `Delete files too`).
+4. **History with Thumbnails, Filters & File Cleanup:** Scroll smoothly through virtualized `LazyColumn` **History** cards with **All / Video / Audio / Image / Subs** filters, total saved storage summary, **Open**, **Share**, remove single entries, or **Clear all** (`History only` vs. `Delete files too`). MP4/M4A downloads embed cover artwork (`covr`) directly and invoke `MediaScanner` indexing on Android `< 10` for file managers.
 5. **Optional Instagram & Facebook Sign-In (`IG/FB`):** Tap **IG/FB** at the top to sign in locally (`Android Keystore AES-256-GCM`) using a realistic WebView session that persists across app updates.
 6. **Settings, Accent Colors, Boost & Updates (`Settings` / `Updates`):** Configure theme (**Auto / Light / Dark** + manual **Accent color** swatches), **Dock style** (**Liquid Glass**, **Frosted**, or **Solid**), default video quality, default audio format, **Parallel fragment streams** (`2x`/`4x`/`6x`), **Multi-part download boost** (3-chunk parallel range transfers), Wi-Fi only mode, optional slim **FFmpeg Addon**, **Engine** (`yt-dlp`) updates, and **Zardit** app updates (with SHA-256 verification).
 
@@ -277,7 +277,7 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 
 | Media Type | Desktop (Linux / Windows / macOS) | Android (`arm64-v8a`) |
 |---|---|---|
-| **Video (MP4)** | `144p`–`2160p` (source-dependent). Prefers H.264 up to `1080p`; uses AV1 / VP9 + FFmpeg muxing at `1440p` / `2160p`. | Native MP4 muxing (H.264 / HEVC / VP9 / AV1) via Jetpack Media3 `Mp4Muxer` + Android `MediaMuxer` without bundling FFmpeg. |
+| **Video (MP4)** | `144p`–`2160p` (source-dependent). Prefers H.264 up to `1080p`; uses AV1 / VP9 + FFmpeg muxing at `1440p` / `2160p`; embeds `covr` cover artwork. | Native MP4 muxing (H.264 / HEVC / VP9 / AV1) via Jetpack Media3 `Mp4Muxer` + Android `MediaMuxer` plus pure-Kotlin `covr` cover-art embedding without bundling FFmpeg. |
 | **Subtitles** | Multi-track **Manual** & **Auto** `.srt` sidecars, `mov_text` embedded MP4 subtitles via FFmpeg, or both; **Subtitles Only** mode. | Multi-track **Manual** & **Auto** `.srt` sidecars (including WebVTT-to-SRT) out of the box; `mov_text` MP4 embedding via the optional **FFmpeg Addon**. |
 | **Audio** | MP3 (`128`, `192`, `256`, `320 kbps`) with cover art & metadata tags, or Original audio (`.m4a`). | Original audio (`.m4a` / AAC) out of the box, plus `128`–`320 kbps` MP3 with the optional in-app **FFmpeg Addon**. |
 | **Images & Mixed** | **Original** or converted to **PNG** (lossless), **JPG**, or **WebP** while keeping native aspect ratio; **Video & Photos** mixed carousels. | **Original** or converted to **PNG**, **JPG**, or **WebP** across photos, video thumbnails, playlists & **Video & Photos** mixed carousels. |
@@ -327,7 +327,7 @@ Titles are sanitized for Linux, Windows, macOS, and Android SAF (`:` -> ` -`, `/
 
 ## 🔒 Privacy
 
-- **Zero accounts or telemetry:** No analytics, tracking SDKs, or Zardit servers. Network calls go only to the media source and update endpoints (PyPI for desktop `yt-dlp` updates, and GitHub Releases for Zardit app / FFmpeg addon updates).
+- **Zero accounts or telemetry:** No analytics, tracking SDKs, or Zardit servers. Network calls go only to the media source and update endpoints (PyPI for desktop `yt-dlp` updates, and GitHub Releases for Zardit app / FFmpeg addon updates). Android enforces `network_security_config.xml` (`cleartextTrafficPermitted="false"`, system CAs only), `allowBackup="false"`, APK Signature Scheme v2/v3, signature-verified `FfmpegAddonProvider` IPC, hardened no-file-access WebViews, and strict cookie-domain + redirect-hop header stripping.
 - **Local-only private Instagram & Facebook handling:**
   - On Desktop, **Option 1** saves only the selected browser name in `settings.json` (`null` when turned off) and reads your browser's cookies in memory; **Option 2** parses pasted source text offline in memory.
   - On Android, optional Instagram / Facebook sign-in stores only minimal session cookies encrypted locally with **Android Keystore (`AES/GCM/NoPadding`)**, clears temporary WebView state after extraction, and can be wiped with one tap.
@@ -374,7 +374,7 @@ zardit/
 │   │   ├── MainActivity.kt        # Compose entry point, ACTION_SEND & clipboard focus hook
 │   │   ├── ZarditApp.kt           # Engine initialization
 │   │   ├── data/                  # Prefs, HistoryStore, EncryptedCookieStore, IG/FB auth, DiagnosticLog
-│   │   ├── downloader/            # ZarditEngine, MediaTransfer, SubtitleDownloader, PlatformExtractors, ZarditParser, NativeMuxer, AppUpdater, FfmpegAddonManager, MediaModels
+│   │   ├── downloader/            # ZarditEngine, MediaTransfer, SubtitleDownloader, PlatformExtractors, ZarditParser, NativeMuxer, Mp4CoverArt, AppUpdater, FfmpegAddonManager, MediaModels
 │   │   ├── service/               # DownloadService foreground notification worker
 │   │   └── ui/                    # Material 3 screens, Lightbox, ViewModel, Dock themes, Settings, History (LazyColumn), Dialogs & Dynamic Theme
 │   ├── app/src/test/              # Android JVM unit tests & shared cross-platform fixture loader

@@ -583,14 +583,26 @@ object AppUpdater {
         }
 
     fun launchApkInstall(context: Context, apkFile: File) {
-        val shaFile = File(apkFile.parentFile, "${apkFile.name}.sha256")
+        val canonicalApk = apkFile.canonicalFile
+        val allowedDirs = listOf(
+            File(context.cacheDir, "app_updates").canonicalFile,
+            File(context.cacheDir, "ffmpeg_addon_updates").canonicalFile,
+        )
+        require(
+            canonicalApk.isFile &&
+                canonicalApk.extension.equals("apk", ignoreCase = true) &&
+                allowedDirs.any { canonicalApk.parentFile == it },
+        ) {
+            "Refused installing APK outside verified update cache."
+        }
+        val shaFile = File(canonicalApk.parentFile, "${canonicalApk.name}.sha256")
         if (shaFile.isFile) {
             runCatching { shaFile.readText().trim() }
                 .getOrNull()
                 ?.takeIf { it.length == 64 }
                 ?.let { ZarditPrefs(context).setInstalledApkSha256(it) }
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", canonicalApk)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

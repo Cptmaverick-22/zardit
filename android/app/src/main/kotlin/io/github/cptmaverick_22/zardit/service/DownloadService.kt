@@ -97,12 +97,14 @@ class DownloadService : Service() {
 
             ACTION_START -> {
                 val isResume = intent.getBooleanExtra(EXTRA_IS_RESUME, false)
-                val url = intent.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY
+                val url = intent.getStringExtra(EXTRA_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
+                    ?: return START_NOT_STICKY
                 val mediaId = intent.getStringExtra(EXTRA_MEDIA_ID) ?: ""
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Zardit Download"
                 val platform = intent.getStringExtra(EXTRA_PLATFORM) ?: ""
                 val modeName = intent.getStringExtra(EXTRA_MODE) ?: DownloadMode.VIDEO.name
-                val mode = DownloadMode.valueOf(modeName)
+                val mode = runCatching { DownloadMode.valueOf(modeName) }.getOrDefault(DownloadMode.VIDEO)
                 val videoHeight = intent.getIntExtra(EXTRA_VIDEO_HEIGHT, 1080)
                 val audioId = intent.getStringExtra(EXTRA_AUDIO_ID)
                 val audioOption = ZarditEngine.findAudioOption(audioId)

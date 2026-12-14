@@ -93,21 +93,22 @@ class MainActivity : ComponentActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val text = runCatching {
             if (!clipboard.hasPrimaryClip()) return@runCatching null
-            clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+            clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.take(2048)
         }.getOrNull()
         viewModel.onClipboardTextObserved(text)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleShareIntent(intent)
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { shared ->
-                viewModel.handleSharedUrl(shared)
-            }
-        }
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type?.substringBefore(';')?.trim()?.lowercase()
+        if (mime != "text/plain") return
+        val rawShared = intent.getStringExtra(Intent.EXTRA_TEXT)?.take(4096) ?: return
+        viewModel.handleSharedUrl(rawShared)
     }
 }

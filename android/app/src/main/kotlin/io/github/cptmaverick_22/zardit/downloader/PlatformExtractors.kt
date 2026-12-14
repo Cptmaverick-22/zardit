@@ -276,8 +276,16 @@ internal object PlatformExtractors {
     }
 
     fun fetchInstagramViaWebView(context: Context, url: String): MediaPreview? {
+        val safeUrl = if (url.startsWith("http://", ignoreCase = true)) {
+            "https://" + url.substring(7)
+        } else {
+            url
+        }
+        if (!ZarditParser.isSafePublicUrl(safeUrl) || !ZarditParser.isAllowedCookieDomain(safeUrl, "instagram.com")) {
+            return null
+        }
         val shortcode = Regex("""instagram\.com/(?:reel|reels|p|tv|share)/([A-Za-z0-9_-]+)""")
-            .find(url)?.groupValues?.getOrNull(1) ?: return null
+            .find(safeUrl)?.groupValues?.getOrNull(1) ?: return null
         val cookieMap = InstagramAuth.getCookieMap(context)
         if ("sessionid" !in cookieMap) return null
 
@@ -303,12 +311,27 @@ internal object PlatformExtractors {
                     domStorageEnabled = true
                     mediaPlaybackRequiresUserGesture = true
                     cacheMode = WebSettings.LOAD_DEFAULT
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     userAgentString = MediaTransfer.genuineBrowserUserAgent(context)
                 }
 
                 var captured = false
                 wv.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                    ): Boolean {
+                        val reqUrl = request?.url?.toString() ?: return true
+                        return !ZarditParser.isSafePublicUrl(reqUrl) ||
+                            !ZarditParser.isAllowedCookieDomain(reqUrl, "instagram.com")
+                    }
+
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         if (captured || finishedUrl.isNullOrBlank() || finishedUrl == "about:blank") return
                         val low = finishedUrl.lowercase(Locale.US)
@@ -344,7 +367,7 @@ internal object PlatformExtractors {
                         )
                     }
                 }
-                wv.loadUrl(url)
+                wv.loadUrl(safeUrl)
             }.onFailure {
                 latch.countDown()
             }

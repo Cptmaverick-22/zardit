@@ -524,8 +524,10 @@ fun MainScreen(
                         onResetFolder = { viewModel.resetFolder() },
                         onTriggerDownload = { triggerDownload() },
                         onOpenUrl = { launchUrl ->
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl)))
+                            if (io.github.cptmaverick_22.zardit.downloader.ZarditParser.isSafePublicUrl(launchUrl)) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl)))
+                                }
                             }
                         },
                         onOpenHistoryItem = { item ->
@@ -2847,6 +2849,9 @@ private fun FormatOptionRow(
                         text = title,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (badge.isNotEmpty()) {
                         Surface(

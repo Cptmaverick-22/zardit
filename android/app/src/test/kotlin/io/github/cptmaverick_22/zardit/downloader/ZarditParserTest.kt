@@ -738,4 +738,63 @@ class ZarditParserTest {
         val single = MediaTransfer.computeChunkRanges(1_024L, 1)
         assertEquals(listOf(0L to 1_023L), single)
     }
+
+    @Test
+    fun cookieDomainAndRedirectHeaderGuards_preventLookalikeAndDowngradeLeaks() {
+        assertTrue(ZarditParser.isAllowedCookieDomain("https://www.instagram.com/reel/abc/", "instagram.com"))
+        assertTrue(ZarditParser.isAllowedCookieDomain("https://instagram.com/p/xyz/", "instagram.com"))
+        assertFalse(ZarditParser.isAllowedCookieDomain("https://evilinstagram.com/reel/abc/", "instagram.com"))
+        assertFalse(ZarditParser.isAllowedCookieDomain("https://instagram.com.evil.com/reel/abc/", "instagram.com"))
+        assertFalse(ZarditParser.isAllowedCookieDomain("http://www.instagram.com/reel/abc/", "instagram.com"))
+        assertFalse(ZarditParser.isAllowedCookieDomain("https://evilfacebook.com/watch/", "facebook.com"))
+        assertTrue(ZarditParser.isAllowedCookieDomain("https://m.facebook.com/watch/", "facebook.com"))
+
+        assertTrue(
+            ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                "https://m.facebook.com/share/r/123",
+                "https://www.facebook.com/reel/456",
+            ),
+        )
+        assertTrue(
+            ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                "https://www.instagram.com/share/abc",
+                "https://i.instagram.com/p/abc",
+            ),
+        )
+        assertFalse(
+            ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                "https://m.facebook.com/share/r/123",
+                "http://www.facebook.com/reel/456",
+            ),
+        )
+        assertFalse(
+            ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                "https://www.facebook.com/share/r/123",
+                "https://evilfacebook.com/steal",
+            ),
+        )
+        assertFalse(
+            ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                "https://www.instagram.com/p/123",
+                "https://attacker.example.com/collect",
+            ),
+        )
+    }
+
+    @Test
+    fun isSafePublicUrl_blocksNumericIpEvasionsAndBroadcastAndBoundsIntentText() {
+        val evasions = listOf(
+            "http://0177.0.0.1/",
+            "http://0x7f.0.0.1/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
+            "http://[::ffff:127.0.0.1]/",
+        )
+        for (bad in evasions) {
+            assertFalse("Expected IP evasion to be blocked: $bad", ZarditParser.isSafePublicUrl(bad))
+        }
+
+        val oversized = "a".repeat(5000) + " https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assertNull(ZarditParser.extractFirstHttpUrl(oversized))
+    }
 }

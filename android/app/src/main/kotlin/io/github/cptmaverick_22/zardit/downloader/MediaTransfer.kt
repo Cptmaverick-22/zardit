@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -57,17 +58,34 @@ internal object MediaTransfer {
         cookieJar: MutableMap<String, String>? = null,
     ): Pair<HttpURLConnection, String> {
         var currentUrl = ZarditParser.canonicalizeMediaUrl(startUrl)
+        val canonicalInitialUrl = currentUrl
         repeat(6) {
             if (!ZarditParser.isSafePublicUrl(currentUrl, resolveDns = true)) {
                 throw SecurityException("Unsafe URL refused.")
             }
+            val allowSensitiveOnHop = ZarditParser.shouldPreserveSensitiveHeadersOnRedirect(
+                canonicalInitialUrl,
+                currentUrl,
+            )
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                if (cookieJar != null && cookieJar.isNotEmpty() && "Cookie" !in headers) {
+                var hasCookieHeader = false
+                headers.forEach { (k, v) ->
+                    val isSensitive = k.equals("Cookie", ignoreCase = true) ||
+                        k.equals("Authorization", ignoreCase = true)
+                    if (isSensitive) {
+                        if (allowSensitiveOnHop) {
+                            setRequestProperty(k, v)
+                            if (k.equals("Cookie", ignoreCase = true)) hasCookieHeader = true
+                        }
+                    } else {
+                        setRequestProperty(k, v)
+                    }
+                }
+                if (cookieJar != null && cookieJar.isNotEmpty() && !hasCookieHeader && allowSensitiveOnHop) {
                     setRequestProperty(
                         "Cookie",
                         cookieJar.entries.joinToString("; ") { "${it.key}=${it.value}" },
@@ -75,7 +93,7 @@ internal object MediaTransfer {
                 }
             }
             val code = conn.responseCode
-            if (cookieJar != null) {
+            if (cookieJar != null && allowSensitiveOnHop) {
                 conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
                     val nv = rawCookie.substringBefore(';').trim()
                     val eq = nv.indexOf('=')
@@ -369,8 +387,23 @@ internal object MediaTransfer {
                         out.toByteArray()
                     }
                     if (bytes.size >= 128) {
-                        target.writeBytes(bytes)
-                        return@runCatching target
+                        if (Mp4CoverArt.detectImageTypeCode(bytes) != null) {
+                            target.writeBytes(bytes)
+                            return@runCatching target
+                        }
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            try {
+                                FileOutputStream(target).use { out ->
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                }
+                                if (target.isFile && target.length() >= 128L) {
+                                    return@runCatching target
+                                }
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
                     }
                 }
             } finally {
@@ -843,6 +876,14 @@ internal object MediaTransfer {
             ).apply { mkdirs() }
             val dest = File(dir, sourceFile.name)
             sourceFile.copyTo(dest, overwrite = true)
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(dest.absolutePath),
+                    arrayOf(mimeType),
+                    null,
+                )
+            }
             val contentUri = runCatching {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest).toString()
             }.getOrDefault(Uri.fromFile(dest).toString())

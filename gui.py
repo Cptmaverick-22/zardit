@@ -926,33 +926,37 @@ class SkeletonFetchCard(QFrame):
         outer.setContentsMargins(16, 16, 16, 16)
         outer.setSpacing(12)
 
-        top = QHBoxLayout()
-        top.setSpacing(16)
+        self._top_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._top_layout.setSpacing(16)
 
-        thumb_block = QFrame()
-        thumb_block.setObjectName("skeletonBlock")
-        thumb_block.setFixedSize(192, 108)
+        self._thumb_block = QFrame()
+        self._thumb_block.setObjectName("skeletonBlock")
+        self._thumb_block.setFixedSize(192, 108)
 
         text_col = QVBoxLayout()
         text_col.setSpacing(8)
         badge_bar = QFrame()
         badge_bar.setObjectName("skeletonBlock")
-        badge_bar.setFixedSize(88, 18)
+        badge_bar.setFixedHeight(18)
+        badge_bar.setMaximumWidth(88)
         title_bar = QFrame()
         title_bar.setObjectName("skeletonBlock")
         title_bar.setFixedHeight(20)
+        title_bar.setMinimumWidth(0)
         sub_bar = QFrame()
         sub_bar.setObjectName("skeletonBlock")
-        sub_bar.setFixedSize(180, 14)
+        sub_bar.setFixedHeight(14)
+        sub_bar.setMinimumWidth(0)
+        sub_bar.setMaximumWidth(180)
 
         text_col.addWidget(badge_bar)
         text_col.addWidget(title_bar)
         text_col.addWidget(sub_bar)
         text_col.addStretch(1)
 
-        top.addWidget(thumb_block)
-        top.addLayout(text_col, 1)
-        outer.addLayout(top)
+        self._top_layout.addWidget(self._thumb_block)
+        self._top_layout.addLayout(text_col, 1)
+        outer.addLayout(self._top_layout)
 
         chips = QHBoxLayout()
         chips.setSpacing(8)
@@ -960,8 +964,22 @@ class SkeletonFetchCard(QFrame):
             chip = QFrame()
             chip.setObjectName("skeletonBlock")
             chip.setFixedHeight(32)
+            chip.setMinimumWidth(0)
             chips.addWidget(chip, 1)
         outer.addLayout(chips)
+
+    def set_narrow(self, narrow):
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if narrow
+            else QBoxLayout.Direction.LeftToRight
+        )
+        self._top_layout.setDirection(direction)
+        self._thumb_block.setFixedSize(160, 90) if narrow else self._thumb_block.setFixedSize(192, 108)
+        self._top_layout.setAlignment(
+            self._thumb_block,
+            Qt.AlignmentFlag.AlignHCenter if narrow else Qt.AlignmentFlag.AlignTop,
+        )
 
 
 class FormatRowWidget(QWidget):
@@ -990,6 +1008,7 @@ class FormatRowWidget(QWidget):
         self.title_label = plain_label(
             option.label, wrap=False, object_name="formatTitle"
         )
+        self.title_label.setMinimumWidth(0)
         top_row.addWidget(self.title_label)
 
         self.badge_label = None
@@ -1007,6 +1026,7 @@ class FormatRowWidget(QWidget):
             detail_label = plain_label(
                 option.details, wrap=True, object_name="formatDetail"
             )
+            detail_label.setMinimumWidth(0)
             detail_label.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
             )
@@ -1092,13 +1112,18 @@ class SubtitleRowWidget(QWidget):
 class HistoryRowWidget(QWidget):
     """Custom list row for a downloaded video, audio, or image in History."""
 
-    def __init__(self, entry, on_play, on_remove, on_reveal=None, parent=None):
+    def __init__(self, entry, on_play, on_remove, on_reveal=None, narrow=False, parent=None):
         super().__init__(parent)
         self.entry = entry
+        self._narrow = bool(narrow)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(12)
+        self._main_layout = QVBoxLayout(self)
+        self._main_layout.setContentsMargins(12, 10, 12, 10)
+        self._main_layout.setSpacing(8)
+
+        self._content_row = QHBoxLayout()
+        self._content_row.setContentsMargins(0, 0, 0, 0)
+        self._content_row.setSpacing(12)
 
         kind = entry.get("kind", "video")
         if kind == "audio":
@@ -1110,43 +1135,43 @@ class HistoryRowWidget(QWidget):
         else:
             badge_text, badge_obj = "VIDEO", "typeBadge"
 
-        thumb_label = QLabel()
-        thumb_label.setFixedSize(88, 50)
-        thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thumb_label = QLabel()
+        self._thumb_label.setFixedSize(88, 50)
+        self._thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         thumb_path = entry.get("thumbnail_path") or ""
         thumb_pix = QPixmap()
         if thumb_path and Path(thumb_path).is_file() and thumb_pix.load(thumb_path):
-            thumb_label.setPixmap(rounded_pixmap(thumb_pix, QSize(88, 50), radius=7))
+            self._thumb_label.setPixmap(rounded_pixmap(thumb_pix, QSize(88, 50), radius=7))
         else:
-            thumb_label.setObjectName("historyThumbFallback")
-            thumb_label.setText(badge_text)
-        layout.addWidget(thumb_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._thumb_label.setObjectName("historyThumbFallback")
+            self._thumb_label.setText(badge_text)
+        self._content_row.addWidget(self._thumb_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(3)
+        text_col.setSpacing(4)
 
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(6)
+        self._header_grid = QGridLayout()
+        self._header_grid.setContentsMargins(0, 0, 0, 0)
+        self._header_grid.setHorizontalSpacing(8)
+        self._header_grid.setVerticalSpacing(3)
 
-        badge = plain_label(
+        self._badge = plain_label(
             badge_text,
             wrap=False,
             object_name=badge_obj,
         )
-        title = plain_label(
+        self._title = plain_label(
             entry.get("title") or "Untitled",
             wrap=True,
             object_name="formatTitle",
         )
-        title.setMinimumWidth(0)
-        title.setSizePolicy(
+        self._title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._title.setMinimumWidth(0)
+        self._title.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        title_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
-        title_row.addWidget(title, 1)
-        text_col.addLayout(title_row)
+        text_col.addLayout(self._header_grid)
 
         meta_parts = []
         if entry.get("platform"):
@@ -1183,28 +1208,28 @@ class HistoryRowWidget(QWidget):
             meta_row.addWidget(missing)
 
         text_col.addLayout(meta_row)
-        layout.addLayout(text_col, 1)
+        self._content_row.addLayout(text_col, 1)
 
-        actions = QVBoxLayout()
+        self.actions_widget = QWidget()
+        actions = QHBoxLayout(self.actions_widget)
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(4)
+        actions.setSpacing(6)
 
         play_btn = QPushButton("Play")
         play_btn.setObjectName("accentSoftBtn" if file_exists else "compactBtn")
         play_btn.setEnabled(file_exists)
-        play_btn.setFixedWidth(74)
+        play_btn.setFixedHeight(28)
         play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         play_btn.setToolTip(
             "Play this media file" if file_exists else "File no longer exists on disk"
         )
         play_btn.clicked.connect(lambda _checked=False: on_play(self.entry))
-
         actions.addWidget(play_btn)
 
         if on_reveal is not None:
             reveal_btn = QPushButton("Folder")
             reveal_btn.setObjectName("compactBtn")
-            reveal_btn.setFixedWidth(74)
+            reveal_btn.setFixedHeight(28)
             reveal_btn.setEnabled(file_exists or Path(entry.get("file_path", "")).parent.is_dir())
             reveal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             reveal_btn.setToolTip("Reveal file in folder")
@@ -1213,13 +1238,48 @@ class HistoryRowWidget(QWidget):
 
         remove_btn = QPushButton("Remove")
         remove_btn.setObjectName("compactBtn")
-        remove_btn.setFixedWidth(74)
+        remove_btn.setFixedHeight(28)
         remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         remove_btn.setToolTip("Remove from history (optionally delete file)")
         remove_btn.clicked.connect(lambda _checked=False: on_remove(self.entry))
-
         actions.addWidget(remove_btn)
-        layout.addLayout(actions, 0)
+
+        self._main_layout.addLayout(self._content_row)
+        self._apply_layout_mode()
+
+    def _apply_layout_mode(self):
+        while self._header_grid.count():
+            self._header_grid.takeAt(0)
+        for col in range(self._header_grid.columnCount()):
+            self._header_grid.setColumnStretch(col, 0)
+        self._content_row.removeWidget(self.actions_widget)
+        self._main_layout.removeWidget(self.actions_widget)
+        if self._narrow:
+            self._header_grid.addWidget(self._badge, 0, 0, Qt.AlignmentFlag.AlignLeft)
+            self._header_grid.addWidget(self._title, 1, 0)
+            self._header_grid.setColumnStretch(0, 1)
+            self._content_row.setAlignment(self._thumb_label, Qt.AlignmentFlag.AlignTop)
+            self._main_layout.addWidget(self.actions_widget, 0, Qt.AlignmentFlag.AlignRight)
+        else:
+            self._header_grid.addWidget(self._badge, 0, 0, Qt.AlignmentFlag.AlignTop)
+            self._header_grid.addWidget(self._title, 0, 1, Qt.AlignmentFlag.AlignTop)
+            self._header_grid.setColumnStretch(1, 1)
+            self._content_row.setAlignment(self._thumb_label, Qt.AlignmentFlag.AlignVCenter)
+            self._content_row.addWidget(self.actions_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._main_layout.invalidate()
+        self.updateGeometry()
+
+    def set_narrow(self, narrow):
+        narrow = bool(narrow)
+        if narrow == self._narrow:
+            return
+        self._narrow = narrow
+        self._apply_layout_mode()
+
+    def height_for_width(self, width):
+        if width > 0 and self._main_layout.hasHeightForWidth():
+            return max(68, self._main_layout.heightForWidth(width))
+        return max(68, self.sizeHint().height())
 
 
 class MediaPreviewDialog(QDialog):
@@ -2346,7 +2406,9 @@ class MainWindow(QWidget):
         )
 
         self.title_label = plain_label(object_name="mediaTitle")
+        self.title_label.setMinimumWidth(0)
         self.meta_label = plain_label(object_name="mediaMeta")
+        self.meta_label.setMinimumWidth(0)
 
         text_column.addWidget(self.type_badge, 0, Qt.AlignmentFlag.AlignLeft)
         text_column.addWidget(self.title_label)
@@ -2372,8 +2434,9 @@ class MainWindow(QWidget):
         format_section_layout.setContentsMargins(0, 0, 0, 0)
         format_section_layout.setSpacing(12)
 
-        kind_row = QHBoxLayout()
-        kind_row.setSpacing(8)
+        self.kind_grid = QGridLayout()
+        self.kind_grid.setContentsMargins(0, 0, 0, 0)
+        self.kind_grid.setSpacing(8)
         self.video_radio = QRadioButton("Video (MP4)")
         self.audio_radio = QRadioButton("Audio")
         self.image_radio = QRadioButton("Image")
@@ -2382,6 +2445,7 @@ class MainWindow(QWidget):
             btn.setSizePolicy(
                 QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
             )
+            btn.setMinimumWidth(0)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             pill_font = btn.font()
             pill_font.setWeight(QFont.Weight.DemiBold)
@@ -2396,10 +2460,7 @@ class MainWindow(QWidget):
         self.audio_radio.toggled.connect(self.populate_quality)
         self.image_radio.toggled.connect(self.populate_quality)
 
-        kind_row.addWidget(self.video_radio)
-        kind_row.addWidget(self.audio_radio)
-        kind_row.addWidget(self.image_radio)
-        kind_row.addStretch(1)
+        self._layout_kind_row(narrow=False)
 
         self.quality_label = QLabel("Video formats")
         self.quality_label.setObjectName("sectionTitle")
@@ -2416,7 +2477,7 @@ class MainWindow(QWidget):
         label_pair.addWidget(self.format_count_label)
         label_pair.addStretch(1)
 
-        format_section_layout.addLayout(kind_row)
+        format_section_layout.addLayout(self.kind_grid)
         format_section_layout.addLayout(label_pair)
 
         self.format_list = QListWidget()
@@ -2466,38 +2527,40 @@ class MainWindow(QWidget):
         clip_layout.addWidget(self.clip_slider)
 
         self.clip_presets_widget = QWidget()
-        clip_presets_row = QHBoxLayout(self.clip_presets_widget)
-        clip_presets_row.setContentsMargins(0, 0, 0, 0)
-        clip_presets_row.setSpacing(6)
+        self.clip_presets_grid = QGridLayout(self.clip_presets_widget)
+        self.clip_presets_grid.setContentsMargins(0, 0, 0, 0)
+        self.clip_presets_grid.setSpacing(6)
         self.clip_first30_btn = QPushButton("First 30s")
         self.clip_first60_btn = QPushButton("First 1m")
         self.clip_last30_btn = QPushButton("Last 30s")
         for preset_btn in (self.clip_first30_btn, self.clip_first60_btn, self.clip_last30_btn):
             preset_btn.setObjectName("compactBtn")
+            preset_btn.setMinimumWidth(0)
             preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            clip_presets_row.addWidget(preset_btn)
-        clip_presets_row.addStretch(1)
         self.clip_first30_btn.clicked.connect(lambda: self._apply_clip_preset("first30"))
         self.clip_first60_btn.clicked.connect(lambda: self._apply_clip_preset("first60"))
         self.clip_last30_btn.clicked.connect(lambda: self._apply_clip_preset("last30"))
         self.clip_presets_widget.hide()
         clip_layout.addWidget(self.clip_presets_widget)
 
-        clip_inputs_row = QHBoxLayout()
-        clip_inputs_row.setSpacing(8)
+        self.clip_inputs_grid = QGridLayout()
+        self.clip_inputs_grid.setContentsMargins(0, 0, 0, 0)
+        self.clip_inputs_grid.setSpacing(8)
 
-        clip_start_label = QLabel("Start")
-        clip_start_label.setObjectName("fieldLabel")
+        self.clip_start_label = QLabel("Start")
+        self.clip_start_label.setObjectName("fieldLabel")
         self.clip_start_input = QLineEdit()
+        self.clip_start_input.setMinimumWidth(0)
         self.clip_start_input.setPlaceholderText("00:00")
         self.clip_start_input.setClearButtonEnabled(True)
         self.clip_start_input.setAccessibleName("Clip start time")
         self.clip_start_input.setToolTip("Optional start time (MM:SS or HH:MM:SS)")
         self.clip_start_input.textChanged.connect(self._update_clip_feedback)
 
-        clip_end_label = QLabel("End")
-        clip_end_label.setObjectName("fieldLabel")
+        self.clip_end_label = QLabel("End")
+        self.clip_end_label.setObjectName("fieldLabel")
         self.clip_end_input = QLineEdit()
+        self.clip_end_input.setMinimumWidth(0)
         self.clip_end_input.setPlaceholderText("01:30")
         self.clip_end_input.setClearButtonEnabled(True)
         self.clip_end_input.setAccessibleName("Clip end time")
@@ -2506,16 +2569,13 @@ class MainWindow(QWidget):
 
         self.clip_clear_btn = QPushButton("Clear")
         self.clip_clear_btn.setObjectName("compactBtn")
+        self.clip_clear_btn.setMinimumWidth(0)
         self.clip_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clip_clear_btn.setEnabled(False)
         self.clip_clear_btn.clicked.connect(self._clear_clip_range)
 
-        clip_inputs_row.addWidget(clip_start_label)
-        clip_inputs_row.addWidget(self.clip_start_input, 1)
-        clip_inputs_row.addWidget(clip_end_label)
-        clip_inputs_row.addWidget(self.clip_end_input, 1)
-        clip_inputs_row.addWidget(self.clip_clear_btn)
-        clip_layout.addLayout(clip_inputs_row)
+        self._layout_clip_controls(narrow=False)
+        clip_layout.addLayout(self.clip_inputs_grid)
 
         self.clip_error_label = plain_label("", wrap=True, object_name="statusText")
         self.clip_error_label.setProperty("statusLevel", "error")
@@ -2554,9 +2614,9 @@ class MainWindow(QWidget):
         # Download mode selector: Video Only / Video + Subtitles / Subtitles Only
         sub_mode_frame = QFrame()
         sub_mode_frame.setObjectName("segmentGroup")
-        sub_mode_layout = QHBoxLayout(sub_mode_frame)
-        sub_mode_layout.setContentsMargins(3, 3, 3, 3)
-        sub_mode_layout.setSpacing(2)
+        self.sub_mode_grid = QGridLayout(sub_mode_frame)
+        self.sub_mode_grid.setContentsMargins(3, 3, 3, 3)
+        self.sub_mode_grid.setSpacing(2)
         self.sub_mode_buttons = {}
         sub_mode_group = QButtonGroup(self)
         sub_mode_group.setExclusive(True)
@@ -2568,13 +2628,13 @@ class MainWindow(QWidget):
             btn = QPushButton(mode_label)
             btn.setObjectName("segmentBtn")
             btn.setCheckable(True)
+            btn.setMinimumWidth(0)
             btn.setChecked(mode_key == SUBTITLE_MODE_VIDEO_ONLY)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(
                 lambda _checked=False, m=mode_key: self._set_subtitle_workflow_mode(m)
             )
             sub_mode_group.addButton(btn)
-            sub_mode_layout.addWidget(btn, 1)
             self.sub_mode_buttons[mode_key] = btn
         subtitle_layout.addWidget(sub_mode_frame)
 
@@ -2635,16 +2695,16 @@ class MainWindow(QWidget):
 
         # Delivery selector (shown in Video + Subtitles mode)
         self.subtitle_delivery_row = QWidget()
-        del_layout = QHBoxLayout(self.subtitle_delivery_row)
-        del_layout.setContentsMargins(0, 0, 0, 0)
-        del_layout.setSpacing(8)
+        self.sub_delivery_outer = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.subtitle_delivery_row)
+        self.sub_delivery_outer.setContentsMargins(0, 0, 0, 0)
+        self.sub_delivery_outer.setSpacing(8)
         del_label = plain_label("Output", wrap=False, object_name="sectionHint")
-        del_layout.addWidget(del_label)
+        self.sub_delivery_outer.addWidget(del_label)
         del_frame = QFrame()
         del_frame.setObjectName("segmentGroup")
-        del_seg_layout = QHBoxLayout(del_frame)
-        del_seg_layout.setContentsMargins(3, 3, 3, 3)
-        del_seg_layout.setSpacing(2)
+        self.sub_delivery_grid = QGridLayout(del_frame)
+        self.sub_delivery_grid.setContentsMargins(3, 3, 3, 3)
+        self.sub_delivery_grid.setSpacing(2)
         self.sub_delivery_buttons = {}
         del_group = QButtonGroup(self)
         del_group.setExclusive(True)
@@ -2656,15 +2716,16 @@ class MainWindow(QWidget):
             btn = QPushButton(del_text)
             btn.setObjectName("segmentBtn")
             btn.setCheckable(True)
+            btn.setMinimumWidth(0)
             btn.setChecked(del_key == SUBTITLE_DELIVERY_SEPARATE)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(
                 lambda _checked=False, d=del_key: self._set_subtitle_delivery(d)
             )
             del_group.addButton(btn)
-            del_seg_layout.addWidget(btn, 1)
             self.sub_delivery_buttons[del_key] = btn
-        del_layout.addWidget(del_frame, 1)
+        self._layout_subtitle_controls(narrow=False)
+        self.sub_delivery_outer.addWidget(del_frame, 1)
         self.subtitle_delivery_row.hide()
         subtitle_layout.addWidget(self.subtitle_delivery_row)
 
@@ -2727,8 +2788,9 @@ class MainWindow(QWidget):
         self.playlist_divider.setFrameShape(QFrame.Shape.HLine)
         playlist_layout.addWidget(self.playlist_divider)
 
-        playlist_header = QHBoxLayout()
-        playlist_header.setSpacing(8)
+        self.playlist_header_grid = QGridLayout()
+        self.playlist_header_grid.setContentsMargins(0, 0, 0, 0)
+        self.playlist_header_grid.setSpacing(8)
 
         self.playlist_title_label = QLabel("Playlist items")
         self.playlist_title_label.setObjectName("sectionTitle")
@@ -2736,9 +2798,11 @@ class MainWindow(QWidget):
         self.selection_count_label = plain_label(
             wrap=False, object_name="countBadge"
         )
+        self.selection_count_label.setMinimumWidth(0)
 
         self.select_all_button = QPushButton("Select all")
         self.select_all_button.setObjectName("compactBtn")
+        self.select_all_button.setMinimumWidth(0)
         self.select_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.select_all_button.setToolTip(
             "Check all videos (or all shown videos when filtered)"
@@ -2747,6 +2811,7 @@ class MainWindow(QWidget):
 
         self.select_none_button = QPushButton("Clear")
         self.select_none_button.setObjectName("compactBtn")
+        self.select_none_button.setMinimumWidth(0)
         self.select_none_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.select_none_button.setToolTip(
             "Uncheck all videos (or all shown videos when filtered)"
@@ -2755,19 +2820,15 @@ class MainWindow(QWidget):
 
         self.preview_button = QPushButton("Preview")
         self.preview_button.setObjectName("compactBtn")
+        self.preview_button.setMinimumWidth(0)
         self.preview_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.preview_button.setToolTip(
             "Open larger visual preview to browse and select pictures"
         )
         self.preview_button.clicked.connect(self.open_preview_dialog)
 
-        playlist_header.addWidget(self.playlist_title_label)
-        playlist_header.addWidget(self.selection_count_label)
-        playlist_header.addStretch(1)
-        playlist_header.addWidget(self.preview_button)
-        playlist_header.addWidget(self.select_all_button)
-        playlist_header.addWidget(self.select_none_button)
-        playlist_layout.addLayout(playlist_header)
+        self._layout_playlist_header(narrow=False)
+        playlist_layout.addLayout(self.playlist_header_grid)
 
         self.playlist_inputs_layout = QGridLayout()
         self.playlist_inputs_layout.setHorizontalSpacing(10)
@@ -2841,33 +2902,34 @@ class MainWindow(QWidget):
         self.content_layout.addWidget(folder_bar)
 
         # Action buttons
-        button_row = QHBoxLayout()
-        button_row.setSpacing(10)
+        self.action_buttons_grid = QGridLayout()
+        self.action_buttons_grid.setContentsMargins(0, 0, 0, 0)
+        self.action_buttons_grid.setSpacing(10)
 
         self.download_button = QPushButton("Download")
         self.download_button.setObjectName("primaryBtn")
+        self.download_button.setMinimumWidth(0)
         self.download_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.download_button.clicked.connect(self.start_download)
 
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setObjectName("dangerBtn")
+        self.cancel_button.setMinimumWidth(0)
         self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_button.clicked.connect(self.cancel_download)
 
         self.open_button = QPushButton("Open folder")
+        self.open_button.setMinimumWidth(0)
         self.open_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_button.clicked.connect(self.open_folder)
 
         self.failures_button = QPushButton("View failed")
+        self.failures_button.setMinimumWidth(0)
         self.failures_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.failures_button.clicked.connect(self.show_failures)
 
-        button_row.addWidget(self.download_button)
-        button_row.addWidget(self.cancel_button)
-        button_row.addWidget(self.open_button)
-        button_row.addWidget(self.failures_button)
-        button_row.addStretch(1)
-        self.content_layout.addLayout(button_row)
+        self._layout_action_buttons(narrow=False)
+        self.content_layout.addLayout(self.action_buttons_grid)
 
         # Progress card
         self.progress_box = QFrame()
@@ -2876,11 +2938,13 @@ class MainWindow(QWidget):
         progress_layout.setContentsMargins(16, 14, 16, 14)
         progress_layout.setSpacing(8)
 
-        self.item_label = plain_label(bold=True)
+        self.item_label = ElidedLabel("", elide_mode=Qt.TextElideMode.ElideRight)
+        self.item_label.setStyleSheet("font-weight: 700;")
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setFixedHeight(10)
         self.progress_label = plain_label(object_name="progressDetail")
+        self.progress_label.setMinimumWidth(0)
 
         progress_layout.addWidget(self.item_label)
         progress_layout.addWidget(self.progress_bar)
@@ -2891,11 +2955,12 @@ class MainWindow(QWidget):
         self.status_banner = QFrame()
         self.status_banner.setObjectName("statusBanner")
         self.status_banner.setProperty("statusLevel", "info")
-        status_row = QHBoxLayout(self.status_banner)
-        status_row.setContentsMargins(14, 10, 14, 10)
-        status_row.setSpacing(12)
+        self.status_row_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.status_banner)
+        self.status_row_layout.setContentsMargins(14, 10, 14, 10)
+        self.status_row_layout.setSpacing(12)
 
         self.status_label = plain_label(object_name="statusText")
+        self.status_label.setMinimumWidth(0)
         self.status_label.setProperty("statusLevel", "info")
 
         self.diagnostics_button = QPushButton("Copy diagnostics")
@@ -2907,8 +2972,8 @@ class MainWindow(QWidget):
         self.diagnostics_button.clicked.connect(self.copy_diagnostics)
         self.diagnostics_button.hide()
 
-        status_row.addWidget(self.status_label, 1)
-        status_row.addWidget(
+        self.status_row_layout.addWidget(self.status_label, 1)
+        self.status_row_layout.addWidget(
             self.diagnostics_button, 0, Qt.AlignmentFlag.AlignVCenter
         )
         self.status_banner.hide()
@@ -3304,32 +3369,36 @@ class MainWindow(QWidget):
         toolbar_layout.setContentsMargins(16, 14, 16, 14)
         toolbar_layout.setSpacing(12)
 
-        top_row = QHBoxLayout()
-        top_row.setSpacing(10)
+        self.history_top_grid = QGridLayout()
+        self.history_top_grid.setContentsMargins(0, 0, 0, 0)
+        self.history_top_grid.setHorizontalSpacing(10)
+        self.history_top_grid.setVerticalSpacing(6)
 
-        history_title = QLabel("Download History")
-        history_title.setObjectName("heroTitle")
+        self.history_title_label = QLabel("Download History")
+        self.history_title_label.setObjectName("heroTitle")
         self.history_count_label = plain_label(
             "0 items", wrap=False, object_name="countBadge"
         )
+        self.history_count_label.setMinimumWidth(0)
+        self.history_count_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
         self.clear_history_button = QPushButton("Clear All")
         self.clear_history_button.setObjectName("dangerBtn")
+        self.clear_history_button.setMinimumWidth(0)
         self.clear_history_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_history_button.setToolTip(
             "Clear all entries from history (optionally delete files)"
         )
         self.clear_history_button.clicked.connect(self.clear_all_history)
 
-        top_row.addWidget(history_title)
-        top_row.addWidget(self.history_count_label)
-        top_row.addStretch(1)
-        top_row.addWidget(self.clear_history_button)
-        toolbar_layout.addLayout(top_row)
+        toolbar_layout.addLayout(self.history_top_grid)
 
         self.history_filter_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.history_filter_layout.setSpacing(10)
 
         self.history_search = QLineEdit()
+        self.history_search.setMinimumWidth(0)
         self.history_search.setPlaceholderText(
             "Search downloaded media…"
         )
@@ -3338,9 +3407,9 @@ class MainWindow(QWidget):
 
         filter_frame = QFrame()
         filter_frame.setObjectName("segmentGroup")
-        filter_seg_layout = QHBoxLayout(filter_frame)
-        filter_seg_layout.setContentsMargins(3, 3, 3, 3)
-        filter_seg_layout.setSpacing(2)
+        self.history_filter_grid = QGridLayout(filter_frame)
+        self.history_filter_grid.setContentsMargins(3, 3, 3, 3)
+        self.history_filter_grid.setSpacing(2)
 
         self.history_filter_buttons = {}
         filter_group = QButtonGroup(self)
@@ -3356,21 +3425,22 @@ class MainWindow(QWidget):
             btn = QPushButton(label)
             btn.setObjectName("segmentBtn")
             btn.setCheckable(True)
+            btn.setMinimumWidth(0)
             btn.setChecked(key == "all")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(
                 lambda _checked=False, k=key: self.set_history_filter(k)
             )
             filter_group.addButton(btn)
-            filter_seg_layout.addWidget(btn)
             self.history_filter_buttons[key] = btn
 
+        self._layout_history_toolbar(narrow=False)
         self.history_filter_layout.addWidget(self.history_search, 1)
         self.history_filter_layout.addWidget(filter_frame)
         toolbar_layout.addLayout(self.history_filter_layout)
         self.history_page_layout.addWidget(toolbar)
 
-        # History list (full-width & full-height)
+        # History list (single outer QScrollArea handles vertical scrolling without nested scrollbars)
         self.history_list = QListWidget()
         self.history_list.setObjectName("historyList")
         self.history_list.setSelectionMode(
@@ -3379,16 +3449,19 @@ class MainWindow(QWidget):
         self.history_list.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        self.history_list.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.history_list.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
         self.history_list.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
         self.history_list.setToolTip("Click an item to play it")
         self.history_list.itemClicked.connect(self.on_history_item_activated)
         self.history_list.itemActivated.connect(self.on_history_item_activated)
-        # Keep a usable list height even when the window is short: the page
-        # scrolls instead of squeezing the cards below their minimum size.
-        self.history_list.setMinimumHeight(180)
-        self.history_page_layout.addWidget(self.history_list, 1)
+        self.history_page_layout.addWidget(self.history_list)
 
         # Empty history card
         self.history_empty_card = QFrame()
@@ -3429,6 +3502,196 @@ class MainWindow(QWidget):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.history_scroll.setWidget(self.history_page)
+
+    @staticmethod
+    def _clear_grid_layout(grid):
+        while grid.count():
+            grid.takeAt(0)
+        for col in range(grid.columnCount()):
+            grid.setColumnStretch(col, 0)
+
+    def _layout_kind_row(self, narrow):
+        self._clear_grid_layout(self.kind_grid)
+        if narrow:
+            self.kind_grid.addWidget(self.video_radio, 0, 0)
+            self.kind_grid.addWidget(self.audio_radio, 0, 1)
+            self.kind_grid.addWidget(self.image_radio, 1, 0)
+            self.kind_grid.setColumnStretch(2, 1)
+        else:
+            self.kind_grid.addWidget(self.video_radio, 0, 0)
+            self.kind_grid.addWidget(self.audio_radio, 0, 1)
+            self.kind_grid.addWidget(self.image_radio, 0, 2)
+            self.kind_grid.setColumnStretch(3, 1)
+
+    def _layout_clip_controls(self, narrow):
+        self._clear_grid_layout(self.clip_presets_grid)
+        presets = (self.clip_first30_btn, self.clip_first60_btn, self.clip_last30_btn)
+        if narrow:
+            self.clip_presets_grid.addWidget(presets[0], 0, 0)
+            self.clip_presets_grid.addWidget(presets[1], 0, 1)
+            self.clip_presets_grid.addWidget(presets[2], 1, 0)
+            self.clip_presets_grid.setColumnStretch(0, 1)
+            self.clip_presets_grid.setColumnStretch(1, 1)
+        else:
+            for col, btn in enumerate(presets):
+                self.clip_presets_grid.addWidget(btn, 0, col)
+            self.clip_presets_grid.setColumnStretch(3, 1)
+
+        self._clear_grid_layout(self.clip_inputs_grid)
+        if narrow:
+            self.clip_inputs_grid.addWidget(self.clip_start_label, 0, 0)
+            self.clip_inputs_grid.addWidget(self.clip_start_input, 0, 1)
+            self.clip_inputs_grid.addWidget(self.clip_end_label, 0, 2)
+            self.clip_inputs_grid.addWidget(self.clip_end_input, 0, 3)
+            self.clip_inputs_grid.addWidget(
+                self.clip_clear_btn, 1, 0, 1, 4, Qt.AlignmentFlag.AlignRight
+            )
+            self.clip_inputs_grid.setColumnStretch(1, 1)
+            self.clip_inputs_grid.setColumnStretch(3, 1)
+        else:
+            self.clip_inputs_grid.addWidget(self.clip_start_label, 0, 0)
+            self.clip_inputs_grid.addWidget(self.clip_start_input, 0, 1)
+            self.clip_inputs_grid.addWidget(self.clip_end_label, 0, 2)
+            self.clip_inputs_grid.addWidget(self.clip_end_input, 0, 3)
+            self.clip_inputs_grid.addWidget(self.clip_clear_btn, 0, 4)
+            self.clip_inputs_grid.setColumnStretch(1, 1)
+            self.clip_inputs_grid.setColumnStretch(3, 1)
+
+    def _layout_subtitle_controls(self, narrow):
+        self._clear_grid_layout(self.sub_mode_grid)
+        mode_btns = [
+            self.sub_mode_buttons[SUBTITLE_MODE_VIDEO_ONLY],
+            self.sub_mode_buttons[SUBTITLE_MODE_VIDEO_WITH_SUBS],
+            self.sub_mode_buttons[SUBTITLE_MODE_SUBTITLES_ONLY],
+        ]
+        if narrow:
+            self.sub_mode_grid.addWidget(mode_btns[0], 0, 0)
+            self.sub_mode_grid.addWidget(mode_btns[1], 0, 1)
+            self.sub_mode_grid.addWidget(mode_btns[2], 1, 0, 1, 2)
+            self.sub_mode_grid.setColumnStretch(0, 1)
+            self.sub_mode_grid.setColumnStretch(1, 1)
+        else:
+            for col, btn in enumerate(mode_btns):
+                self.sub_mode_grid.addWidget(btn, 0, col)
+                self.sub_mode_grid.setColumnStretch(col, 1)
+
+        self.sub_delivery_outer.setDirection(
+            QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
+        )
+        self._clear_grid_layout(self.sub_delivery_grid)
+        del_btns = [
+            self.sub_delivery_buttons[SUBTITLE_DELIVERY_SEPARATE],
+            self.sub_delivery_buttons[SUBTITLE_DELIVERY_EMBED],
+            self.sub_delivery_buttons[SUBTITLE_DELIVERY_BOTH],
+        ]
+        if narrow:
+            self.sub_delivery_grid.addWidget(del_btns[0], 0, 0)
+            self.sub_delivery_grid.addWidget(del_btns[1], 0, 1)
+            self.sub_delivery_grid.addWidget(del_btns[2], 1, 0, 1, 2)
+            self.sub_delivery_grid.setColumnStretch(0, 1)
+            self.sub_delivery_grid.setColumnStretch(1, 1)
+        else:
+            for col, btn in enumerate(del_btns):
+                self.sub_delivery_grid.addWidget(btn, 0, col)
+                self.sub_delivery_grid.setColumnStretch(col, 1)
+
+    def _layout_playlist_header(self, narrow):
+        self._clear_grid_layout(self.playlist_header_grid)
+        if narrow:
+            self.playlist_header_grid.addWidget(self.playlist_title_label, 0, 0)
+            self.playlist_header_grid.addWidget(self.selection_count_label, 0, 1)
+            self.playlist_header_grid.setColumnStretch(2, 1)
+            actions_row = QHBoxLayout()
+            actions_row.setContentsMargins(0, 0, 0, 0)
+            actions_row.setSpacing(6)
+            actions_row.addWidget(self.preview_button)
+            actions_row.addWidget(self.select_all_button)
+            actions_row.addWidget(self.select_none_button)
+            actions_row.addStretch(1)
+            self.playlist_header_grid.addLayout(actions_row, 1, 0, 1, 3)
+        else:
+            self.playlist_header_grid.addWidget(self.playlist_title_label, 0, 0)
+            self.playlist_header_grid.addWidget(self.selection_count_label, 0, 1)
+            self.playlist_header_grid.setColumnStretch(2, 1)
+            self.playlist_header_grid.addWidget(self.preview_button, 0, 3)
+            self.playlist_header_grid.addWidget(self.select_all_button, 0, 4)
+            self.playlist_header_grid.addWidget(self.select_none_button, 0, 5)
+
+    def _layout_action_buttons(self, narrow):
+        self._clear_grid_layout(self.action_buttons_grid)
+        btns = (self.download_button, self.cancel_button, self.open_button, self.failures_button)
+        if narrow:
+            for idx, btn in enumerate(btns):
+                self.action_buttons_grid.addWidget(btn, idx // 2, idx % 2)
+            self.action_buttons_grid.setColumnStretch(0, 1)
+            self.action_buttons_grid.setColumnStretch(1, 1)
+        else:
+            for col, btn in enumerate(btns):
+                self.action_buttons_grid.addWidget(btn, 0, col)
+            self.action_buttons_grid.setColumnStretch(4, 1)
+
+    def _layout_history_toolbar(self, narrow):
+        self._clear_grid_layout(self.history_top_grid)
+        if narrow:
+            self.history_top_grid.addWidget(self.history_title_label, 0, 0)
+            self.history_top_grid.setColumnStretch(1, 1)
+            self.history_top_grid.addWidget(self.clear_history_button, 0, 2)
+            self.history_top_grid.addWidget(
+                self.history_count_label, 1, 0, 1, 3, Qt.AlignmentFlag.AlignLeft
+            )
+        else:
+            self.history_top_grid.addWidget(self.history_title_label, 0, 0)
+            self.history_top_grid.addWidget(self.history_count_label, 0, 1)
+            self.history_top_grid.setColumnStretch(2, 1)
+            self.history_top_grid.addWidget(self.clear_history_button, 0, 3)
+
+        self._clear_grid_layout(self.history_filter_grid)
+        filter_keys = ("all", "video", "audio", "image", "subtitles")
+        if narrow:
+            # 3 chips on row 0, 2 chips on row 1 so Subs never clips at 420px.
+            for idx, key in enumerate(filter_keys):
+                row = idx // 3
+                col = idx % 3
+                self.history_filter_grid.addWidget(self.history_filter_buttons[key], row, col)
+            for col in range(3):
+                self.history_filter_grid.setColumnStretch(col, 1)
+        else:
+            for col, key in enumerate(filter_keys):
+                self.history_filter_grid.addWidget(self.history_filter_buttons[key], 0, col)
+                self.history_filter_grid.setColumnStretch(col, 1)
+
+    def _sync_history_list_layout(self):
+        """Synchronize History row widget widths, wrapping heights, and outer list height."""
+
+        count = self.history_list.count()
+        if count <= 0:
+            self.history_list.setFixedHeight(0)
+            return
+        side_margin = 16 if self._is_narrow else 24
+        scroll_w = self.history_scroll.viewport().width()
+        expected_list_w = max(
+            240,
+            (scroll_w if scroll_w > 120 else self.width()) - (2 * side_margin) - 12,
+        )
+        viewport_w = self.history_list.viewport().width()
+        if viewport_w <= 120 or abs(viewport_w - expected_list_w) > 24:
+            viewport_w = expected_list_w
+        row_w = max(220, viewport_w - 4)
+        total_h = 0
+        for idx in range(count):
+            item = self.history_list.item(idx)
+            row_widget = self.history_list.itemWidget(item)
+            if isinstance(row_widget, HistoryRowWidget):
+                row_widget.set_narrow(self._is_narrow)
+                row_widget.setMaximumWidth(row_w)
+                row_widget.resize(row_w, row_widget.sizeHint().height())
+                row_h = row_widget.height_for_width(row_w) + 6
+            else:
+                row_h = 68
+            item.setSizeHint(QSize(row_w, row_h))
+            total_h += row_h + 2
+        frame_pad = self.history_list.frameWidth() * 2 + 12
+        self.history_list.setFixedHeight(max(76, total_h + frame_pad))
 
     def _layout_options_sections(self, wide):
         """Place Format and Playlist side-by-side on wide screens, stacked otherwise."""
@@ -3614,8 +3877,16 @@ class MainWindow(QWidget):
                 if narrow
                 else (Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft),
             )
+            self.skeleton_card.set_narrow(narrow)
+            self.status_row_layout.setDirection(direction)
             self.history_filter_layout.setDirection(direction)
             self.url_hint.setVisible(not narrow)
+            self._layout_kind_row(narrow)
+            self._layout_clip_controls(narrow)
+            self._layout_subtitle_controls(narrow)
+            self._layout_playlist_header(narrow)
+            self._layout_action_buttons(narrow)
+            self._layout_history_toolbar(narrow)
             self._layout_platform_tiles(narrow)
             self._layout_url_inputs(narrow)
             self._layout_playlist_inputs(narrow)
@@ -3625,9 +3896,13 @@ class MainWindow(QWidget):
             self._is_wide = wide
             self._layout_options_sections(wide)
 
+        if self._active_page == "history" and self.history_list.count() > 0:
+            self._sync_history_list_layout()
+
     def showEvent(self, event):
         super().showEvent(event)
         _apply_windows_taskbar_icon(self)
+        self.update_responsive_layout(self.width())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -5538,6 +5813,7 @@ class MainWindow(QWidget):
 
         if is_history:
             self.refresh_history()
+            self.history_scroll.verticalScrollBar().setValue(0)
 
     def set_history_filter(self, kind):
         self._history_filter = kind
@@ -5577,9 +5853,17 @@ class MainWindow(QWidget):
 
             text_col = QVBoxLayout()
             text_col.setSpacing(1)
-            t_lbl = plain_label(entry.get("title") or "Untitled", wrap=False, object_name="formatTitle")
+            t_lbl = ElidedLabel(
+                entry.get("title") or "Untitled",
+                object_name="formatTitle",
+                elide_mode=Qt.TextElideMode.ElideRight,
+            )
             meta = " · ".join(p for p in (entry.get("platform"), entry.get("quality")) if p)
-            m_lbl = plain_label(meta, wrap=False, object_name="formatDetail")
+            m_lbl = ElidedLabel(
+                meta,
+                object_name="formatDetail",
+                elide_mode=Qt.TextElideMode.ElideRight,
+            )
             text_col.addWidget(t_lbl)
             text_col.addWidget(m_lbl)
             row.addLayout(text_col, 1)
@@ -5641,9 +5925,10 @@ class MainWindow(QWidget):
                 on_play=self.play_history_entry,
                 on_remove=self.remove_history_item,
                 on_reveal=self.reveal_history_entry,
+                narrow=self._is_narrow,
             )
             item.setSizeHint(
-                QSize(0, max(64, row_widget.sizeHint().height() + 4))
+                QSize(0, max(68, row_widget.sizeHint().height() + 6))
             )
             self.history_list.addItem(item)
             self.history_list.setItemWidget(item, row_widget)
@@ -5651,6 +5936,7 @@ class MainWindow(QWidget):
         has_rows = shown > 0
         self.history_list.setVisible(has_rows)
         self.history_empty_card.setVisible(not has_rows)
+        self._sync_history_list_layout()
 
         if not total_count:
             self.history_empty_title.setText("No downloads yet")
