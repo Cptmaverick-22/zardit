@@ -266,7 +266,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           shopt -s nullglob
-          files=(dist/Zardit-*-android-arm64.apk dist/Zardit-FFmpeg-Addon-*-android-arm64.apk)
+          files=(dist/Zardit-*-android-arm64.apk)
           if [ "${#files[@]}" -ne 2 ]; then
             echo "Expected 2 Android release APKs in dist/, found ${#files[@]}" >&2
             exit 1
