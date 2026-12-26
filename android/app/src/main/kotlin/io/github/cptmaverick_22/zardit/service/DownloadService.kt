@@ -12,7 +12,9 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import io.github.cptmaverick_22.zardit.MainActivity
 import io.github.cptmaverick_22.zardit.R
+import io.github.cptmaverick_22.zardit.ZarditApp
 import io.github.cptmaverick_22.zardit.data.DiagnosticLog
+import io.github.cptmaverick_22.zardit.data.FacebookAuth
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.data.HistoryStore
 import io.github.cptmaverick_22.zardit.data.ZarditPrefs
@@ -20,13 +22,18 @@ import io.github.cptmaverick_22.zardit.downloader.AudioOption
 import io.github.cptmaverick_22.zardit.downloader.ClipRange
 import io.github.cptmaverick_22.zardit.downloader.DownloadMode
 import io.github.cptmaverick_22.zardit.downloader.DownloadState
+import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonManager
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadConfig
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadMode
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadResolver
 import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
 import io.github.cptmaverick_22.zardit.downloader.SubtitleWorkflowMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
 import io.github.cptmaverick_22.zardit.downloader.ZarditParser
 import java.io.File
+import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +46,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class DownloadService : Service() {
@@ -84,6 +93,7 @@ class DownloadService : Service() {
             ACTION_CANCEL -> {
                 cancelled.set(true)
                 paused.set(false)
+                clearQuickQueue()
                 activeProcessId?.let { ZarditEngine.cancel(it) }
                 activeJob?.cancel()
                 pausedWorkDir?.deleteRecursively()
@@ -92,6 +102,49 @@ class DownloadService : Service() {
                 _state.value = DownloadState.Cancelled
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_QUICK_DOWNLOAD -> {
+                val url = intent.getStringExtra(EXTRA_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
+                    ?: return START_NOT_STICKY
+                val overrideConfig = if (intent.getBooleanExtra(EXTRA_QUICK_HAS_OVERRIDE, false)) {
+                    val qMode = runCatching {
+                        QuickDownloadMode.valueOf(intent.getStringExtra(EXTRA_QUICK_MODE) ?: QuickDownloadMode.VIDEO.name)
+                    }.getOrDefault(QuickDownloadMode.VIDEO)
+                    val qImg = runCatching {
+                        ImageFormat.valueOf(intent.getStringExtra(EXTRA_IMAGE_FORMAT) ?: ImageFormat.ORIGINAL.name)
+                    }.getOrDefault(ImageFormat.ORIGINAL)
+                    QuickDownloadConfig(
+                        mode = qMode,
+                        videoHeight = intent.getIntExtra(EXTRA_VIDEO_HEIGHT, 1080),
+                        audioId = intent.getStringExtra(EXTRA_AUDIO_ID) ?: "orig_m4a",
+                        imageFormat = qImg,
+                        includeSubtitles = intent.getBooleanExtra(EXTRA_QUICK_SUBTITLES, false),
+                        saveThumbnail = intent.getBooleanExtra(EXTRA_SAVE_THUMBNAIL, true),
+                    )
+                } else {
+                    null
+                }
+                val request = QuickDownloadRequest(url = url, configOverride = overrideConfig)
+                if (activeJob?.isActive == true) {
+                    val pendingCount = enqueueQuickDownload(request)
+                    ensureNotificationChannel()
+                    val mgr = getSystemService(NotificationManager::class.java)
+                    mgr.notify(
+                        NOTIFICATION_ID + 2,
+                        buildNotification(
+                            title = "Quick Download queued",
+                            text = "$pendingCount item${if (pendingCount == 1) "" else "s"} waiting",
+                            progress = 0,
+                            indeterminate = false,
+                            ongoing = false,
+                        ),
+                    )
+                    return START_NOT_STICKY
+                }
+                startQuickDownloadJob(request)
                 return START_NOT_STICKY
             }
 
@@ -110,19 +163,32 @@ class DownloadService : Service() {
                 val audioOption = ZarditEngine.findAudioOption(audioId)
                 val imageFormatName = intent.getStringExtra(EXTRA_IMAGE_FORMAT) ?: ImageFormat.ORIGINAL.name
                 val imageFormat = runCatching { ImageFormat.valueOf(imageFormatName) }.getOrDefault(ImageFormat.ORIGINAL)
-                val imageUrls = intent.getStringArrayListExtra(EXTRA_IMAGE_URLS).orEmpty()
-                val batchUrls = intent.getStringArrayListExtra(EXTRA_BATCH_URLS).orEmpty()
+                val imageUrls = intent.getStringArrayListExtra(EXTRA_IMAGE_URLS)
+                    .orEmpty()
+                    .filter { ZarditParser.isSafePublicUrl(it) }
+                val batchUrls = intent.getStringArrayListExtra(EXTRA_BATCH_URLS)
+                    .orEmpty()
+                    .filter { ZarditParser.isSafePublicUrl(it) }
                 val batchTitles = intent.getStringArrayListExtra(EXTRA_BATCH_TITLES).orEmpty()
                 val batchIds = intent.getStringArrayListExtra(EXTRA_BATCH_IDS).orEmpty()
-                val batchThumbs = intent.getStringArrayListExtra(EXTRA_BATCH_THUMBS).orEmpty()
+                val batchThumbs = intent.getStringArrayListExtra(EXTRA_BATCH_THUMBS)
+                    .orEmpty()
+                    .map { if (it.isBlank() || ZarditParser.isSafePublicUrl(it)) it else "" }
                 val batchKinds = intent.getStringArrayListExtra(EXTRA_BATCH_KINDS).orEmpty()
-                val batchDirectVideos = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_VIDEOS).orEmpty()
-                val batchDirectAudios = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_AUDIOS).orEmpty()
+                val batchDirectVideos = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_VIDEOS)
+                    .orEmpty()
+                    .map { if (it.isBlank() || ZarditParser.isSafePublicUrl(it)) it else "" }
+                val batchDirectAudios = intent.getStringArrayListExtra(EXTRA_BATCH_DIRECT_AUDIOS)
+                    .orEmpty()
+                    .map { if (it.isBlank() || ZarditParser.isSafePublicUrl(it)) it else "" }
                 val batchFormatIds = intent.getStringArrayListExtra(EXTRA_BATCH_FORMAT_IDS).orEmpty()
                 val batchNeedsMux = intent.getBooleanArrayExtra(EXTRA_BATCH_NEEDS_MUX) ?: BooleanArray(0)
                 val thumbnailUrl = intent.getStringExtra(EXTRA_THUMBNAIL_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
                 val directVideoUrl = intent.getStringExtra(EXTRA_DIRECT_VIDEO_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
                 val directAudioUrl = intent.getStringExtra(EXTRA_DIRECT_AUDIO_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
                 val useInstagramCookies = intent.getBooleanExtra(EXTRA_USE_IG_COOKIES, false)
                 val customTitle = intent.getStringExtra(EXTRA_CUSTOM_TITLE)
                 val formatId = intent.getStringExtra(EXTRA_FORMAT_ID)
@@ -130,6 +196,7 @@ class DownloadService : Service() {
                 val subtitleLang = intent.getStringExtra(EXTRA_SUBTITLE_LANG)
                 val subtitleAuto = intent.getBooleanExtra(EXTRA_SUBTITLE_AUTO, false)
                 val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
+                    ?.takeIf { ZarditParser.isSafePublicUrl(it) }
                 val subtitleExt = intent.getStringExtra(EXTRA_SUBTITLE_EXT)
                 val subtitleWorkflowName = intent.getStringExtra(EXTRA_SUBTITLE_WORKFLOW)
                 val subtitleWorkflow = subtitleWorkflowName?.let {
@@ -145,13 +212,16 @@ class DownloadService : Service() {
                 } ?: SubtitleDelivery.SEPARATE
                 val subtitleLangs = intent.getStringArrayListExtra(EXTRA_SUBTITLE_LANGS).orEmpty()
                 val subtitleAutos = intent.getBooleanArrayExtra(EXTRA_SUBTITLE_AUTOS) ?: BooleanArray(0)
-                val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS).orEmpty()
+                val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS)
+                    .orEmpty()
+                    .map { if (it.isBlank() || ZarditParser.isSafePublicUrl(it)) it else "" }
                 val subtitleExts = intent.getStringArrayListExtra(EXTRA_SUBTITLE_EXTS).orEmpty()
                 val subtitleTitles = intent.getStringArrayListExtra(EXTRA_SUBTITLE_TITLES).orEmpty()
                 val rawClipStart = intent.getIntExtra(EXTRA_CLIP_START_SEC, -1)
                 val rawClipEnd = intent.getIntExtra(EXTRA_CLIP_END_SEC, -1)
                 val clipStartSec = rawClipStart.takeIf { it >= 0 && rawClipEnd > it }
                 val clipEndSec = rawClipEnd.takeIf { clipStartSec != null && it > clipStartSec }
+                val saveThumbnail = intent.getBooleanExtra(EXTRA_SAVE_THUMBNAIL, true)
 
                 if (!isResume) {
                     pausedWorkDir?.deleteRecursively()
@@ -178,7 +248,7 @@ class DownloadService : Service() {
                     batchDirectAudios = batchDirectAudios,
                     batchFormatIds = batchFormatIds,
                     batchNeedsMux = batchNeedsMux,
-                    thumbnailUrl = thumbnailUrl,
+                    thumbnailUrl = if (saveThumbnail) thumbnailUrl else null,
                     directVideoUrl = directVideoUrl,
                     directAudioUrl = directAudioUrl,
                     useInstagramCookies = useInstagramCookies,
@@ -778,8 +848,157 @@ class DownloadService : Service() {
                 }
             } finally {
                 if (jobToken == activeJobToken) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    val nextQueued = if (!cancelled.get() && !paused.get()) dequeueQuickDownload() else null
+                    if (nextQueued != null) {
+                        startQuickDownloadJob(nextQueued)
+                    } else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startQuickDownloadJob(request: QuickDownloadRequest) {
+        ensureNotificationChannel()
+        cancelled.set(false)
+        paused.set(false)
+        val platformName = ZarditParser.detectPlatformName(request.url)
+        val initialTitle = "Quick Download · $platformName"
+        lastTitle = initialTitle
+        lastPct = 0f
+
+        val initNote = buildNotification(
+            title = initialTitle,
+            text = "Preparing download…",
+            progress = 0,
+            indeterminate = true,
+            ongoing = true,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                initNote,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, initNote)
+        }
+        _state.value = DownloadState.Running(
+            title = initialTitle,
+            progressPercent = 0f,
+            statusLine = "Preparing download…",
+        )
+
+        activeJob?.cancel()
+        val jobToken = ++activeJobToken
+        activeJob = scope.launch {
+            var handedOffToDownload = false
+            try {
+                val app = application as ZarditApp
+                val initRes = app.initResult.filterNotNull().first()
+                initRes.getOrThrow()
+                if (cancelled.get() || paused.get()) return@launch
+
+                val prefs = ZarditPrefs(applicationContext)
+                if (prefs.isWifiOnlyDownloadsEnabled() && !ZarditEngine.isWifiConnected(applicationContext)) {
+                    throw IllegalStateException("Wi-Fi only mode is enabled.")
+                }
+
+                updateProgress(initialTitle, 0f, "Fetching link info…")
+                val preview = ZarditEngine.fetchPreview(applicationContext, request.url)
+                if (cancelled.get() || paused.get()) return@launch
+
+                val cfg = request.configOverride ?: prefs.getQuickDownloadConfig()
+                val ffmpegOk = FfmpegAddonManager.isInstalled(applicationContext)
+                val fbConnected = FacebookAuth.hasSession(applicationContext)
+                val resolved = QuickDownloadResolver.resolve(
+                    preview = preview,
+                    config = cfg,
+                    ffmpegAvailable = ffmpegOk,
+                    facebookConnected = fbConnected,
+                ) ?: throw IllegalStateException("No downloadable media found for this link.")
+
+                val sub = resolved.selectedSubtitle
+                val audioOpt = ZarditEngine.findAudioOption(resolved.audioId)
+                pausedWorkDir?.deleteRecursively()
+                pausedWorkDir = File(applicationContext.cacheDir, "zardit_dl_work_${resolved.mediaId.hashCode()}")
+                handedOffToDownload = true
+                startDownload(
+                    url = resolved.url,
+                    mediaId = resolved.mediaId,
+                    title = resolved.title,
+                    platform = resolved.platform,
+                    mode = resolved.mode,
+                    videoHeight = resolved.videoHeight ?: cfg.videoHeight,
+                    audioOption = audioOpt,
+                    imageFormat = resolved.imageFormat,
+                    imageUrls = resolved.imageUrls,
+                    batchUrls = resolved.batchUrls,
+                    batchTitles = resolved.batchTitles,
+                    batchIds = resolved.batchIds,
+                    batchThumbs = resolved.batchThumbs,
+                    batchKinds = resolved.batchKinds,
+                    batchDirectVideos = resolved.batchDirectVideos,
+                    batchDirectAudios = resolved.batchDirectAudios,
+                    batchFormatIds = resolved.batchFormatIds,
+                    batchNeedsMux = resolved.batchNeedsMux.toBooleanArray(),
+                    thumbnailUrl = resolved.thumbnailUrl,
+                    directVideoUrl = resolved.directVideoUrl,
+                    directAudioUrl = resolved.directAudioUrl,
+                    useInstagramCookies = resolved.useInstagramCookies,
+                    customTitle = resolved.customTitle,
+                    formatId = resolved.formatId,
+                    needsAudioMux = resolved.needsAudioMux,
+                    subtitleLang = sub?.lang,
+                    subtitleAuto = sub?.isAuto ?: false,
+                    subtitleUrl = sub?.url,
+                    subtitleExt = sub?.formatExt,
+                    subtitleWorkflow = resolved.subtitleWorkflow,
+                    subtitleDelivery = resolved.subtitleDelivery,
+                    subtitleLangs = if (sub != null) listOf(sub.lang) else emptyList(),
+                    subtitleAutos = if (sub != null) booleanArrayOf(sub.isAuto) else BooleanArray(0),
+                    subtitleUrls = if (sub != null) listOf(sub.url.orEmpty()) else emptyList(),
+                    subtitleExts = if (sub != null) listOf(sub.formatExt) else emptyList(),
+                    subtitleTitles = if (sub != null) listOf(sub.label) else emptyList(),
+                )
+            } catch (t: Throwable) {
+                if (!cancelled.get() && !paused.get()) {
+                    DiagnosticLog.log("QuickDlErr", t.message ?: t::class.java.simpleName)
+                    val msg = t.message?.take(200) ?: "Quick Download failed."
+                    _state.value = DownloadState.Failed(msg)
+                    val retryIntent = Intent(this@DownloadService, MainActivity::class.java).apply {
+                        action = Intent.ACTION_SEND
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, request.url)
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    val retryPending = PendingIntent.getActivity(
+                        this@DownloadService,
+                        request.url.hashCode(),
+                        retryIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    val note = NotificationCompat.Builder(this@DownloadService, CHANNEL_ID)
+                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setContentTitle("Quick Download failed — tap to open")
+                        .setContentText(msg)
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setContentIntent(retryPending)
+                        .build()
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID + 1, note)
+                }
+            } finally {
+                if (!handedOffToDownload && jobToken == activeJobToken) {
+                    val nextQueued = if (!cancelled.get() && !paused.get()) dequeueQuickDownload() else null
+                    if (nextQueued != null) {
+                        startQuickDownloadJob(nextQueued)
+                    } else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -925,9 +1144,14 @@ class DownloadService : Service() {
         private const val NOTIFICATION_ID = 1001
 
         private const val ACTION_START = "io.github.cptmaverick_22.zardit.action.START"
+        private const val ACTION_QUICK_DOWNLOAD = "io.github.cptmaverick_22.zardit.action.QUICK_DOWNLOAD"
         private const val ACTION_PAUSE = "io.github.cptmaverick_22.zardit.action.PAUSE"
         private const val ACTION_RESUME = "io.github.cptmaverick_22.zardit.action.RESUME"
         private const val ACTION_CANCEL = "io.github.cptmaverick_22.zardit.action.CANCEL"
+        private const val EXTRA_QUICK_HAS_OVERRIDE = "extra_quick_has_override"
+        private const val EXTRA_QUICK_MODE = "extra_quick_mode"
+        private const val EXTRA_QUICK_SUBTITLES = "extra_quick_subtitles"
+        private const val EXTRA_SAVE_THUMBNAIL = "extra_save_thumbnail"
         private const val EXTRA_IS_RESUME = "extra_is_resume"
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_MEDIA_ID = "extra_media_id"
@@ -976,6 +1200,54 @@ class DownloadService : Service() {
 
         @Volatile
         private var pausedWorkDir: File? = null
+
+        private data class QuickDownloadRequest(
+            val url: String,
+            val configOverride: QuickDownloadConfig? = null,
+        )
+
+        private val quickQueueLock = Any()
+        private val quickQueue = ArrayDeque<QuickDownloadRequest>()
+
+        private fun enqueueQuickDownload(req: QuickDownloadRequest): Int = synchronized(quickQueueLock) {
+            quickQueue.addLast(req)
+            quickQueue.size
+        }
+
+        private fun dequeueQuickDownload(): QuickDownloadRequest? = synchronized(quickQueueLock) {
+            if (quickQueue.isEmpty()) null else quickQueue.removeFirst()
+        }
+
+        private fun clearQuickQueue() = synchronized(quickQueueLock) {
+            quickQueue.clear()
+        }
+
+        fun isBusy(): Boolean = _state.value is DownloadState.Running
+
+        fun startQuickDownload(
+            context: Context,
+            url: String,
+            configOverride: QuickDownloadConfig? = null,
+        ) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                action = ACTION_QUICK_DOWNLOAD
+                putExtra(EXTRA_URL, url)
+                if (configOverride != null) {
+                    putExtra(EXTRA_QUICK_HAS_OVERRIDE, true)
+                    putExtra(EXTRA_QUICK_MODE, configOverride.mode.name)
+                    putExtra(EXTRA_VIDEO_HEIGHT, configOverride.videoHeight)
+                    putExtra(EXTRA_AUDIO_ID, configOverride.audioId)
+                    putExtra(EXTRA_IMAGE_FORMAT, configOverride.imageFormat.name)
+                    putExtra(EXTRA_QUICK_SUBTITLES, configOverride.includeSubtitles)
+                    putExtra(EXTRA_SAVE_THUMBNAIL, configOverride.saveThumbnail)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
 
         fun resetState() {
             if (_state.value !is DownloadState.Running && _state.value !is DownloadState.Paused) {

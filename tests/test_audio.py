@@ -158,6 +158,55 @@ class VideoCoverArtTests(unittest.TestCase):
             self.assertEqual(len(embedded_labels), 1)
             self.assertEqual(list(MP4(str(out)).tags["covr"]), [thumb_bytes])
 
+    def test_ensure_mp4_cover_art_from_info_writes_tags_when_missing(self):
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            self.skipTest("ffmpeg unavailable")
+
+        from mutagen.mp4 import MP4
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            mp4_path = root / "NoTags [360p] [notags123].mp4"
+            thumb_jpg = root / "thumb.jpg"
+
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1",
+                    "-map_metadata", "-1", "-fflags", "+bitexact",
+                    "-c:v", "libx264", str(mp4_path),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=1",
+                    "-vframes", "1", str(thumb_jpg),
+                ],
+                check=True,
+            )
+            thumb_bytes = thumb_jpg.read_bytes()
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self, _limit=-1):
+                    return thumb_bytes
+
+            with mock.patch.object(downloader, "_safe_open", return_value=_FakeResp()):
+                ok = downloader._ensure_mp4_cover_art_from_info(
+                    mp4_path, {"thumbnail": "https://i.ytimg.com/vi/abc/hqdefault.jpg"}
+                )
+
+            self.assertTrue(ok)
+            self.assertEqual(list(MP4(str(mp4_path)).tags["covr"]), [thumb_bytes])
+
 
 class RequestTests(unittest.TestCase):
     def setUp(self):

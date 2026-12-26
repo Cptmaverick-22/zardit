@@ -24,6 +24,7 @@ internal object SubtitleDownloader {
         progressCallback: (Float, Long, String) -> Unit,
     ) {
         req.addOption("-c")
+        req.addOption("--no-warnings")
         if (fastTransfer) {
             val fragments = ZarditPrefs(context).getFragmentConcurrency()
             req.addOption("--concurrent-fragments", fragments.toString())
@@ -31,7 +32,7 @@ internal object SubtitleDownloader {
             req.addOption("--buffer-size", "65536")
             req.addOption("--retries", "5")
             req.addOption("--fragment-retries", "10")
-            req.addOption("--socket-timeout", "20")
+            req.addOption("--socket-timeout", "15")
             req.addOption("--no-check-formats")
         }
         val platform = ZarditParser.detectPlatformName(url)

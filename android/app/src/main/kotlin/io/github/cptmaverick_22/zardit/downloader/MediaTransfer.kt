@@ -34,9 +34,22 @@ internal object MediaTransfer {
     private const val PROBE_TIMEOUT_MS = 2_500
     private const val MAX_PROBE_CACHE_SIZE = 512
     private const val MULTI_RANGE_MIN_BYTES = 4L * 1024L * 1024L
+    private const val MULTI_RANGE_LARGE_BYTES = 24L * 1024L * 1024L
     private const val MULTI_RANGE_CHUNKS = 3
+    private const val MULTI_RANGE_LARGE_CHUNKS = 4
     private val cancelledDirectIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val probeSizeCache = ConcurrentHashMap<String, Long>()
+
+    private data class ProbeMeta(
+        val size: Long,
+        val acceptsRanges: Boolean,
+    )
+
+    private val probeCache: MutableMap<String, ProbeMeta> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ProbeMeta>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, ProbeMeta>?): Boolean =
+                size > MAX_PROBE_CACHE_SIZE
+        },
+    )
 
     fun markCancelled(processId: String) {
         cancelledDirectIds.add(processId)
@@ -153,17 +166,14 @@ internal object MediaTransfer {
         return path.endsWith(".m3u8") || path.endsWith(".mpd")
     }
 
-    private fun rememberProbeSize(url: String, size: Long) {
+    private fun rememberProbeMeta(url: String, size: Long, acceptsRanges: Boolean) {
         if (size <= 0L) return
-        if (probeSizeCache.size >= MAX_PROBE_CACHE_SIZE) {
-            probeSizeCache.clear()
-        }
-        probeSizeCache[url] = size
+        probeCache[url] = ProbeMeta(size = size, acceptsRanges = acceptsRanges)
     }
 
     fun probeUrlSize(url: String): Long? {
         if (url.isBlank() || isManifestStreamUrl(url)) return null
-        probeSizeCache[url]?.let { return it }
+        probeCache[url]?.let { return it.size }
 
         runCatching {
             val (conn, _) = openSafePublicConnection(
@@ -179,8 +189,11 @@ internal object MediaTransfer {
             try {
                 if (conn.responseCode in 200..299) {
                     val len = conn.contentLengthLong
+                    val acceptsRanges = conn.getHeaderField("Accept-Ranges")
+                        ?.trim()
+                        .equals("bytes", ignoreCase = true)
                     if (len > 0L) {
-                        rememberProbeSize(url, len)
+                        rememberProbeMeta(url, len, acceptsRanges)
                         return len
                     }
                 }
@@ -201,11 +214,12 @@ internal object MediaTransfer {
                 ),
             )
             try {
-                if (conn.responseCode !in 200..299) return@runCatching null
+                val code = conn.responseCode
+                if (code !in 200..299) return@runCatching null
                 val contentRange = conn.getHeaderField("Content-Range") ?: return@runCatching null
                 val total = contentRange.substringAfterLast("/").trim().toLongOrNull()
                 if (total != null && total > 0L) {
-                    rememberProbeSize(url, total)
+                    rememberProbeMeta(url, total, acceptsRanges = code == 206)
                     total
                 } else {
                     null
@@ -222,9 +236,9 @@ internal object MediaTransfer {
         val out = LinkedHashMap<String, Long?>(unique.size)
         val pending = ArrayList<String>()
         for (u in unique) {
-            val cached = probeSizeCache[u]
+            val cached = probeCache[u]
             if (cached != null) {
-                out[u] = cached
+                out[u] = cached.size
             } else if (!isManifestStreamUrl(u)) {
                 pending += u
             } else {
@@ -439,32 +453,45 @@ internal object MediaTransfer {
             return false
         }
 
-        val headInfo = runCatching {
-            val (conn, _) = openSafePublicConnection(
-                fileUrl,
-                method = "HEAD",
-                connectTimeoutMs = PROBE_TIMEOUT_MS,
-                readTimeoutMs = PROBE_TIMEOUT_MS,
-                headers = baseHeaders,
-            )
-            try {
-                if (conn.responseCode in 200..299) {
-                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.trim().orEmpty()
-                    val len = conn.contentLengthLong
-                    if (acceptRanges.equals("bytes", ignoreCase = true) && len >= MULTI_RANGE_MIN_BYTES) {
-                        len
+        val cachedMeta = probeCache[fileUrl]
+        val headInfo = if (cachedMeta != null && cachedMeta.acceptsRanges && cachedMeta.size >= MULTI_RANGE_MIN_BYTES) {
+            cachedMeta.size
+        } else if (cachedMeta != null && !cachedMeta.acceptsRanges) {
+            return false
+        } else {
+            runCatching {
+                val (conn, _) = openSafePublicConnection(
+                    fileUrl,
+                    method = "HEAD",
+                    connectTimeoutMs = PROBE_TIMEOUT_MS,
+                    readTimeoutMs = PROBE_TIMEOUT_MS,
+                    headers = baseHeaders,
+                )
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val acceptRanges = conn.getHeaderField("Accept-Ranges")
+                            ?.trim()
+                            .equals("bytes", ignoreCase = true)
+                        val len = conn.contentLengthLong
+                        if (len > 0L) {
+                            rememberProbeMeta(fileUrl, len, acceptRanges)
+                        }
+                        if (acceptRanges && len >= MULTI_RANGE_MIN_BYTES) len else null
                     } else {
                         null
                     }
-                } else {
-                    null
+                } finally {
+                    conn.disconnect()
                 }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull() ?: return false
+            }.getOrNull() ?: return false
+        }
 
-        val ranges = computeChunkRanges(headInfo, MULTI_RANGE_CHUNKS)
+        val chunkCount = if (headInfo >= MULTI_RANGE_LARGE_BYTES) {
+            MULTI_RANGE_LARGE_CHUNKS
+        } else {
+            MULTI_RANGE_CHUNKS
+        }
+        val ranges = computeChunkRanges(headInfo, chunkCount)
         if (ranges.size < 2) return false
 
         val partFile = File(destFile.parentFile, ".${destFile.name}.mrpart")

@@ -10,7 +10,7 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,49 +26,57 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import io.github.cptmaverick_22.zardit.data.HistoryItem
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
+import io.github.cptmaverick_22.zardit.ui.theme.ZarditThemeTokens
+import io.github.cptmaverick_22.zardit.ui.theme.tabular
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal enum class HistoryFilter(val label: String) {
     ALL("All"),
@@ -82,7 +90,7 @@ internal fun isMediaUriReadable(context: Context, uriStr: String?): Boolean {
     if (uriStr.isNullOrBlank()) return false
     val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
     if (uri.scheme.equals("file", ignoreCase = true)) {
-        return uri.path?.let { java.io.File(it).isFile } == true
+        return uri.path?.let { File(it).isFile } == true
     }
     return runCatching {
         context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
@@ -92,13 +100,11 @@ internal fun isMediaUriReadable(context: Context, uriStr: String?): Boolean {
 internal fun openHistoryMedia(
     context: Context,
     item: HistoryItem,
-    onUnavailable: ((String) -> Unit)? = null,
 ) {
     val uriStr = item.contentUri
     if (!isMediaUriReadable(context, uriStr)) {
         val msg = "File was deleted or moved from your device."
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        onUnavailable?.invoke(msg)
         return
     }
     runCatching {
@@ -112,6 +118,7 @@ internal fun openHistoryMedia(
             item.fileName.endsWith(".png", true) -> "image/png"
             item.fileName.endsWith(".webp", true) -> "image/webp"
             item.fileName.endsWith(".jpg", true) || item.fileName.endsWith(".jpeg", true) -> "image/jpeg"
+            item.fileName.endsWith(".srt", true) -> "application/x-subrip"
             else -> "video/mp4"
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -122,7 +129,6 @@ internal fun openHistoryMedia(
     }.onFailure {
         val msg = "No app could open this file, or it was moved from storage."
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        onUnavailable?.invoke(msg)
     }
 }
 
@@ -233,19 +239,30 @@ private fun formatDateSectionLabel(timestampMs: Long): String {
     }
 }
 
+private val GrayscaleFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
 @Composable
 internal fun HistoryThumbnailBox(
     item: HistoryItem,
     modifier: Modifier = Modifier,
+    missingFile: Boolean = false,
+    showTypeBadge: Boolean = false,
 ) {
+    val c = ZarditThemeTokens.colors
     val kind = remember(item.id, item.platform, item.fileName) { historyMediaKind(item) }
     val thumbFile = remember(item.thumbnailPath) {
         item.thumbnailPath?.let { File(it) }?.takeIf { it.isFile }
     }
+    val typeIcon = when (kind) {
+        HistoryFilter.AUDIO -> Icons.Rounded.Audiotrack
+        HistoryFilter.IMAGE -> Icons.Rounded.Image
+        HistoryFilter.SUBS -> Icons.Rounded.Subtitles
+        else -> Icons.Rounded.VideoLibrary
+    }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surface2),
         contentAlignment = Alignment.Center,
     ) {
         if (thumbFile != null) {
@@ -253,20 +270,35 @@ internal fun HistoryThumbnailBox(
                 model = thumbFile,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                colorFilter = if (missingFile) GrayscaleFilter else null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (missingFile) Modifier.alpha(0.45f) else Modifier),
             )
-        } else {
-            val icon = when (kind) {
-                HistoryFilter.AUDIO -> Icons.Rounded.Audiotrack
-                HistoryFilter.IMAGE -> Icons.Rounded.Image
-                HistoryFilter.SUBS -> Icons.Rounded.Subtitles
-                else -> Icons.Rounded.VideoLibrary
+            if (showTypeBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = typeIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
             }
+        } else {
             Icon(
-                imageVector = icon,
+                imageVector = typeIcon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(26.dp),
+                tint = if (missingFile) c.textTertiary else c.accent,
+                modifier = Modifier.size(24.dp),
             )
         }
     }
@@ -281,6 +313,7 @@ internal fun HistoryTab(
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val c = ZarditThemeTokens.colors
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -291,7 +324,8 @@ internal fun HistoryTab(
             val searchOk = q.isEmpty() ||
                 q in item.title.lowercase(Locale.US) ||
                 q in item.platform.lowercase(Locale.US) ||
-                q in item.qualityLabel.lowercase(Locale.US)
+                q in item.qualityLabel.lowercase(Locale.US) ||
+                q in item.savedLocation.lowercase(Locale.US)
             kindOk && searchOk
         }
     }
@@ -299,225 +333,381 @@ internal fun HistoryTab(
     val grouped = remember(filtered) {
         filtered.groupBy { formatDateSectionLabel(it.timestampMs) }
     }
-    val totalSavedBytes = remember(items) {
-        items.sumOf { it.fileSizeBytes ?: 0L }
+    val totalSavedBytes = remember(filtered) {
+        filtered.sumOf { it.fileSizeBytes ?: 0L }
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (items.isEmpty()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Compact summary row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val sizeText = if (totalSavedBytes > 0L) ZarditEngine.formatFileSize(totalSavedBytes) else "0 MB"
+                    Text(
+                        text = "${filtered.size} of ${items.size} saved · $sizeText",
+                        style = MaterialTheme.typography.bodySmall.tabular().copy(fontSize = 12.5.sp),
+                        fontWeight = FontWeight.Medium,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (items.isNotEmpty()) {
+                        Text(
+                            text = "Clear all",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.error,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onClearAll)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                // Clean search field
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.surface)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = c.textTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search downloads…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.textTertiary,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.text),
+                            cursorBrush = SolidColor(c.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = c.textTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Borderless single-row 5-column filter bar
+                Surface(
                     shape = RoundedCornerShape(16.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        HistoryFilter.entries.forEach { candidate ->
+                            val active = filter == candidate
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) c.accentSoft else Color.Transparent)
+                                    .clickable { filter = candidate },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = candidate.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) c.accent else c.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (items.isEmpty() || filtered.isEmpty()) {
+            item {
+                Surface(
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.border),
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(c.surface2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = c.textTertiary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Text(
-                            text = "No downloads yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = if (items.isEmpty()) "No downloads yet" else "No matching downloads",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
                         )
                         Text(
-                            text = "Downloaded videos, audio tracks, and images will appear here with thumbnails so you can play or share anytime.",
+                            text = if (items.isEmpty()) {
+                                "Saved videos, audio, images, and subtitles appear here."
+                            } else {
+                                "Try clearing your filter or search term."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = c.textSecondary,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
             }
         } else {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val sizeSuffix = if (totalSavedBytes > 0L) " · ${ZarditEngine.formatFileSize(totalSavedBytes)}" else ""
-                        Text(
-                            text = "${filtered.size} of ${items.size} saved$sizeSuffix",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onClearAll) {
-                            Text("Clear all")
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search downloads…") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
+            grouped.forEach { (dateLabel, groupItems) ->
+                item(key = "hdr_$dateLabel") {
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
                     )
+                }
+                items(groupItems, key = { it.id }) { item ->
+                    HistoryEntryCard(
+                        item = item,
+                        onOpen = { onOpen(item) },
+                        onShare = { onShare(item) },
+                        onRemove = { onRemove(item) },
+                    )
+                }
+            }
+        }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HistoryFilter.entries.forEach { candidate ->
-                            FilterChip(
-                                selected = filter == candidate,
-                                onClick = { filter = candidate },
-                                label = { Text(candidate.label) },
+        item {
+            Spacer(modifier = Modifier.navigationBarsPadding())
+        }
+    }
+}
+
+@Composable
+private fun HistoryEntryCard(
+    item: HistoryItem,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val c = ZarditThemeTokens.colors
+    val context = LocalContext.current
+    val isReadable by produceState(initialValue = item.contentUri != null, key1 = item.contentUri) {
+        value = if (item.contentUri == null) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { isMediaUriReadable(context, item.contentUri) }
+        }
+    }
+    val missingFile = item.contentUri != null && !isReadable
+
+    Surface(
+        color = c.surface,
+        border = BorderStroke(1.dp, c.border),
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                HistoryThumbnailBox(
+                    item = item,
+                    missingFile = missingFile,
+                    showTypeBadge = true,
+                    modifier = Modifier
+                        .width(96.dp)
+                        .height(68.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    val sizePart = item.fileSizeBytes?.let { " · ${ZarditEngine.formatFileSize(it)}" }.orEmpty()
+                    Text(
+                        text = "${item.platform.substringBefore(" · ")} · ${item.qualityLabel}$sizePart",
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.sp),
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.text,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (missingFile) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = c.warning,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "File moved or removed",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                fontWeight = FontWeight.Medium,
+                                color = c.warning,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    } else {
+                        Text(
+                            text = item.savedLocation,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = c.textTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
 
-            if (filtered.isEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 10.dp)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(c.border),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (item.contentUri != null) {
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface2)
+                            .clickable(onClick = onOpen)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = c.text,
+                            modifier = Modifier.size(14.dp),
+                        )
                         Text(
-                            text = "No matching items. Try another filter or search term.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp),
+                            text = "Open",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.text,
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface2)
+                            .clickable(onClick = onShare)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = c.text,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Share",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.text,
+                            maxLines = 1,
                         )
                     }
                 }
-            } else {
-                grouped.forEach { (dateLabel, groupItems) ->
-                    item(key = "hdr_$dateLabel") {
-                        Text(
-                            text = dateLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    items(groupItems, key = { it.id }) { item ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    HistoryThumbnailBox(
-                                        item = item,
-                                        modifier = Modifier
-                                            .width(96.dp)
-                                            .height(64.dp),
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                shape = RoundedCornerShape(6.dp),
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            ) {
-                                                Text(
-                                                    text = "${item.platform} · ${item.qualityLabel}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                            item.fileSizeBytes?.let { bytes ->
-                                                Text(
-                                                    text = ZarditEngine.formatFileSize(bytes),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = item.savedLocation,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (item.contentUri != null) {
-                                        OutlinedButton(
-                                            onClick = { onOpen(item) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Open", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { onShare(item) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Share", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = { onRemove(item) }) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Remove")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remove '${item.title}' from history",
+                        tint = c.textTertiary,
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             }
         }

@@ -6,6 +6,8 @@ import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import org.junit.Assert.assertFalse
@@ -42,6 +44,16 @@ class SecurityHardeningTest {
             rejected = true
         }
         assertTrue("Default X509TrustManager must reject self-signed untrusted certs", rejected)
+
+        val sslCtx = SSLContext.getInstance("TLS")
+        sslCtx.init(null, arrayOf(x509Tm), null)
+        assertTrue(sslCtx.socketFactory != null)
+        val verifier = HttpsURLConnection.getDefaultHostnameVerifier()
+        val fakeSession = sslCtx.createSSLEngine("wrong.example.com", 443).session
+        assertFalse(
+            "Default HostnameVerifier must reject mismatched hostnames",
+            verifier.verify("wrong.example.com", fakeSession),
+        )
     }
 
     @Test
@@ -50,6 +62,7 @@ class SecurityHardeningTest {
         val manifest = File(root, "app/src/main/AndroidManifest.xml").readText()
         val nsc = File(root, "app/src/main/res/xml/network_security_config.xml").readText()
         val filePaths = File(root, "app/src/main/res/xml/file_paths.xml").readText()
+        val filePathsV29 = File(root, "app/src/main/res/xml-v29/file_paths.xml").readText()
         val backupRules = File(root, "app/src/main/res/xml/backup_rules.xml").readText()
         val dataExtraction = File(root, "app/src/main/res/xml/data_extraction_rules.xml").readText()
 
@@ -59,6 +72,9 @@ class SecurityHardeningTest {
         assertTrue(manifest.contains("""android:maxSdkVersion="28""""))
         assertTrue(manifest.contains("""android:name=".service.DownloadService""""))
         assertTrue(manifest.contains("""android:exported="false""""))
+        assertTrue(manifest.contains("""android:name=".QuickDownloadActivity""""))
+        assertTrue(manifest.contains("""android:excludeFromRecents="true""""))
+        assertTrue(manifest.contains("""android:noHistory="true""""))
 
         assertTrue(nsc.contains("""cleartextTrafficPermitted="false""""))
         assertTrue(nsc.contains("""<certificates src="system" />"""))
@@ -70,6 +86,11 @@ class SecurityHardeningTest {
         assertFalse(filePaths.contains("""path="." """))
         assertFalse(filePaths.contains("""path="/""""))
         assertTrue(filePaths.contains("""path="Download/Zardit/""""))
+
+        assertFalse(filePathsV29.contains("<external-path"))
+        assertFalse(filePathsV29.contains("<root-path"))
+        assertFalse(filePathsV29.contains("<files-path"))
+        assertTrue(filePathsV29.contains("""path="app_updates/""""))
 
         assertTrue(backupRules.contains("""<exclude domain="root" path="." />"""))
         assertTrue(dataExtraction.contains("""<exclude domain="root" path="." />"""))
@@ -85,8 +106,11 @@ class SecurityHardeningTest {
             val src = file.readText()
             assertFalse("${file.name} must not define X509TrustManager", src.contains("X509TrustManager"))
             assertFalse("${file.name} must not call enableDefaultTyping", src.contains("enableDefaultTyping"))
+            assertFalse("${file.name} must not call activateDefaultTyping", src.contains("activateDefaultTyping"))
+            assertFalse("${file.name} must not import Jackson", src.contains("com.fasterxml.jackson"))
             assertFalse("${file.name} must not override onReceivedSslError", src.contains("onReceivedSslError"))
             assertFalse("${file.name} must not define HostnameVerifier", src.contains("HostnameVerifier"))
+            assertFalse("${file.name} must not bypass DiagnosticLog with android.util.Log", src.contains("android.util.Log"))
         }
 
         val providerSrc = File(

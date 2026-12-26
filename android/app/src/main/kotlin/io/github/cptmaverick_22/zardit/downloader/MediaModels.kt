@@ -35,6 +35,21 @@ enum class DownloadMode(val label: String) {
     MIXED("Video & Photos"),
 }
 
+enum class QuickDownloadMode(val label: String) {
+    AUDIO("Audio"),
+    VIDEO("Video"),
+    IMAGE("Image"),
+}
+
+data class QuickDownloadConfig(
+    val mode: QuickDownloadMode = QuickDownloadMode.VIDEO,
+    val videoHeight: Int = 1080,
+    val audioId: String = "orig_m4a",
+    val imageFormat: ImageFormat = ImageFormat.ORIGINAL,
+    val includeSubtitles: Boolean = false,
+    val saveThumbnail: Boolean = true,
+)
+
 enum class ImageFormat(val id: String, val label: String, val subtitle: String, val ext: String) {
     ORIGINAL("orig", "Original", "Native resolution · No re-encoding", "jpg"),
     PNG("png", "PNG", "Lossless · High quality", "png"),

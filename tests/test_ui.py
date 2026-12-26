@@ -2459,18 +2459,27 @@ class GuiInterfaceTests(unittest.TestCase):
         r_fc, c_fc, _, _ = self.window.settings_defaults_grid.getItemPosition(idx_fc)
         self.assertEqual((r_fc, c_fc), (7, 0))
 
-        # Wide screen places 2 pairs per row with compact capped combo boxes
+        # Wide screen shows 2-column Settings layout with full-width audio/fragment dropdowns
+        # so long labels ("Original audio (no conversion)") never truncate.
         self.window.resize(1400, 900)
         self.app.processEvents()
         self.assertFalse(self.window._is_narrow)
         self.assertEqual(
             self.window.settings_defaults_grid.getItemPosition(idx_fc)[:2],
-            (1, 3),
+            (5, 0),
         )
-        self.assertLessEqual(self.window.default_video_combo.width(), 215)
-        self.assertLessEqual(self.window.default_audio_combo.width(), 215)
-        self.assertLessEqual(self.window.playlist_concurrency_combo.width(), 215)
-        self.assertLessEqual(self.window.fragment_concurrency_combo.width(), 215)
+        idx_ab = self.window.settings_defaults_grid.indexOf(self.window.default_audio_combo)
+        self.assertEqual(
+            self.window.settings_defaults_grid.getItemPosition(idx_ab),
+            (1, 0, 1, 2),
+        )
+        self.assertGreater(self.window.default_audio_combo.width(), self.window.default_video_combo.width())
+        self.assertGreater(self.window.fragment_concurrency_combo.width(), self.window.playlist_concurrency_combo.width())
+        self.assertEqual(len(self.window.accent_buttons), len(theme.ACCENT_MODES))
+        self.assertEqual(theme.get_saved_accent(), "red")
+        self.window.set_accent_mode("teal")
+        self.assertEqual(theme.get_saved_accent(), "teal")
+        self.assertTrue(self.window.accent_buttons["teal"].isChecked())
 
     def test_narrow_history_and_downloader_layout_no_clipping(self):
         from PySide6.QtCore import QBuffer, QIODevice
@@ -2490,7 +2499,8 @@ class GuiInterfaceTests(unittest.TestCase):
             "SuperLongNoSpaceTitleWithoutBreaks_" + ("X" * 32),
         )):
             target = media_dir / f"Clip_{idx}.mp4"
-            target.write_bytes(b"video-bytes")
+            if idx == 0:
+                target.write_bytes(b"video-bytes")
             history.add_history_entry(
                 title=title,
                 file_path=target,
@@ -2531,6 +2541,8 @@ class GuiInterfaceTests(unittest.TestCase):
                 self.window.width(),
                 f"History filter '{key}' clipped horizontally",
             )
+        from PySide6.QtCore import QPoint
+
         for i in range(self.window.history_list.count()):
             row_w = self.window.history_list.itemWidget(self.window.history_list.item(i))
             self.assertTrue(row_w._narrow)
@@ -2540,13 +2552,29 @@ class GuiInterfaceTests(unittest.TestCase):
                 ).x(),
                 self.window.width(),
             )
+            if row_w._missing_badge is not None:
+                self.assertEqual(row_w._missing_badge.text(), "File missing from disk")
+                self.assertGreaterEqual(
+                    row_w._missing_badge.mapTo(row_w, QPoint(0, 0)).y(),
+                    row_w._title.mapTo(row_w, QPoint(0, 0)).y(),
+                )
+        # Narrow filter bar fills row 0 (3x2-span) and row 1 (2x3-span) symmetrically.
+        subs_btn = self.window.history_filter_buttons["subtitles"]
+        audio_btn = self.window.history_filter_buttons["audio"]
+        self.assertGreater(subs_btn.width(), audio_btn.width())
 
-        # Wide screen places row buttons horizontally and keeps badge/title top-aligned.
+        # Wide screen shows aligned table header and places Size, Saved, and Actions horizontally.
         self.window.resize(1400, 900)
         self.app.processEvents()
         row0 = self.window.history_list.itemWidget(self.window.history_list.item(0))
         self.assertFalse(row0._narrow)
-        self.assertEqual(row0._badge.y(), row0._title.y())
+        self.assertTrue(self.window.history_table_header.isVisible())
+        self.assertTrue(row0._size_label.isVisible())
+        self.assertTrue(row0._date_label.isVisible())
+        self.assertEqual(
+            row0._size_label.mapTo(row0, QPoint(0, 0)).y() + row0._size_label.height() // 2,
+            row0._date_label.mapTo(row0, QPoint(0, 0)).y() + row0._date_label.height() // 2,
+        )
 
         # Downloader page with all option/downloading sections visible at 420x460 stays unclipped.
         self.window.resize(420, 460)
@@ -2614,6 +2642,72 @@ class GuiInterfaceTests(unittest.TestCase):
             self.window.setStyleSheet(saved_qss)
             self.window._invalidate_layout_tree(cw)
             self.app.processEvents()
+
+    def test_desktop_redesign_frameless_sidebar_split_scroll_and_order(self):
+        # True frameless window with custom draggable title bar
+        self.assertTrue(bool(self.window.windowFlags() & gui.Qt.WindowType.FramelessWindowHint))
+        self.assertEqual(self.window.title_bar.height(), 40)
+
+        # Sidebar collapses to narrow top nav below 680px and restores at >= 680px
+        self.window.show()
+        self.window.resize(480, 560)
+        self.app.processEvents()
+        self.assertTrue(self.window._is_sidebar_collapsed)
+        self.assertFalse(self.window.sidebar_rail.isVisible())
+        self.assertTrue(self.window.narrow_nav_bar.isVisible())
+
+        self.window.resize(1080, 680)
+        self.app.processEvents()
+        self.assertFalse(self.window._is_sidebar_collapsed)
+        self.assertTrue(self.window.sidebar_rail.isVisible())
+        self.assertFalse(self.window.narrow_nav_bar.isVisible())
+
+        # Fetched video activates 2-col split-scroll at 1080x680 with Subtitle section BEFORE Clip range
+        info = {
+            "id": "splitTest1",
+            "title": "Split Scroll Studio Verification",
+            "uploader": "Creator",
+            "duration": 240,
+            "subtitles": {"en": [{"ext": "srt", "name": "English"}]},
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "h264", "acodec": "aac", "filesize": 1000},
+            ],
+        }
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.app.processEvents()
+
+        self.assertTrue(self.window._split_2col)
+        self.assertEqual(
+            self.window.scroll_area.verticalScrollBarPolicy(),
+            gui.Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        )
+        self.assertEqual(
+            self.window.options_scroll.verticalScrollBarPolicy(),
+            gui.Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        )
+        fmt_lay = self.window.format_section.layout()
+        idx_list = fmt_lay.indexOf(self.window.format_list)
+        idx_sub = fmt_lay.indexOf(self.window.subtitle_section)
+        idx_clip = fmt_lay.indexOf(self.window.clip_section)
+        self.assertLess(idx_list, idx_sub)
+        self.assertLess(idx_sub, idx_clip)
+
+        # Progress updates drive the inline sidebar transfer card
+        self.window.set_state("downloading")
+        self.window.on_progress(500, 1000, 1024, 2)
+        self.assertFalse(self.window.sidebar_transfer_card.isHidden())
+        self.assertEqual(self.window.sidebar_transfer_pct.text(), "50%")
+        self.window.on_progress_done()
+        self.assertTrue(self.window.sidebar_transfer_card.isHidden())
+
+        # Accent CSS injection reflects persisted preset
+        qss_teal = theme.build_qt_stylesheet("dark", accent="teal")
+        self.assertIn(theme.ACCENT_PRESETS["teal"]["hex"], qss_teal)
+        qss_default = theme.build_qt_stylesheet("dark")
+        self.assertIn(theme.ACCENT_PRESETS["red"]["hex"], qss_default)
+
 
     def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):
         info = {

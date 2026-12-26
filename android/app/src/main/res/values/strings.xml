@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Zardit</string>
+    <string name="quick_download_label">Quick download</string>
 </resources>

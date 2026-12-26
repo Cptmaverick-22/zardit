@@ -10,6 +10,7 @@ _DATAS = [
     (ICON_PATH, "assets"),
     (str(ROOT / "assets" / "zardit.png"), "assets"),
     (str(ROOT / "assets" / "zardit.svg"), "assets"),
+    (str(ROOT / "assets" / "fonts"), "assets/fonts"),
     (str(ROOT / "LICENSE"), "."),
 ]
 if (ROOT / "build_info.json").is_file():
@@ -42,6 +43,8 @@ a = Analysis(
         "theme",
         "updater",
         "yt_dlp",
+        "mutagen",
+        "mutagen.mp4",
         "rich",
     ],
     hookspath=[],

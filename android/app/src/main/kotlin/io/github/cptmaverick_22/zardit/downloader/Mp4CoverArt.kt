@@ -212,8 +212,16 @@ internal object Mp4CoverArt {
         coverBytes: ByteArray,
         imageTypeCode: Int,
     ): ByteArray? {
-        val metaChildren = if (existingMeta != null && existingMeta.size >= 12) {
-            parseChildBoxes(existingMeta, 12, existingMeta.size) ?: return null
+        val metaChildren = if (existingMeta != null) {
+            when {
+                existingMeta.size >= 12 ->
+                    parseChildBoxes(existingMeta, 12, existingMeta.size)
+                        ?: parseChildBoxes(existingMeta, 8, existingMeta.size)
+                        ?: emptyList()
+                existingMeta.size >= 8 ->
+                    parseChildBoxes(existingMeta, 8, existingMeta.size) ?: emptyList()
+                else -> emptyList()
+            }
         } else {
             emptyList()
         }

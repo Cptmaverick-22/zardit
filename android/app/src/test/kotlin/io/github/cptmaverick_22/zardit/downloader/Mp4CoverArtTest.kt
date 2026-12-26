@@ -117,6 +117,34 @@ class Mp4CoverArtTest {
         }
     }
 
+    @Test
+    fun embedCover_quickTimeMetaWithoutFullBoxHeader_writesValidCovr() {
+        val dir = createTempDirCompat("mp4_covr_qt_meta")
+        try {
+            val mp4 = File(dir, "qt_meta.mp4")
+            val mdatPayload = "QT_META_PAYLOAD".toByteArray(StandardCharsets.US_ASCII)
+            val qtMeta = box("meta", box("hdlr", ByteArray(16)))
+            val udta = box("udta", qtMeta)
+            val stcoBuf = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN).apply {
+                putInt(0)
+                putInt(1)
+                putInt(28)
+            }.array()
+            val trak = box("trak", box("mdia", box("minf", box("stbl", box("stco", stcoBuf)))))
+            val moov = box("moov", trak + udta)
+            mp4.writeBytes(box("ftyp", ByteArray(12)) + box("mdat", mdatPayload) + moov)
+
+            val jpegCover = File(dir, "thumb.jpg")
+            val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(84) { 0x42 }
+            jpegCover.writeBytes(jpegBytes)
+
+            assertTrue(Mp4CoverArt.embedCover(mp4, jpegCover))
+            assertArrayEquals(jpegBytes, extractCovrData(mp4.readBytes()))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun createTempDirCompat(prefix: String): File =
         java.nio.file.Files.createTempDirectory(prefix).toFile()
 

@@ -1,10 +1,13 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.cptmaverick_22.zardit.QuickDownloadActivity
 import io.github.cptmaverick_22.zardit.ZarditApp
 import io.github.cptmaverick_22.zardit.data.DiagnosticLog
 import io.github.cptmaverick_22.zardit.data.FacebookAuth
@@ -25,6 +28,7 @@ import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonAvailability
 import io.github.cptmaverick_22.zardit.downloader.FfmpegAddonManager
 import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.MediaPreview
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadMode
 import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.SubtitleDelivery
 import io.github.cptmaverick_22.zardit.downloader.SubtitleSelection
@@ -58,6 +62,14 @@ data class MainUiState(
     val wifiOnlyDownloads: Boolean = false,
     val fragmentConcurrency: Int = ZarditPrefs.DEFAULT_FRAGMENT_CONCURRENCY,
     val multiRangeDownloadEnabled: Boolean = true,
+    val quickDownloadEnabled: Boolean = true,
+    val quickDownloadAskBefore: Boolean = false,
+    val quickDownloadMode: QuickDownloadMode = QuickDownloadMode.VIDEO,
+    val quickDownloadVideoHeight: Int = 1080,
+    val quickDownloadAudioId: String = "orig_m4a",
+    val quickDownloadImageFormat: ImageFormat = ImageFormat.ORIGINAL,
+    val quickDownloadSubtitles: Boolean = false,
+    val quickDownloadSaveThumbnail: Boolean = true,
     val folderDisplayName: String = "Downloads/Zardit",
     val hasCustomFolder: Boolean = false,
     val isFetching: Boolean = false,
@@ -133,6 +145,14 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             wifiOnlyDownloads = prefs.isWifiOnlyDownloadsEnabled(),
             fragmentConcurrency = prefs.getFragmentConcurrency(),
             multiRangeDownloadEnabled = prefs.isMultiRangeDownloadEnabled(),
+            quickDownloadEnabled = prefs.isQuickDownloadEnabled(),
+            quickDownloadAskBefore = prefs.isQuickDownloadAskBefore(),
+            quickDownloadMode = prefs.getQuickDownloadMode(),
+            quickDownloadVideoHeight = prefs.getQuickDownloadVideoHeight(),
+            quickDownloadAudioId = prefs.getQuickDownloadAudioId(),
+            quickDownloadImageFormat = prefs.getQuickDownloadImageFormat(),
+            quickDownloadSubtitles = prefs.isQuickDownloadSubtitlesEnabled(),
+            quickDownloadSaveThumbnail = prefs.isQuickDownloadSaveThumbnailEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
             autoCheckUpdates = prefs.isAppUpdateAutoCheckEnabled(),
@@ -281,6 +301,54 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setMultiRangeDownloadEnabled(enabled: Boolean) {
         prefs.setMultiRangeDownloadEnabled(enabled)
         _uiState.update { it.copy(multiRangeDownloadEnabled = enabled) }
+    }
+
+    fun setQuickDownloadEnabled(enabled: Boolean) {
+        prefs.setQuickDownloadEnabled(enabled)
+        runCatching {
+            val component = ComponentName(app, QuickDownloadActivity::class.java)
+            app.packageManager.setComponentEnabledSetting(
+                component,
+                if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+        _uiState.update { it.copy(quickDownloadEnabled = enabled) }
+    }
+
+    fun setQuickDownloadAskBefore(enabled: Boolean) {
+        prefs.setQuickDownloadAskBefore(enabled)
+        _uiState.update { it.copy(quickDownloadAskBefore = enabled) }
+    }
+
+    fun setQuickDownloadMode(mode: QuickDownloadMode) {
+        prefs.setQuickDownloadMode(mode)
+        _uiState.update { it.copy(quickDownloadMode = mode) }
+    }
+
+    fun setQuickDownloadVideoHeight(height: Int) {
+        prefs.setQuickDownloadVideoHeight(height)
+        _uiState.update { it.copy(quickDownloadVideoHeight = height) }
+    }
+
+    fun setQuickDownloadAudioId(audioId: String) {
+        prefs.setQuickDownloadAudioId(audioId)
+        _uiState.update { it.copy(quickDownloadAudioId = audioId) }
+    }
+
+    fun setQuickDownloadImageFormat(format: ImageFormat) {
+        prefs.setQuickDownloadImageFormat(format)
+        _uiState.update { it.copy(quickDownloadImageFormat = format) }
+    }
+
+    fun setQuickDownloadSubtitles(enabled: Boolean) {
+        prefs.setQuickDownloadSubtitlesEnabled(enabled)
+        _uiState.update { it.copy(quickDownloadSubtitles = enabled) }
+    }
+
+    fun setQuickDownloadSaveThumbnail(enabled: Boolean) {
+        prefs.setQuickDownloadSaveThumbnailEnabled(enabled)
+        _uiState.update { it.copy(quickDownloadSaveThumbnail = enabled) }
     }
 
     fun onFolderPicked(uri: Uri?) {
@@ -838,6 +906,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     checkDuplicateSelection()
                 }
                 .onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
                     _uiState.update {
                         it.copy(
                             isFetching = false,
@@ -846,6 +915,18 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                         )
                     }
                 }
+        }
+    }
+
+    fun cancelFetch() {
+        fetchJob?.cancel()
+        fetchJob = null
+        ZarditEngine.cancel(ZarditEngine.FETCH_PROCESS_ID)
+        _uiState.update {
+            it.copy(
+                isFetching = false,
+                fetchStatusText = null,
+            )
         }
     }
 

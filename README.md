@@ -226,7 +226,7 @@ python zardit_app.py
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v1.9.0 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v2.0.0 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │

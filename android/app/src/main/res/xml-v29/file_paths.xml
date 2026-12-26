@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="app_updates"
+        path="app_updates/" />
+    <cache-path
+        name="ffmpeg_addon_updates"
+        path="ffmpeg_addon_updates/" />
+    <cache-path
+        name="ffmpeg_ipc"
+        path="ffmpeg_ipc/" />
+</paths>

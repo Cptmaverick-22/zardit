@@ -1690,6 +1690,86 @@ def _preserve_mp4_cover_art(src_path, dest_path):
     return _write_mp4_cover_art(dest_path, covr)
 
 
+def _extract_info_thumbnail_url(info):
+    if not isinstance(info, dict):
+        return None
+    direct = info.get("thumbnail")
+    if isinstance(direct, str) and validate_url(direct.strip()):
+        return direct.strip()
+    thumbs = info.get("thumbnails")
+    if isinstance(thumbs, list):
+        for item in reversed(thumbs):
+            if isinstance(item, dict):
+                u = item.get("url")
+                if isinstance(u, str) and validate_url(u.strip()):
+                    return u.strip()
+    return None
+
+
+def _ensure_mp4_cover_art_from_info(media_path, info):
+    """Fallback MP4/M4A cover-art embedder when yt-dlp skipped or lacked pre-existing tags."""
+
+    if not media_path or not Path(media_path).is_file():
+        return False
+    path = Path(media_path)
+    if path.suffix.lower() not in (".mp4", ".m4a", ".m4v", ".mov") or path.stat().st_size < 64:
+        return False
+    if _read_mp4_cover_art(path) is not None:
+        return True
+    thumb_url = _extract_info_thumbnail_url(info)
+    if not thumb_url:
+        return False
+
+    try:
+        from mutagen.mp4 import MP4Cover
+
+        req = urllib.request.Request(
+            thumb_url,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with _safe_open(req, timeout=10) as resp:
+            raw = resp.read(8 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            return False
+
+        cover_bytes = None
+        image_fmt = None
+        if raw.startswith(b"\xff\xd8\xff"):
+            cover_bytes = raw
+            image_fmt = MP4Cover.FORMAT_JPEG
+        elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            cover_bytes = raw
+            image_fmt = MP4Cover.FORMAT_PNG
+        else:
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                with tempfile.TemporaryDirectory(prefix=".zardit_covr_") as tmp_dir:
+                    raw_path = Path(tmp_dir) / "thumb.img"
+                    jpg_path = Path(tmp_dir) / "thumb.jpg"
+                    raw_path.write_bytes(raw)
+                    proc = subprocess.run(
+                        [
+                            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", str(raw_path), "-frames:v", "1", str(jpg_path),
+                        ],
+                        capture_output=True,
+                        check=False,
+                        **_subprocess_creation_flags(),
+                    )
+                    if proc.returncode == 0 and jpg_path.is_file() and jpg_path.stat().st_size > 64:
+                        jpg_data = jpg_path.read_bytes()
+                        if jpg_data.startswith(b"\xff\xd8\xff"):
+                            cover_bytes = jpg_data
+                            image_fmt = MP4Cover.FORMAT_JPEG
+
+        if not cover_bytes or image_fmt is None:
+            return False
+        return _write_mp4_cover_art(path, [MP4Cover(cover_bytes, imageformat=image_fmt)])
+    except Exception:
+        log.debug("Fallback MP4 cover-art embedding failed for %s", media_path, exc_info=True)
+        return False
+
+
 def _run_with_retries(
     options, url, reporter, cancel, info=None, reuse_info_on_429=False
 ):
@@ -2525,6 +2605,9 @@ def _download(
             saved_file = find_existing_download(
                 folder, video_id, plan["extension"], tag.strip("[]")
             ) or find_existing_download(folder, video_id, plan["extension"])
+
+        if saved_file is not None and kind in ("video", "audio"):
+            _ensure_mp4_cover_art_from_info(saved_file, info)
 
         saved_paths = []
         sub_errors = []

@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.DockStyle
+import io.github.cptmaverick_22.zardit.downloader.ImageFormat
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadConfig
+import io.github.cptmaverick_22.zardit.downloader.QuickDownloadMode
 import io.github.cptmaverick_22.zardit.downloader.SavedSelectionEntry
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditParser
@@ -78,6 +81,74 @@ class ZarditPrefs(context: Context) {
     fun setMultiRangeDownloadEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_MULTI_RANGE_DOWNLOAD, enabled).apply()
     }
+
+    fun isQuickDownloadEnabled(): Boolean = prefs.getBoolean(KEY_QUICK_DL_ENABLED, true)
+
+    fun setQuickDownloadEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUICK_DL_ENABLED, enabled).apply()
+    }
+
+    fun isQuickDownloadAskBefore(): Boolean = prefs.getBoolean(KEY_QUICK_DL_ASK_BEFORE, false)
+
+    fun setQuickDownloadAskBefore(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUICK_DL_ASK_BEFORE, enabled).apply()
+    }
+
+    fun getQuickDownloadMode(): QuickDownloadMode {
+        val raw = prefs.getString(KEY_QUICK_DL_MODE, QuickDownloadMode.VIDEO.name)
+        return runCatching { QuickDownloadMode.valueOf(raw ?: QuickDownloadMode.VIDEO.name) }
+            .getOrDefault(QuickDownloadMode.VIDEO)
+    }
+
+    fun setQuickDownloadMode(mode: QuickDownloadMode) {
+        prefs.edit().putString(KEY_QUICK_DL_MODE, mode.name).apply()
+    }
+
+    fun getQuickDownloadVideoHeight(): Int =
+        prefs.getInt(KEY_QUICK_DL_VIDEO_HEIGHT, getDefaultVideoQuality())
+
+    fun setQuickDownloadVideoHeight(height: Int) {
+        prefs.edit().putInt(KEY_QUICK_DL_VIDEO_HEIGHT, height).apply()
+    }
+
+    fun getQuickDownloadAudioId(): String =
+        prefs.getString(KEY_QUICK_DL_AUDIO_ID, getDefaultAudioId()) ?: getDefaultAudioId()
+
+    fun setQuickDownloadAudioId(audioId: String) {
+        val clean = audioId.trim().ifEmpty { "orig_m4a" }
+        prefs.edit().putString(KEY_QUICK_DL_AUDIO_ID, clean).apply()
+    }
+
+    fun getQuickDownloadImageFormat(): ImageFormat {
+        val raw = prefs.getString(KEY_QUICK_DL_IMAGE_FORMAT, ImageFormat.ORIGINAL.name)
+        return runCatching { ImageFormat.valueOf(raw ?: ImageFormat.ORIGINAL.name) }
+            .getOrDefault(ImageFormat.ORIGINAL)
+    }
+
+    fun setQuickDownloadImageFormat(format: ImageFormat) {
+        prefs.edit().putString(KEY_QUICK_DL_IMAGE_FORMAT, format.name).apply()
+    }
+
+    fun isQuickDownloadSubtitlesEnabled(): Boolean = prefs.getBoolean(KEY_QUICK_DL_SUBTITLES, false)
+
+    fun setQuickDownloadSubtitlesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUICK_DL_SUBTITLES, enabled).apply()
+    }
+
+    fun isQuickDownloadSaveThumbnailEnabled(): Boolean = prefs.getBoolean(KEY_QUICK_DL_SAVE_THUMB, true)
+
+    fun setQuickDownloadSaveThumbnailEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUICK_DL_SAVE_THUMB, enabled).apply()
+    }
+
+    fun getQuickDownloadConfig(): QuickDownloadConfig = QuickDownloadConfig(
+        mode = getQuickDownloadMode(),
+        videoHeight = getQuickDownloadVideoHeight(),
+        audioId = getQuickDownloadAudioId(),
+        imageFormat = getQuickDownloadImageFormat(),
+        includeSubtitles = isQuickDownloadSubtitlesEnabled(),
+        saveThumbnail = isQuickDownloadSaveThumbnailEnabled(),
+    )
 
     fun getTreeUri(): Uri? {
         val raw = prefs.getString(KEY_TREE_URI, null) ?: return null
@@ -171,6 +242,14 @@ class ZarditPrefs(context: Context) {
         private const val KEY_PLAYLIST_SELECTIONS = "playlist_selections"
         private const val KEY_FRAGMENT_CONCURRENCY = "fragment_concurrency"
         private const val KEY_MULTI_RANGE_DOWNLOAD = "multi_range_download"
+        private const val KEY_QUICK_DL_ENABLED = "quick_dl_enabled"
+        private const val KEY_QUICK_DL_ASK_BEFORE = "quick_dl_ask_before"
+        private const val KEY_QUICK_DL_MODE = "quick_dl_mode"
+        private const val KEY_QUICK_DL_VIDEO_HEIGHT = "quick_dl_video_height"
+        private const val KEY_QUICK_DL_AUDIO_ID = "quick_dl_audio_id"
+        private const val KEY_QUICK_DL_IMAGE_FORMAT = "quick_dl_image_format"
+        private const val KEY_QUICK_DL_SUBTITLES = "quick_dl_subtitles"
+        private const val KEY_QUICK_DL_SAVE_THUMB = "quick_dl_save_thumbnail"
         const val MIN_FRAGMENT_CONCURRENCY = 2
         const val DEFAULT_FRAGMENT_CONCURRENCY = 4
         const val MAX_FRAGMENT_CONCURRENCY = 6

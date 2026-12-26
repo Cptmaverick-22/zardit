@@ -1,14 +1,122 @@
 package io.github.cptmaverick_22.zardit.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
+
+val ZarditMotionEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+object ZarditMotion {
+    const val TAB_FADE_MS = 180
+    const val CARD_REVEAL_MS = 240
+    const val SHEET_SLIDE_MS = 280
+    const val DIALOG_SCALE_MS = 220
+    const val DOCK_MORPH_MS = 240
+    const val SHIMMER_MS = 1450
+}
+
+@Immutable
+data class ZarditExtendedColors(
+    val isDark: Boolean,
+    val bg: Color,
+    val surface: Color,
+    val surface2: Color,
+    val surface3: Color,
+    val border: Color,
+    val borderStrong: Color,
+    val text: Color,
+    val textSecondary: Color,
+    val textTertiary: Color,
+    val scrim: Color,
+    val activePill: Color,
+    val shimmerA: Color,
+    val shimmerB: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val accentBorder: Color,
+    val onAccent: Color,
+    val success: Color,
+    val warning: Color,
+    val error: Color,
+)
+
+private fun buildExtendedColors(
+    darkTheme: Boolean,
+    accentColor: AccentColor,
+): ZarditExtendedColors {
+    val palette = accentPaletteFor(accentColor)
+    return if (darkTheme) {
+        ZarditExtendedColors(
+            isDark = true,
+            bg = DarkBackground,
+            surface = DarkSurface,
+            surface2 = DarkSurfaceVariant,
+            surface3 = DarkSurfaceContainerHighest,
+            border = DarkOutline,
+            borderStrong = DarkBorderStrong,
+            text = DarkTextPrimary,
+            textSecondary = DarkTextSecondary,
+            textTertiary = DarkTextTertiary,
+            scrim = DarkScrim,
+            activePill = DarkActivePill,
+            shimmerA = DarkShimmerA,
+            shimmerB = DarkShimmerB,
+            accent = palette.darkPrimary,
+            accentSoft = palette.darkSoft,
+            accentBorder = palette.border,
+            onAccent = palette.darkOnPrimary,
+            success = ZarditSuccess,
+            warning = ZarditWarning,
+            error = ZarditError,
+        )
+    } else {
+        ZarditExtendedColors(
+            isDark = false,
+            bg = LightBackground,
+            surface = LightSurface,
+            surface2 = LightSurfaceVariant,
+            surface3 = LightSurfaceContainerHighest,
+            border = LightOutline,
+            borderStrong = LightBorderStrong,
+            text = LightTextPrimary,
+            textSecondary = LightTextSecondary,
+            textTertiary = LightTextTertiary,
+            scrim = LightScrim,
+            activePill = LightActivePill,
+            shimmerA = LightShimmerA,
+            shimmerB = LightShimmerB,
+            accent = palette.lightPrimary,
+            accentSoft = palette.lightSoft,
+            accentBorder = palette.border,
+            onAccent = palette.lightOnPrimary,
+            success = ZarditSuccess,
+            warning = ZarditWarning,
+            error = ZarditError,
+        )
+    }
+}
+
+val LocalZarditColors = staticCompositionLocalOf {
+    buildExtendedColors(darkTheme = true, accentColor = AccentColor.RED)
+}
+
+object ZarditThemeTokens {
+    val colors: ZarditExtendedColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalZarditColors.current
+}
 
 internal fun buildZarditColorScheme(
     darkTheme: Boolean,
@@ -21,7 +129,7 @@ internal fun buildZarditColorScheme(
             onPrimary = palette.darkOnPrimary,
             primaryContainer = palette.darkPrimaryContainer,
             onPrimaryContainer = palette.darkOnPrimaryContainer,
-            secondary = Color(0xFF8B95A8),
+            secondary = DarkTextSecondary,
             secondaryContainer = palette.darkPrimaryContainer,
             onSecondaryContainer = palette.darkOnPrimaryContainer,
             tertiary = palette.darkPrimary,
@@ -38,6 +146,9 @@ internal fun buildZarditColorScheme(
             surfaceContainerHighest = DarkSurfaceContainerHighest,
             surfaceTint = Color.Transparent,
             outline = DarkOutline,
+            outlineVariant = DarkBorderStrong,
+            error = ZarditError,
+            onError = Color.White,
         )
     } else {
         lightColorScheme(
@@ -45,7 +156,7 @@ internal fun buildZarditColorScheme(
             onPrimary = palette.lightOnPrimary,
             primaryContainer = palette.lightPrimaryContainer,
             onPrimaryContainer = palette.lightOnPrimaryContainer,
-            secondary = Color(0xFF4B5563),
+            secondary = LightTextSecondary,
             secondaryContainer = palette.lightPrimaryContainer,
             onSecondaryContainer = palette.lightOnPrimaryContainer,
             tertiary = palette.lightPrimary,
@@ -62,6 +173,9 @@ internal fun buildZarditColorScheme(
             surfaceContainerHighest = LightSurfaceContainerHighest,
             surfaceTint = Color.Transparent,
             outline = LightOutline,
+            outlineVariant = LightBorderStrong,
+            error = ZarditError,
+            onError = Color.White,
         )
     }
 }
@@ -81,10 +195,13 @@ fun ZarditTheme(
 ) {
     val darkTheme = resolveDarkTheme(themeMode)
     val colorScheme = buildZarditColorScheme(darkTheme = darkTheme, accentColor = accentColor)
+    val extendedColors = buildExtendedColors(darkTheme = darkTheme, accentColor = accentColor)
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalZarditColors provides extendedColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content,
+        )
+    }
 }

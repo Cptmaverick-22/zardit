@@ -25,8 +25,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object ZarditEngine {
+    const val FETCH_PROCESS_ID = "zardit_fetch"
     private const val INFO_JSON_CACHE_TTL_MS = 15 * 60_000L
     private const val INFO_JSON_CACHE_MAX_FILES = 16
+    private const val INFO_JSON_MEM_MAX = 8
+
+    private data class CachedInfoEntry(
+        val json: JSONObject,
+        val cachedAtMs: Long,
+    )
+
+    private val infoMemoryCache: MutableMap<String, CachedInfoEntry> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedInfoEntry>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, CachedInfoEntry>?): Boolean =
+                size > INFO_JSON_MEM_MAX
+        },
+    )
 
     val defaultAudioOptions = listOf(
         AudioOption("orig_m4a", "Best Audio", "M4A / AAC · Native quality", null, isOriginal = true),
@@ -242,18 +256,17 @@ object ZarditEngine {
                 if (raw > 0L) raw else if (durationSec > 0 && tbr > 0) (durationSec * tbr * 1000.0 / 8.0).toLong() else 0L
             } ?: 0L
 
-        if (bestAudioSize <= 0L) {
-            val audioUrl = formatList
+        val pendingAudioProbeUrl = if (bestAudioSize <= 0L) {
+            formatList
                 .filter { f ->
                     jsonSafeString(f, "vcodec") == "none" &&
                         jsonSafeString(f, "acodec").let { it.isNotEmpty() && it != "none" } &&
                         jsonSafeString(f, "url").isNotEmpty()
                 }
                 .maxByOrNull { f -> if (jsonSafeString(f, "ext").equals("m4a", ignoreCase = true)) 1 else 0 }
-                ?.let { jsonSafeString(it, "url") }
-            if (!audioUrl.isNullOrBlank()) {
-                bestAudioSize = MediaTransfer.probeUrlSize(audioUrl) ?: 0L
-            }
+                ?.let { jsonSafeString(it, "url").takeIf { u -> u.startsWith("http") } }
+        } else {
+            null
         }
 
         val heightBuckets = listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)
@@ -329,17 +342,24 @@ object ZarditEngine {
             }
         }
 
-        // Batch-probe sizes only for winning tier formats missing metadata sizes
+        // Batch-probe sizes in a single parallel pass (audio + winning tier formats missing metadata sizes)
         val tierOptions = bestByTier.values
             .map { it.second }
             .sortedByDescending { it.height }
-        val tierUrlsToProbe = tierOptions
-            .filter { it.approxSizeBytes == null && it.formatId != null }
-            .mapNotNull { formatUrlsById[it.formatId]?.takeIf { u -> u.startsWith("http") } }
+        val tierUrlsToProbe = buildList {
+            if (!pendingAudioProbeUrl.isNullOrBlank()) add(pendingAudioProbeUrl)
+            tierOptions
+                .filter { it.approxSizeBytes == null && it.formatId != null }
+                .mapNotNull { formatUrlsById[it.formatId]?.takeIf { u -> u.startsWith("http") } }
+                .forEach { add(it) }
+        }
         val tierProbedSizes = if (tierUrlsToProbe.isNotEmpty()) {
             MediaTransfer.probeUrlSizesBatch(tierUrlsToProbe)
         } else {
             emptyMap()
+        }
+        if (bestAudioSize <= 0L && !pendingAudioProbeUrl.isNullOrBlank()) {
+            bestAudioSize = tierProbedSizes[pendingAudioProbeUrl] ?: 0L
         }
         var videoOptions = tierOptions.map { opt ->
             if (opt.approxSizeBytes != null || opt.formatId == null) {
@@ -652,25 +672,47 @@ object ZarditEngine {
         }
     }
 
+    private fun infoCacheKey(url: String): String =
+        ZarditParser.selectionUrlKey(url).ifBlank { url.trim() }
+
     private fun fetchYtDlpJson(url: String, context: Context? = null): JSONObject {
+        val memKey = infoCacheKey(url)
+        infoMemoryCache[memKey]?.let { entry ->
+            val ageMs = System.currentTimeMillis() - entry.cachedAtMs
+            if (ageMs in 0L..INFO_JSON_CACHE_TTL_MS) {
+                DiagnosticLog.log("InfoCache", "Reused in-memory metadata JSON for $url")
+                return entry.json
+            }
+            infoMemoryCache.remove(memKey)
+        }
         loadCachedYtDlpJson(context, url)?.let { cachedFile ->
             val cachedObj = runCatching { JSONObject(cachedFile.readText(Charsets.UTF_8)) }.getOrNull()
             if (cachedObj != null) {
+                infoMemoryCache[memKey] = CachedInfoEntry(cachedObj, cachedFile.lastModified())
                 DiagnosticLog.log("InfoCache", "Reused cached metadata JSON for $url")
                 return cachedObj
             }
             runCatching { cachedFile.delete() }
         }
+        MediaTransfer.clearCancelled(FETCH_PROCESS_ID)
         val req = YoutubeDLRequest(url).apply {
             addOption("--dump-json")
+            addOption("--no-warnings")
+            addOption("--skip-download")
+            addOption("--no-check-formats")
+            if (!isPlaylistUrl(url)) {
+                addOption("--no-playlist")
+            }
         }
-        val out = YoutubeDL.getInstance().execute(req, null, null).out
+        val out = YoutubeDL.getInstance().execute(req, FETCH_PROCESS_ID, null).out
         val line = out.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.startsWith("{") }
             ?: throw IllegalStateException("No media metadata returned.")
+        val parsed = JSONObject(line)
+        infoMemoryCache[memKey] = CachedInfoEntry(parsed, System.currentTimeMillis())
         rememberYtDlpJson(context, url, line)
-        return JSONObject(line)
+        return parsed
     }
 
     private fun extractSubtitleTracksFromJson(json: JSONObject): List<SubtitleTrack> {
@@ -1244,11 +1286,13 @@ object ZarditEngine {
     }
 
     private fun fetchPlaylistPreview(url: String): MediaPreview? = runCatching {
+        MediaTransfer.clearCancelled(FETCH_PROCESS_ID)
         val request = YoutubeDLRequest(url).apply {
             addOption("--flat-playlist")
             addOption("--dump-single-json")
+            addOption("--no-warnings")
         }
-        val response = YoutubeDL.getInstance().execute(request, null, null)
+        val response = YoutubeDL.getInstance().execute(request, FETCH_PROCESS_ID, null)
         val json = JSONObject(response.out)
         val entriesArr = json.optJSONArray("entries") ?: return@runCatching null
         if (entriesArr.length() == 0) return@runCatching null
@@ -1470,9 +1514,13 @@ object ZarditEngine {
                 if (ext in setOf("mp4", "m4a", "m4v", "mov") && !coverUrl.isNullOrBlank()) {
                     runCatching {
                         val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl)
-                        if (coverFile != null) {
-                            Mp4CoverArt.embedCover(targetFile, coverFile)
+                        if (coverFile == null) {
+                            DiagnosticLog.log("CoverArt", "Cover download/decode skipped for ${targetFile.name}")
+                        } else if (!Mp4CoverArt.embedCover(targetFile, coverFile)) {
+                            DiagnosticLog.log("CoverArt", "MP4 covr embed skipped for ${targetFile.name}")
                         }
+                    }.onFailure { err ->
+                        DiagnosticLog.log("CoverArt", "Cover embed error: ${err.message ?: err::class.java.simpleName}")
                     }
                 }
                 return MediaTransfer.saveOutputFile(context, targetFile, mode, treeUri)
@@ -1976,29 +2024,132 @@ object ZarditEngine {
             val vidTemp = File(workDir, "video_only.mp4")
             val audTemp = File(workDir, "audio_only.m4a")
             var boundaryError: IllegalArgumentException? = null
-            val muxedResult = runCatching {
-                runBuiltRequest {
-                    YoutubeDLRequest(url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        if (!formatId.isNullOrBlank()) {
-                            addOption("-f", formatId)
-                        } else {
-                            addOption("-f", "bestvideo[ext=mp4]/bestvideo")
-                            addOption("-S", "res:$h,proto,vcodec:h264")
-                        }
-                        addOption("-o", vidTemp.absolutePath)
+            val vidProcId = "${processId}_v"
+            val audProcId = "${processId}_a"
+            val progressLock = Any()
+            var vidPct = 0f
+            var audPct = 0f
+            val siblingAborted = AtomicBoolean(false)
+            val firstStreamErr = AtomicReference<Throwable?>(null)
+            fun emitMuxProgress() {
+                val totalPct = (vidPct * 0.78f + audPct * 0.16f).coerceIn(0f, 94f)
+                onProgress(totalPct, ZarditFlavor.formatProgressLine("", totalPct))
+            }
+            fun runStreamWithCache(childProcId: String, buildReq: () -> YoutubeDLRequest, onPct: (Float) -> Unit) {
+                if (siblingAborted.get() || MediaTransfer.isCancelled(processId)) {
+                    throw CancellationException("Download cancelled.")
+                }
+                MediaTransfer.clearCancelled(childProcId)
+                val cb: (Float, Long, String) -> Unit = { progress, _, _ ->
+                    if (siblingAborted.get() || MediaTransfer.isCancelled(processId)) {
+                        throw CancellationException("Download cancelled.")
                     }
+                    if (progress >= 0f) {
+                        onPct(progress.coerceIn(0f, 100f))
+                    }
+                }
+                val cachedJson = loadCachedYtDlpJson(context, url)
+                if (cachedJson != null) {
+                    val cachedOutcome = runCatching {
+                        val req = buildReq().apply {
+                            addOption("--load-info-json", cachedJson.absolutePath)
+                        }
+                        SubtitleDownloader.executeYtDlpRequest(
+                            context = context,
+                            url = url,
+                            req = req,
+                            processId = childProcId,
+                            useInstagramCookies = useInstagramCookies,
+                            fastTransfer = true,
+                            progressCallback = cb,
+                        )
+                    }
+                    if (cachedOutcome.isSuccess) return
+                    val err = cachedOutcome.exceptionOrNull()
+                    if (err is CancellationException || siblingAborted.get() || MediaTransfer.isCancelled(processId)) {
+                        throw (err ?: CancellationException("Download cancelled."))
+                    }
+                    DiagnosticLog.log("InfoCache", "Cached stream download retry without cache: ${err?.message}")
+                }
+                SubtitleDownloader.executeYtDlpRequest(
+                    context = context,
+                    url = url,
+                    req = buildReq(),
+                    processId = childProcId,
+                    useInstagramCookies = useInstagramCookies,
+                    fastTransfer = true,
+                    progressCallback = cb,
+                )
+            }
+            val muxedResult = runCatching {
+                val pool = Executors.newFixedThreadPool(2)
+                try {
+                    val vFut = pool.submit {
+                        try {
+                            runStreamWithCache(
+                                childProcId = vidProcId,
+                                buildReq = {
+                                    YoutubeDLRequest(url).apply {
+                                        addOption("--no-playlist")
+                                        addOption("--no-mtime")
+                                        if (!formatId.isNullOrBlank()) {
+                                            addOption("-f", formatId)
+                                        } else {
+                                            addOption("-f", "bestvideo[ext=mp4]/bestvideo")
+                                            addOption("-S", "res:$h,proto,vcodec:h264")
+                                        }
+                                        addOption("-o", vidTemp.absolutePath)
+                                    }
+                                },
+                                onPct = { pct ->
+                                    synchronized(progressLock) {
+                                        vidPct = pct
+                                        emitMuxProgress()
+                                    }
+                                },
+                            )
+                        } catch (t: Throwable) {
+                            siblingAborted.set(true)
+                            firstStreamErr.compareAndSet(null, t)
+                            cancel(audProcId)
+                            throw t
+                        }
+                    }
+                    val aFut = pool.submit {
+                        try {
+                            runStreamWithCache(
+                                childProcId = audProcId,
+                                buildReq = {
+                                    YoutubeDLRequest(url).apply {
+                                        addOption("--no-playlist")
+                                        addOption("--no-mtime")
+                                        addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+                                        addOption("-o", audTemp.absolutePath)
+                                    }
+                                },
+                                onPct = { pct ->
+                                    synchronized(progressLock) {
+                                        audPct = pct
+                                        emitMuxProgress()
+                                    }
+                                },
+                            )
+                        } catch (t: Throwable) {
+                            siblingAborted.set(true)
+                            firstStreamErr.compareAndSet(null, t)
+                            cancel(vidProcId)
+                            throw t
+                        }
+                    }
+                    runCatching { vFut.get() }.onFailure { firstStreamErr.compareAndSet(null, it.cause ?: it) }
+                    runCatching { aFut.get() }.onFailure { firstStreamErr.compareAndSet(null, it.cause ?: it) }
+                } finally {
+                    pool.shutdownNow()
+                    MediaTransfer.clearCancelled(vidProcId)
+                    MediaTransfer.clearCancelled(audProcId)
                 }
 
-                runBuiltRequest {
-                    YoutubeDLRequest(url).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-mtime")
-                        addOption("-f", "bestaudio[ext=m4a]/bestaudio")
-                        addOption("-o", audTemp.absolutePath)
-                    }
-                }
+                firstStreamErr.get()?.let { throw it }
 
                 if (vidTemp.isFile && vidTemp.length() > 1024L && audTemp.isFile && audTemp.length() > 1024L) {
                     onProgress(95f, ZarditFlavor.formatProgressLine("ffmpeg", 95f))
@@ -2012,6 +2163,8 @@ object ZarditEngine {
             }.onFailure { err ->
                 if (err is IllegalArgumentException) {
                     boundaryError = err
+                } else if (err is CancellationException || MediaTransfer.isCancelled(processId)) {
+                    throw err
                 } else {
                     DiagnosticLog.log("MuxErr", err.message ?: err::class.java.simpleName)
                 }
@@ -2058,7 +2211,11 @@ object ZarditEngine {
 
     fun cancel(processId: String) {
         MediaTransfer.markCancelled(processId)
+        MediaTransfer.markCancelled("${processId}_v")
+        MediaTransfer.markCancelled("${processId}_a")
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+        runCatching { YoutubeDL.getInstance().destroyProcessById("${processId}_v") }
+        runCatching { YoutubeDL.getInstance().destroyProcessById("${processId}_a") }
     }
 
     fun updateYtDlp(context: Context): String {
