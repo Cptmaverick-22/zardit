@@ -1403,7 +1403,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateYtDlp() {
         if (_uiState.value.isUpdatingYtDlp) return
-        _uiState.update { it.copy(isUpdatingYtDlp = true, updateBanner = "Teaching Charizard new moves…") }
+        _uiState.update { it.copy(isUpdatingYtDlp = true, updateBanner = "Updating yt-dlp engine…") }
         viewModelScope.launch(Dispatchers.IO) {
             val msg = runCatching { ZarditEngine.updateYtDlp(app) }
                 .getOrElse { err -> "Update failed: ${err.message}" }

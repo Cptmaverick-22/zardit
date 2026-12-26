@@ -404,7 +404,7 @@ def build_qt_stylesheet(theme_name, accent=None):
     QPushButton#sidebarNavBtn {{
         background-color: transparent;
         color: {c["text_secondary"]};
-        border: none;
+        border: 1px solid transparent;
         border-radius: 10px;
         padding: 9px 12px;
         font-size: 13px;
@@ -420,6 +420,37 @@ def build_qt_stylesheet(theme_name, accent=None):
     QPushButton#sidebarNavBtn:checked {{
         background-color: {c["accent_soft"]};
         color: {c["accent"]};
+        border: 1px solid {c["accent_soft_border"]};
+    }}
+
+    QLabel#sidebarHistoryBadge {{
+        background-color: {c["accent"]};
+        color: {c["accent_text"]};
+        border-radius: 9px;
+        padding: 1px 6px;
+        min-width: 16px;
+        font-size: 10.5px;
+        font-weight: 700;
+    }}
+
+    QLabel#sidebarHistoryBadge[muted="true"] {{
+        background-color: {c["surface_hover"]};
+        color: {c["text_secondary"]};
+    }}
+
+    QLabel#sidebarThemeValue {{
+        color: {c["text_muted"]};
+        font-size: 11.5px;
+        font-weight: 500;
+    }}
+
+    QLabel#sidebarUpdateDot {{
+        background-color: {c["accent"]};
+        border-radius: 3px;
+        min-width: 6px;
+        max-width: 6px;
+        min-height: 6px;
+        max-height: 6px;
     }}
 
     QPushButton#sidebarFooterBtn {{
@@ -698,6 +729,113 @@ def build_qt_stylesheet(theme_name, accent=None):
         border-radius: 14px;
     }}
 
+    QFrame#completedCard {{
+        background-color: {c["success_bg"]};
+        border: 1px solid {c["success_border"]};
+        border-radius: 16px;
+    }}
+
+    QFrame#clipCard {{
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
+        border-radius: 12px;
+    }}
+
+    QFrame#privacyCallout {{
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
+        border-radius: 12px;
+    }}
+
+    QPushButton#imageFormatPill {{
+        background-color: {c["surface_alt"]};
+        color: {c["text"]};
+        border: 1px solid {c["border"]};
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-size: 12.5px;
+        font-weight: 600;
+    }}
+
+    QPushButton#imageFormatPill:hover {{
+        background-color: {c["surface_hover"]};
+        border-color: {c["border_strong"]};
+    }}
+
+    QPushButton#imageFormatPill:checked {{
+        background-color: {c["accent"]};
+        color: {c["accent_text"]};
+        border: 1px solid {c["accent"]};
+    }}
+
+    QPushButton#accentLinkBtn {{
+        background-color: transparent;
+        color: {c["accent"]};
+        border: none;
+        border-radius: 6px;
+        padding: 2px 6px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+
+    QPushButton#accentLinkBtn:hover {{
+        background-color: {c["accent_soft"]};
+    }}
+
+    QPushButton#iconTrashBtn {{
+        background-color: transparent;
+        color: {c["text_secondary"]};
+        border: 1px solid {c["border"]};
+        border-radius: 8px;
+        padding: 0px;
+    }}
+
+    QPushButton#iconTrashBtn:hover {{
+        background-color: {c["danger_bg"]};
+        color: {c["danger_text"]};
+        border-color: {c["danger_border"]};
+    }}
+
+    QFrame#utilityCardFrame {{
+        background-color: {c["surface"]};
+        border: 1px solid {c["border"]};
+        border-radius: 14px;
+    }}
+
+    QFrame#utilityCardFrame:hover {{
+        background-color: {c["surface_alt"]};
+        border-color: {c["border_strong"]};
+    }}
+
+    QFrame#utilityCardFrame[updateAvailable="true"] {{
+        background-color: {c["warning_bg"]};
+        border-color: {c["warning_border"]};
+    }}
+
+    QLabel#clipDurationBadge {{
+        color: {c["accent"]};
+        font-size: 11.5px;
+        font-weight: 700;
+    }}
+
+    QPushButton#dropIconBox {{
+        background-color: {c["accent_soft"]};
+        border: none;
+        border-radius: 10px;
+        padding: 0px;
+    }}
+
+    QLabel#modalIconBadge {{
+        background-color: {c["accent_soft"]};
+        border-radius: 11px;
+    }}
+
+    QFrame#dialogCard {{
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
+        border-radius: 12px;
+    }}
+
     QPushButton#platformTile {{
         background-color: {c["surface_alt"]};
         color: {c["text"]};
@@ -888,7 +1026,7 @@ def build_qt_stylesheet(theme_name, accent=None):
     QRadioButton#pillRadio {{
         background-color: transparent;
         color: {c["text_secondary"]};
-        border: none;
+        border: 1px solid transparent;
         border-radius: 8px;
         padding: 7px 12px;
         font-size: 12.5px;
@@ -903,7 +1041,7 @@ def build_qt_stylesheet(theme_name, accent=None):
     QRadioButton#pillRadio:checked {{
         background-color: {c["segment_active_bg"]};
         color: {c["text"]};
-        border: 1px solid {c["border"]};
+        border: 1px solid {c["border_strong"]};
     }}
 
     QRadioButton#pillRadio:disabled {{
@@ -1114,14 +1252,14 @@ def build_qt_stylesheet(theme_name, accent=None):
         max-width: 14px;
         min-height: 14px;
         max-height: 14px;
-        border-radius: 8px;
+        border-radius: 9px;
         border: 2px solid {c["text_muted"]};
         background-color: transparent;
     }}
 
     QLabel#formatRadio[selected="true"] {{
-        border: 4px solid {c["accent"]};
-        background-color: {c["accent_text"]};
+        border: 5px solid {c["accent"]};
+        background-color: {c["surface"]};
     }}
 
     QLabel#subtitleCheck {{

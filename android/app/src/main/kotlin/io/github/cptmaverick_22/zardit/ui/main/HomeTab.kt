@@ -1428,7 +1428,8 @@ internal fun HomeTab(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(c.success.copy(alpha = 0.12f))
+                                        .background(c.success.copy(alpha = 0.10f))
+                                        .border(1.dp, c.success.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                                         .padding(12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.Top,
@@ -1445,12 +1446,13 @@ internal fun HomeTab(
                                         Text(
                                             text = if (state.alreadyExisted) "Already downloaded" else "Saved",
                                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
+                                            fontWeight = FontWeight.SemiBold,
                                             color = c.success,
                                         )
                                         Text(
-                                            text = state.savedLocation,
+                                            text = state.fileName.ifBlank { state.savedLocation },
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                            color = c.success.copy(alpha = 0.85f),
+                                            color = c.success.copy(alpha = 0.88f),
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )

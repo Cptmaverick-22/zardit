@@ -3,12 +3,12 @@ package io.github.cptmaverick_22.zardit.downloader
 object ZarditFlavor {
 
     private val fetchLines = listOf(
-        "Awakening Charizard…",
-        "Scanning tall grass for formats…",
-        "Checking the Pokédex…",
-        "Using Ember on the link…",
-        "Professor Oak is inspecting the URL…",
-        "Summoning Rotom Dex…",
+        "Fetching media info…",
+        "Parsing link…",
+        "Loading available formats…",
+        "Fetching metadata…",
+        "Inspecting link…",
+        "Reading stream details…",
     )
 
     private val startLines = listOf(

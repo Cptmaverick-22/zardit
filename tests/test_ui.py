@@ -992,10 +992,10 @@ class GuiInterfaceTests(unittest.TestCase):
             {},
         )
         self.window.refresh_ig_button()
-        self.assertEqual(self.window.ig_button.text(), "IG / FB · Firefox")
+        self.assertEqual(self.window.ig_button.text(), "IG / FB Access\nFirefox (local)")
         config.save_ig_browser(None)
         self.window.refresh_ig_button()
-        self.assertEqual(self.window.ig_button.text(), "IG / FB")
+        self.assertEqual(self.window.ig_button.text(), "IG / FB Access\nNone (public only)")
 
         # 2. Offline JSON (?__a=1) 1080p DASH + carousel extraction
         import json as _json
@@ -2995,7 +2995,10 @@ class LauncherAndPackagingTests(unittest.TestCase):
                 win = gui.MainWindow()
                 self.addCleanup(win.close)
 
-                self.assertEqual(win.update_button.text(), "Updates")
+                self.assertEqual(
+                    win.update_button.text(),
+                    f"Updates\nv{gui.APP_VERSION} · yt-dlp PyPI",
+                )
                 self.assertFalse(win.app_update_banner.isVisible())
 
                 info = app_updater.AppUpdateInfo(
@@ -3017,10 +3020,16 @@ class LauncherAndPackagingTests(unittest.TestCase):
                 )
                 win.on_app_update_available(info)
                 self.assertFalse(win.app_update_banner.isHidden())
-                self.assertEqual(win.update_button.text(), "Updates (1)")
+                self.assertEqual(
+                    win.update_button.text(),
+                    "Updates (1)\nNew version available",
+                )
 
                 win.on_update_available("2099.01.01")
-                self.assertEqual(win.update_button.text(), "Updates (2)")
+                self.assertEqual(
+                    win.update_button.text(),
+                    "Updates (2)\nNew version available",
+                )
 
                 dlg = gui.UpdatesDialog(win, app_info=info)
                 self.addCleanup(dlg.close)
