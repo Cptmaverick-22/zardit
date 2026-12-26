@@ -339,7 +339,7 @@ internal fun HistoryTab(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -355,7 +355,7 @@ internal fun HistoryTab(
                     val sizeText = if (totalSavedBytes > 0L) ZarditEngine.formatFileSize(totalSavedBytes) else "0 MB"
                     Text(
                         text = "${filtered.size} of ${items.size} saved · $sizeText",
-                        style = MaterialTheme.typography.bodySmall.tabular().copy(fontSize = 12.5.sp),
+                        style = MaterialTheme.typography.bodySmall.tabular().copy(fontSize = 13.5.sp),
                         fontWeight = FontWeight.Medium,
                         color = c.textSecondary,
                         maxLines = 1,
@@ -528,12 +528,14 @@ internal fun HistoryTab(
                     )
                 }
                 items(groupItems, key = { it.id }) { item ->
-                    HistoryEntryCard(
-                        item = item,
-                        onOpen = { onOpen(item) },
-                        onShare = { onShare(item) },
-                        onRemove = { onRemove(item) },
-                    )
+                    Box(modifier = Modifier.animateItem()) {
+                        HistoryEntryCard(
+                            item = item,
+                            onOpen = { onOpen(item) },
+                            onShare = { onShare(item) },
+                            onRemove = { onRemove(item) },
+                        )
+                    }
                 }
             }
         }
@@ -588,14 +590,14 @@ private fun HistoryEntryCard(
                     val sizePart = item.fileSizeBytes?.let { " · ${ZarditEngine.formatFileSize(it)}" }.orEmpty()
                     Text(
                         text = "${item.platform.substringBefore(" · ")} · ${item.qualityLabel}$sizePart",
-                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 12.sp),
                         color = c.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = c.text,
                         maxLines = 2,
@@ -614,7 +616,7 @@ private fun HistoryEntryCard(
                             )
                             Text(
                                 text = "File moved or removed",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 fontWeight = FontWeight.Medium,
                                 color = c.warning,
                                 maxLines = 1,
@@ -624,7 +626,7 @@ private fun HistoryEntryCard(
                     } else {
                         Text(
                             text = item.savedLocation,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = c.textTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

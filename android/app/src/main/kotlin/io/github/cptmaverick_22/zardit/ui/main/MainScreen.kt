@@ -10,9 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -131,11 +135,11 @@ fun MainScreen(
         viewModel.startDownload()
     }
 
-    var dockCollapsed by remember { mutableStateOf(false) }
+    var dockMinimized by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
     val hasActiveTransfer = downloadState is DownloadState.Running || downloadState is DownloadState.Paused
     LaunchedEffect(ui.activeTab, hasActiveTransfer) {
-        dockCollapsed = false
+        dockMinimized = false
     }
 
     // Pop through the visited tab backstack (e.g., Settings -> History -> Home) before exiting.
@@ -159,10 +163,10 @@ fun MainScreen(
                     }
                     accumulatedY += consumed.y
                     if (accumulatedY < -18f) {
-                        dockCollapsed = true
+                        dockMinimized = true
                         accumulatedY = 0f
                     } else if (accumulatedY > 18f) {
-                        dockCollapsed = false
+                        dockMinimized = false
                         accumulatedY = 0f
                     }
                 }
@@ -297,69 +301,84 @@ fun MainScreen(
                     }
                 }
 
-                if (ui.showAppUpdateBanner && ui.appUpdateInfo?.available == true) {
-                    val info = ui.appUpdateInfo!!
-                    Surface(
-                        color = c.accentSoft,
-                        border = BorderStroke(1.dp, c.accentBorder),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                AnimatedVisibility(
+                    visible = ui.showAppUpdateBanner && ui.appUpdateInfo?.available == true,
+                    enter = expandVertically(animationSpec = ZarditMotion.DockSpringSize) +
+                        fadeIn(tween(ZarditMotion.CARD_REVEAL_MS, easing = ZarditMotionEasing)),
+                    exit = shrinkVertically(animationSpec = ZarditMotion.DockSpringSize) +
+                        fadeOut(tween(160, easing = ZarditMotionEasing)),
+                ) {
+                    ui.appUpdateInfo?.let { info ->
+                        Surface(
+                            color = c.accentSoft,
+                            border = BorderStroke(1.dp, c.accentBorder),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
-                                tint = c.accent,
-                                modifier = Modifier.size(17.dp),
-                            )
-                            Text(
-                                text = if (info.sameTagHotfix) {
-                                    "Updated build ready for Zardit ${info.tagName}"
-                                } else {
-                                    "Zardit ${info.tagName} is available"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { showUpdatesSheet = true }) {
-                                Text("Update", color = c.accent, style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(onClick = { viewModel.dismissAppUpdateBanner() }) {
-                                Text("Later", color = c.textSecondary, style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = if (info.sameTagHotfix) {
+                                        "Updated build ready for Zardit ${info.tagName}"
+                                    } else {
+                                        "Zardit ${info.tagName} is available"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { showUpdatesSheet = true }) {
+                                    Text("Update", color = c.accent, style = MaterialTheme.typography.labelMedium)
+                                }
+                                TextButton(onClick = { viewModel.dismissAppUpdateBanner() }) {
+                                    Text("Later", color = c.textSecondary, style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
                 }
 
-                ui.updateBanner?.let { banner ->
-                    Surface(
-                        color = c.surface2,
-                        border = BorderStroke(1.dp, c.border),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                AnimatedVisibility(
+                    visible = ui.updateBanner != null,
+                    enter = expandVertically(animationSpec = ZarditMotion.DockSpringSize) +
+                        fadeIn(tween(ZarditMotion.CARD_REVEAL_MS, easing = ZarditMotionEasing)),
+                    exit = shrinkVertically(animationSpec = ZarditMotion.DockSpringSize) +
+                        fadeOut(tween(160, easing = ZarditMotionEasing)),
+                ) {
+                    ui.updateBanner?.let { banner ->
+                        Surface(
+                            color = c.surface2,
+                            border = BorderStroke(1.dp, c.border),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
                         ) {
-                            Text(
-                                text = banner,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!ui.isUpdatingYtDlp) {
-                                TextButton(onClick = { viewModel.dismissUpdateBanner() }) {
-                                    Text("OK", color = c.accent, style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = banner,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!ui.isUpdatingYtDlp) {
+                                    TextButton(onClick = { viewModel.dismissUpdateBanner() }) {
+                                        Text("OK", color = c.accent, style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
@@ -375,8 +394,18 @@ fun MainScreen(
                     AnimatedContent(
                         targetState = ui.activeTab,
                         transitionSpec = {
-                            fadeIn(tween(ZarditMotion.TAB_FADE_MS, easing = ZarditMotionEasing))
-                                .togetherWith(fadeOut(tween(140, easing = ZarditMotionEasing)))
+                            (fadeIn(tween(ZarditMotion.TAB_FADE_MS, easing = ZarditMotionEasing)) +
+                                scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = tween(ZarditMotion.TAB_FADE_MS, easing = ZarditMotionEasing),
+                                ))
+                                .togetherWith(
+                                    fadeOut(tween(ZarditMotion.TAB_FADE_OUT_MS, easing = ZarditMotionEasing)) +
+                                        scaleOut(
+                                            targetScale = 0.985f,
+                                            animationSpec = tween(ZarditMotion.TAB_FADE_OUT_MS, easing = ZarditMotionEasing),
+                                        ),
+                                )
                         },
                         label = "tabTransition",
                     ) { currentTab ->
@@ -542,40 +571,25 @@ fun MainScreen(
             }
         }
 
-        // Discreet 80dp bottom gradient fade scrim so scrolled content melts underneath the dock
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(80.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.85f to c.bg.copy(alpha = if (c.isDark) 0.92f else 0.94f),
-                        1.0f to c.bg.copy(alpha = if (c.isDark) 0.96f else 0.96f),
-                    ),
-                ),
-        )
-
         FloatingBottomDock(
             activeTab = ui.activeTab,
+            unseenHistoryCount = ui.unseenHistoryCount,
             downloadState = downloadState,
             activeThumbnailUrl = ui.preview?.thumbnailUrl,
-            dockCollapsed = dockCollapsed,
+            dockMinimized = dockMinimized,
             dockStyle = ui.dockStyle,
             hazeState = hazeState,
             onTabSelected = { target ->
-                dockCollapsed = false
+                dockMinimized = false
                 viewModel.onTabSelected(target)
             },
-            onToggleCollapse = { dockCollapsed = !dockCollapsed },
             onPauseDownload = viewModel::pauseDownload,
             onResumeDownload = viewModel::resumeDownload,
             onCancelDownload = viewModel::cancelDownload,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
         )
     }
 

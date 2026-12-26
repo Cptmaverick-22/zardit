@@ -1,5 +1,6 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -14,7 +15,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -241,7 +245,7 @@ internal fun HomeTab(
                         )
                         Text(
                             text = clipUrl.removePrefix("https://").removePrefix("http://"),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = c.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -294,7 +298,7 @@ internal fun HomeTab(
                 ) {
                     Text(
                         text = "Media link",
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                         color = c.text,
                     )
                     if (detectedPlatform != null) {
@@ -305,7 +309,7 @@ internal fun HomeTab(
                             PlatformLogo(platform = detectedPlatform, modifier = Modifier.size(14.dp))
                             Text(
                                 text = detectedPlatform,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.Medium,
                                 color = c.textSecondary,
                             )
@@ -313,7 +317,7 @@ internal fun HomeTab(
                     } else {
                         Text(
                             text = "YT · IG · FB · X · Threads",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                             color = c.textTertiary,
                         )
                     }
@@ -419,7 +423,7 @@ internal fun HomeTab(
                             ) {
                                 Text(
                                     text = "Copy diagnostics",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     color = c.text,
                                 )
@@ -557,12 +561,12 @@ internal fun HomeTab(
                     ) {
                         Text(
                             text = "Quick browse",
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                             color = c.text,
                         )
                         Text(
                             text = "Open app to copy link",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                             color = c.textTertiary,
                         )
                     }
@@ -610,7 +614,7 @@ internal fun HomeTab(
                 ) {
                     Text(
                         text = "Explore workflows",
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                         color = c.text,
                     )
                     Row(
@@ -629,13 +633,13 @@ internal fun HomeTab(
                         ) {
                             Text(
                                 text = "Video + Subtitles",
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
                                 color = c.text,
                                 maxLines = 1,
                             )
                             Text(
                                 text = "MP4, clip trim & .srt",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = c.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -653,13 +657,13 @@ internal fun HomeTab(
                         ) {
                             Text(
                                 text = "Mixed Carousel",
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
                                 color = c.text,
                                 maxLines = 1,
                             )
                             Text(
                                 text = "Photos, videos & ranges",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = c.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -682,7 +686,7 @@ internal fun HomeTab(
                     ) {
                         Text(
                             text = "Recent downloads",
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                             color = c.text,
                         )
                         Text(
@@ -731,7 +735,7 @@ internal fun HomeTab(
                                     ) {
                                         Text(
                                             text = item.title,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                                             color = c.text,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -739,7 +743,7 @@ internal fun HomeTab(
                                         val sizeSuffix = item.fileSizeBytes?.let { " · ${ZarditEngine.formatFileSize(it)}" }.orEmpty()
                                         Text(
                                             text = "${item.platform.substringBefore(" · ")} · ${item.qualityLabel}$sizeSuffix",
-                                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.5.sp),
+                                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 12.5.sp),
                                             color = c.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -848,7 +852,7 @@ internal fun HomeTab(
                             PlatformLogo(platform = cleanPlatLogo, modifier = Modifier.size(15.dp))
                             Text(
                                 text = platformTitle,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.Medium,
                                 color = Color.White.copy(alpha = 0.95f),
                             )
@@ -870,7 +874,7 @@ internal fun HomeTab(
                             ) {
                                 Text(
                                     text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 12.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White,
                                 )
@@ -892,7 +896,7 @@ internal fun HomeTab(
                         if (preview.author.isNotBlank()) {
                             Text(
                                 text = preview.author,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                                 color = c.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -970,35 +974,60 @@ internal fun HomeTab(
                                     DownloadMode.AUDIO -> Icons.Rounded.Audiotrack
                                     DownloadMode.IMAGE -> Icons.Rounded.Image
                                 }
-                                Row(
+                                val tabBg by animateColorAsState(
+                                    targetValue = if (active) c.surface else Color.Transparent,
+                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                    label = "modeTabBg",
+                                )
+                                val tabBorderColor by animateColorAsState(
+                                    targetValue = if (active) c.border else Color.Transparent,
+                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                    label = "modeTabBorder",
+                                )
+                                val tabIconTint by animateColorAsState(
+                                    targetValue = if (active) c.accent else c.textSecondary,
+                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                    label = "modeTabIcon",
+                                )
+                                val tabTextTint by animateColorAsState(
+                                    targetValue = if (active) c.text else c.textSecondary,
+                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                    label = "modeTabText",
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tabBg,
+                                    border = if (active) BorderStroke(1.dp, tabBorderColor) else null,
+                                    shadowElevation = 0.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(36.dp)
+                                        .height(38.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (active) c.surface else Color.Transparent)
-                                        .then(
-                                            if (active) Modifier.shadow(2.dp, RoundedCornerShape(12.dp)) else Modifier,
-                                        )
-                                        .clickable { onDownloadModeSelected(mode) }
-                                        .padding(horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .clickable { onDownloadModeSelected(mode) },
                                 ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = if (active) c.accent else c.textSecondary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                        color = if (active) c.text else c.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = tabIconTint,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tabTextTint,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1020,199 +1049,243 @@ internal fun HomeTab(
                         )
                     }
 
-                    when (ui.downloadMode) {
-                        DownloadMode.MIXED -> {
-                            MixedFormatDropdowns(
-                                preview = preview,
-                                selectedVideoHeight = ui.selectedVideoHeight,
-                                selectedImageFormat = ui.selectedImageFormat,
-                                onVideoHeightSelected = onVideoHeightSelected,
-                                onImageFormatSelected = onImageFormatSelected,
-                            )
-                        }
+                    AnimatedContent(
+                        targetState = ui.downloadMode,
+                        transitionSpec = {
+                            (fadeIn(tween(200, easing = ZarditMotionEasing)) +
+                                scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = tween(200, easing = ZarditMotionEasing),
+                                ))
+                                .togetherWith(
+                                    fadeOut(tween(140, easing = ZarditMotionEasing)) +
+                                        scaleOut(
+                                            targetScale = 0.985f,
+                                            animationSpec = tween(140, easing = ZarditMotionEasing),
+                                        ),
+                                )
+                        },
+                        label = "downloadModePanel",
+                    ) { activeMode ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            when (activeMode) {
+                                DownloadMode.MIXED -> {
+                                    MixedFormatDropdowns(
+                                        preview = preview,
+                                        selectedVideoHeight = ui.selectedVideoHeight,
+                                        selectedImageFormat = ui.selectedImageFormat,
+                                        onVideoHeightSelected = onVideoHeightSelected,
+                                        onImageFormatSelected = onImageFormatSelected,
+                                    )
+                                }
 
-                        DownloadMode.VIDEO -> {
-                            // Single-row 3-column Subtitle Mode bar (fixes wrapped chip!)
-                            if (isSingleVideo && preview.subtitleTracks.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(c.surface2)
-                                            .padding(4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        val modeLabels = listOf(
-                                            SubtitleWorkflowMode.VIDEO_ONLY to "Video only",
-                                            SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES to "Video + subs",
-                                            SubtitleWorkflowMode.SUBTITLES_ONLY to "Subs only",
-                                        )
-                                        modeLabels.forEach { (wfMode, shortLabel) ->
-                                            val active = ui.subtitleWorkflowMode == wfMode
-                                            Box(
+                                DownloadMode.VIDEO -> {
+                                    // Single-row 3-column Subtitle Mode bar (fixes wrapped chip!)
+                                    if (isSingleVideo && preview.subtitleTracks.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(32.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (active) c.accentSoft else Color.Transparent)
-                                                    .clickable { onSubtitleWorkflowModeSelected(wfMode) },
-                                                contentAlignment = Alignment.Center,
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(c.surface2)
+                                                    .padding(4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
+                                                val modeLabels = listOf(
+                                                    SubtitleWorkflowMode.VIDEO_ONLY to "Video only",
+                                                    SubtitleWorkflowMode.VIDEO_WITH_SUBTITLES to "Video + subs",
+                                                    SubtitleWorkflowMode.SUBTITLES_ONLY to "Subs only",
+                                                )
+                                                modeLabels.forEach { (wfMode, shortLabel) ->
+                                                    val active = ui.subtitleWorkflowMode == wfMode
+                                                    val subBg by animateColorAsState(
+                                                        targetValue = if (active) c.accentSoft else Color.Transparent,
+                                                        animationSpec = tween(180, easing = ZarditMotionEasing),
+                                                        label = "subWfBg",
+                                                    )
+                                                    val subText by animateColorAsState(
+                                                        targetValue = if (active) c.accent else c.textSecondary,
+                                                        animationSpec = tween(180, easing = ZarditMotionEasing),
+                                                        label = "subWfText",
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(34.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(subBg)
+                                                            .clickable { onSubtitleWorkflowModeSelected(wfMode) },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = shortLabel,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = subText,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (ui.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_ONLY) {
                                                 Text(
-                                                    text = shortLabel,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (active) c.accent else c.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
+                                                    text = "${preview.subtitleTracks.size} tracks available (manual & auto)",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                    color = c.textTertiary,
+                                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                                )
+                                            } else {
+                                                SubtitlePickerSection(
+                                                    tracks = preview.subtitleTracks,
+                                                    workflowMode = ui.subtitleWorkflowMode,
+                                                    selectedSubtitles = ui.selectedSubtitles,
+                                                    delivery = ui.subtitleDelivery,
+                                                    ffmpegInstalled = ui.ffmpegInstalled,
+                                                    ffmpegSupportsEmbed = ui.ffmpegSupportsEmbed,
+                                                    onToggleTrack = onToggleSubtitleTrack,
+                                                    onSelectAll = onSelectAllSubtitles,
+                                                    onClear = onClearSubtitles,
+                                                    onDeliverySelected = onSubtitleDeliverySelected,
                                                 )
                                             }
                                         }
                                     }
 
-                                    if (ui.subtitleWorkflowMode == SubtitleWorkflowMode.VIDEO_ONLY) {
-                                        Text(
-                                            text = "${preview.subtitleTracks.size} tracks available (manual & auto)",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                            color = c.textTertiary,
-                                            modifier = Modifier.padding(horizontal = 4.dp),
-                                        )
-                                    } else {
-                                        SubtitlePickerSection(
-                                            tracks = preview.subtitleTracks,
-                                            workflowMode = ui.subtitleWorkflowMode,
-                                            selectedSubtitles = ui.selectedSubtitles,
-                                            delivery = ui.subtitleDelivery,
-                                            ffmpegInstalled = ui.ffmpegInstalled,
-                                            ffmpegSupportsEmbed = ui.ffmpegSupportsEmbed,
-                                            onToggleTrack = onToggleSubtitleTrack,
-                                            onSelectAll = onSelectAllSubtitles,
-                                            onClear = onClearSubtitles,
-                                            onDeliverySelected = onSubtitleDeliverySelected,
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Hairline-divided Video Quality List (zero nested bordered radio cards!)
-                            if (!isSingleVideo || ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(c.surface2),
-                                ) {
-                                    preview.videoOptions.forEachIndexed { idx, opt ->
-                                        if (idx > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(1.dp)
-                                                    .background(c.border),
-                                            )
-                                        }
-                                        HairlineFormatRow(
-                                            selected = ui.selectedVideoHeight == opt.height,
-                                            title = opt.label,
-                                            tag = opt.badge,
-                                            subtitle = opt.codecHint,
-                                            trailingSize = ZarditEngine.formatFileSize(opt.approxSizeBytes),
-                                            isMonoTitle = true,
-                                            onClick = { onVideoHeightSelected(opt.height) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        DownloadMode.AUDIO -> {
-                            if (!ui.ffmpegInstalled) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(c.accentSoft)
-                                        .border(1.dp, c.accentBorder, RoundedCornerShape(16.dp))
-                                        .clickable(onClick = onOpenSettings)
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Install FFmpeg Addon for MP3",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                            color = c.text,
-                                        )
-                                        Text(
-                                            text = "Original M4A works without the ~5.0 MB addon.",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                            color = c.textSecondary,
-                                        )
-                                    }
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(c.surface2),
-                            ) {
-                                preview.audioOptions.forEachIndexed { idx, opt ->
-                                    if (idx > 0) {
-                                        Box(
+                                    // Hairline-divided Video Quality List (zero nested bordered radio cards!)
+                                    if (!isSingleVideo || ui.subtitleWorkflowMode != SubtitleWorkflowMode.SUBTITLES_ONLY) {
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(1.dp)
-                                                .background(c.border),
-                                        )
-                                    }
-                                    val locked = opt.requiresFfmpeg && !ui.ffmpegInstalled
-                                    HairlineFormatRow(
-                                        selected = ui.selectedAudioId == opt.id,
-                                        title = opt.label,
-                                        tag = "",
-                                        subtitle = if (locked) "Requires FFmpeg Addon" else opt.subtitle,
-                                        trailingSize = ZarditEngine.formatFileSize(opt.approxSizeBytes),
-                                        dimmed = locked,
-                                        onClick = { onAudioOptionSelected(opt) },
-                                    )
-                                }
-                            }
-                        }
-
-                        DownloadMode.IMAGE -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Save image in original resolution or convert format.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = c.textSecondary,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ImageFormat.entries.forEach { fmt ->
-                                        val active = ui.selectedImageFormat == fmt
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (active) c.accent else c.surface2)
-                                                .clickable { onImageFormatSelected(fmt) },
-                                            contentAlignment = Alignment.Center,
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(c.surface2),
                                         ) {
-                                            Text(
-                                                text = fmt.label,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                                color = if (active) c.onAccent else c.text,
-                                                maxLines = 1,
-                                                softWrap = false,
+                                            preview.videoOptions.forEachIndexed { idx, opt ->
+                                                if (idx > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(1.dp)
+                                                            .background(c.border),
+                                                    )
+                                                }
+                                                HairlineFormatRow(
+                                                    selected = ui.selectedVideoHeight == opt.height,
+                                                    title = opt.label,
+                                                    tag = opt.badge,
+                                                    subtitle = opt.codecHint,
+                                                    trailingSize = ZarditEngine.formatFileSize(opt.approxSizeBytes),
+                                                    isMonoTitle = true,
+                                                    onClick = { onVideoHeightSelected(opt.height) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                DownloadMode.AUDIO -> {
+                                    if (!ui.ffmpegInstalled) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(c.accentSoft)
+                                                .border(1.dp, c.accentBorder, RoundedCornerShape(16.dp))
+                                                .clickable(onClick = onOpenSettings)
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Install FFmpeg Addon for MP3",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = c.text,
+                                                )
+                                                Text(
+                                                    text = "Original M4A works without the ~5.0 MB addon.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.textSecondary,
+                                                )
+                                            }
+                                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(c.surface2),
+                                    ) {
+                                        preview.audioOptions.forEachIndexed { idx, opt ->
+                                            if (idx > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(1.dp)
+                                                        .background(c.border),
+                                                )
+                                            }
+                                            val locked = opt.requiresFfmpeg && !ui.ffmpegInstalled
+                                            HairlineFormatRow(
+                                                selected = ui.selectedAudioId == opt.id,
+                                                title = opt.label,
+                                                tag = "",
+                                                subtitle = if (locked) "Requires FFmpeg Addon" else opt.subtitle,
+                                                trailingSize = ZarditEngine.formatFileSize(opt.approxSizeBytes),
+                                                dimmed = locked,
+                                                onClick = { onAudioOptionSelected(opt) },
                                             )
+                                        }
+                                    }
+                                }
+
+                                DownloadMode.IMAGE -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Save image in original resolution or convert format.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.textSecondary,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            ImageFormat.entries.forEach { fmt ->
+                                                val active = ui.selectedImageFormat == fmt
+                                                val fmtBg by animateColorAsState(
+                                                    targetValue = if (active) c.accent else c.surface2,
+                                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                                    label = "imgFmtBg",
+                                                )
+                                                val fmtText by animateColorAsState(
+                                                    targetValue = if (active) c.onAccent else c.text,
+                                                    animationSpec = tween(180, easing = ZarditMotionEasing),
+                                                    label = "imgFmtText",
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(fmtBg)
+                                                        .clickable { onImageFormatSelected(fmt) },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = fmt.label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = fmtText,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1276,7 +1349,7 @@ internal fun HomeTab(
                         )
                         Text(
                             text = "Save to ${ui.folderDisplayName}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                             fontWeight = FontWeight.Medium,
                             color = c.textSecondary,
                             maxLines = 1,
@@ -1286,7 +1359,7 @@ internal fun HomeTab(
                         if (ui.hasCustomFolder) {
                             Text(
                                 text = "Default",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                 color = c.textSecondary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -1371,12 +1444,12 @@ internal fun HomeTab(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = if (state.alreadyExisted) "Already downloaded" else "Saved",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
                                             color = c.success,
                                         )
                                         Text(
                                             text = state.savedLocation,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                             color = c.success.copy(alpha = 0.85f),
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
@@ -1557,7 +1630,7 @@ internal fun HomeTab(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = ctaLabel,
-                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1570,7 +1643,7 @@ internal fun HomeTab(
         Spacer(
             modifier = Modifier
                 .navigationBarsPadding()
-                .height(if (isRunning || isPaused) 140.dp else 96.dp),
+                .height(if (isRunning || isPaused) 164.dp else 108.dp),
         )
     }
 
@@ -1599,11 +1672,21 @@ private fun HairlineFormatRow(
     onClick: () -> Unit,
 ) {
     val c = ZarditThemeTokens.colors
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) c.accentSoft else Color.Transparent,
+        animationSpec = tween(180, easing = ZarditMotionEasing),
+        label = "formatRowBg",
+    )
+    val radioColor by animateColorAsState(
+        targetValue = if (selected) c.accent else c.textTertiary,
+        animationSpec = tween(180, easing = ZarditMotionEasing),
+        label = "formatRadioColor",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .background(if (selected) c.accentSoft else Color.Transparent)
+            .background(rowBg)
             .clickable(onClick = onClick)
             .alpha(if (dimmed) 0.58f else 1f)
             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1616,7 +1699,7 @@ private fun HairlineFormatRow(
                 .size(18.dp)
                 .border(
                     width = 2.dp,
-                    color = if (selected) c.accent else c.textTertiary,
+                    color = radioColor,
                     shape = CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -1639,7 +1722,7 @@ private fun HairlineFormatRow(
                 Text(
                     text = title,
                     style = if (isMonoTitle) {
-                        MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold).tabular()
+                        MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold).tabular()
                     } else {
                         MaterialTheme.typography.titleSmall
                     },
@@ -1650,7 +1733,7 @@ private fun HairlineFormatRow(
                 if (tag.isNotEmpty()) {
                     Text(
                         text = tag,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = if (selected) c.accent else c.textSecondary,
                         maxLines = 1,
@@ -1659,7 +1742,7 @@ private fun HairlineFormatRow(
             }
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                 color = c.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1720,7 +1803,7 @@ private fun CarouselSelectorSection(
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
                 Text(
                     text = restoredNote,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                     color = c.accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1763,12 +1846,12 @@ private fun CarouselSelectorSection(
             ) {
                 Text(
                     text = "Range selection",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                     color = c.textSecondary,
                 )
                 Text(
                     text = "${selectedIndices.size} of $itemsCount selected",
-                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 12.5.sp),
                     color = c.textSecondary,
                 )
             }
@@ -1929,14 +2012,14 @@ private fun CarouselSlideRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "$index. $title",
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
                 color = c.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = typeLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = c.textSecondary,
                 maxLines = 1,
             )
@@ -1962,7 +2045,7 @@ private fun MixedFormatDropdowns(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("Video quality", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = c.textSecondary)
+            Text("Video quality", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = c.textSecondary)
             Box {
                 Row(
                     modifier = Modifier
@@ -1994,7 +2077,7 @@ private fun MixedFormatDropdowns(
             }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("Image format", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = c.textSecondary)
+            Text("Image format", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = c.textSecondary)
             Box {
                 Row(
                     modifier = Modifier
@@ -2204,14 +2287,14 @@ private fun SubtitlePickerSection(
                     } else {
                         "${selectedSubtitles.size} track${if (selectedSubtitles.size == 1) "" else "s"} selected"
                     },
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                     color = c.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "$manualCount manual · $autoCount auto",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = c.textSecondary,
                 )
             }
@@ -2248,7 +2331,7 @@ private fun SubtitlePickerSection(
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (active) c.onAccent else c.textSecondary,
                                 maxLines = 1,
@@ -2264,7 +2347,7 @@ private fun SubtitlePickerSection(
                         } else {
                             "Separate .srt works without FFmpeg. Install addon to embed."
                         },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = c.textTertiary,
                     )
                 }
@@ -2367,7 +2450,7 @@ private fun SubtitlePickerSection(
                                     .clickable { typeFilter = valOpt },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = if (active) c.text else c.textSecondary)
+                                Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp), color = if (active) c.text else c.textSecondary)
                             }
                         }
                     }
@@ -2452,11 +2535,11 @@ private fun SubtitlePickerSection(
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(track.label, style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${track.lang}.${track.formatExt}", style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.sp), color = c.textSecondary)
+                                    Text("${track.lang}.${track.formatExt}", style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 12.sp), color = c.textSecondary)
                                 }
                                 Text(
                                     text = if (track.isAuto) "Auto" else "Manual",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (track.isAuto) c.textTertiary else c.accent,
                                 )
@@ -2516,7 +2599,7 @@ private fun ClipRangeCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
                     Text("Clip range", style = MaterialTheme.typography.titleSmall, color = c.text)
-                    Text("Optional", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = c.textTertiary)
+                    Text("Optional", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp), color = c.textTertiary)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -2525,7 +2608,7 @@ private fun ClipRangeCard(
                             validRange != null -> "Clip · ${validRange.durationLabel}"
                             else -> "Full length"
                         },
-                        style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 12.5.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = when {
                             errorText != null -> c.error
@@ -2650,12 +2733,12 @@ private fun ClipRangeCard(
             if (errorText != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = c.error, modifier = Modifier.size(14.dp))
-                    Text(errorText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = c.error)
+                    Text(errorText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp), color = c.error)
                 }
             } else {
                 Text(
                     text = "MM:SS or HH:MM:SS · Keyframe-aligned without re-encoding",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = c.textTertiary,
                 )
             }
@@ -2674,7 +2757,7 @@ private fun ClipTimeInput(
 ) {
     val c = ZarditThemeTokens.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = c.textSecondary)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = c.textSecondary)
         Box(
             modifier = Modifier
                 .fillMaxWidth()

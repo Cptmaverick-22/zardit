@@ -169,7 +169,7 @@ fun UpdatesDialog(
                                 Text("Zardit App", style = MaterialTheme.typography.titleSmall, color = c.text)
                                 Text(
                                     text = appVerLine,
-                                    style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 12.5.sp),
                                     color = c.textSecondary,
                                     maxLines = 1,
                                 )

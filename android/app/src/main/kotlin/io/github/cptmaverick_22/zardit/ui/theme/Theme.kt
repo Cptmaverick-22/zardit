@@ -1,6 +1,8 @@
 package io.github.cptmaverick_22.zardit.ui.theme
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -12,18 +14,43 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import io.github.cptmaverick_22.zardit.downloader.AccentColor
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 
 val ZarditMotionEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 object ZarditMotion {
-    const val TAB_FADE_MS = 180
-    const val CARD_REVEAL_MS = 240
-    const val SHEET_SLIDE_MS = 280
-    const val DIALOG_SCALE_MS = 220
-    const val DOCK_MORPH_MS = 240
+    const val TAB_FADE_MS = 220
+    const val TAB_FADE_OUT_MS = 160
+    const val CARD_REVEAL_MS = 260
+    const val SHEET_SLIDE_MS = 300
+    const val DIALOG_SCALE_MS = 240
+    const val DOCK_MORPH_MS = 280
     const val SHIMMER_MS = 1450
+
+    val DockSpringFloat = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+    val DockSpringOffset = spring<IntOffset>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+    val DockSpringSize = spring<IntSize>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+    val DockIndicatorSpring = spring<Dp>(
+        dampingRatio = 0.86f,
+        stiffness = 420f,
+    )
+    val SurfaceSpringSize = spring<IntSize>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 380f,
+    )
 }
 
 @Immutable

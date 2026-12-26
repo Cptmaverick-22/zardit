@@ -1,10 +1,21 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +26,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,10 +42,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,10 +57,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,7 +89,9 @@ private data class DockVisuals(
     val rimBrush: Brush,
     val innerSheen: Brush?,
     val activePillColor: Color,
-    val activeContentColor: Color,
+    val activePillBorder: Brush?,
+    val activeLabelColor: Color,
+    val activeIconColor: Color,
     val inactiveContentColor: Color,
     val hazeStyle: HazeStyle?,
     val shadowElevation: Dp,
@@ -86,78 +101,141 @@ private data class DockVisuals(
 private fun dockVisuals(style: DockStyle): DockVisuals {
     val c = ZarditThemeTokens.colors
     val isDark = c.isDark
+    val isLight = !isDark
+    val frostedRimBrush = Brush.verticalGradient(
+        0.0f to if (isLight) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.22f),
+        0.5f to if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f),
+        1.0f to if (isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.12f),
+    )
     return when (style) {
         DockStyle.SOLID -> DockVisuals(
             solidContainerColor = if (isDark) Color(0xFF171A22) else Color.White,
             solidBorderColor = c.borderStrong,
-            rimBrush = Brush.verticalGradient(listOf(c.borderStrong, c.borderStrong)),
+            rimBrush = frostedRimBrush,
             innerSheen = null,
             activePillColor = c.activePill,
-            activeContentColor = c.text,
+            activePillBorder = null,
+            activeLabelColor = c.text,
+            activeIconColor = c.accent,
             inactiveContentColor = c.textTertiary,
             hazeStyle = null,
-            shadowElevation = if (isDark) 12.dp else 8.dp,
+            shadowElevation = if (isDark) 14.dp else 10.dp,
         )
+
         DockStyle.FROSTED -> DockVisuals(
             solidContainerColor = Color.Transparent,
             solidBorderColor = Color.Transparent,
-            rimBrush = Brush.verticalGradient(listOf(c.borderStrong, c.borderStrong)),
-            innerSheen = null,
-            activePillColor = c.activePill,
-            activeContentColor = c.text,
-            inactiveContentColor = c.textTertiary,
-            hazeStyle = HazeStyle(
-                backgroundColor = c.bg,
-                tints = if (isDark) {
-                    listOf(HazeTint(Color(0xFF14171F).copy(alpha = 0.84f)))
-                } else {
-                    listOf(HazeTint(Color.White.copy(alpha = 0.88f)))
-                },
-                blurRadius = 18.dp,
-                noiseFactor = 0.03f,
-                fallbackTint = HazeTint(
-                    if (isDark) Color(0xFF14171F).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.94f),
+            rimBrush = frostedRimBrush,
+            innerSheen = Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (isLight) 0.26f else 0.08f),
+                    Color.White.copy(alpha = if (isLight) 0.06f else 0.02f),
+                    Color.Transparent,
                 ),
             ),
-            shadowElevation = if (isDark) 14.dp else 10.dp,
+            activePillColor = if (isLight) {
+                Color.Black.copy(alpha = 0.08f)
+            } else {
+                Color.White.copy(alpha = 0.13f)
+            },
+            activePillBorder = null,
+            activeLabelColor = if (isLight) Color(0xFF0F172A) else Color.White,
+            activeIconColor = c.accent,
+            inactiveContentColor = if (isLight) Color(0xFF475569) else Color.White.copy(alpha = 0.66f),
+            hazeStyle = HazeStyle(
+                backgroundColor = c.bg,
+                tints = if (isLight) {
+                    listOf(HazeTint(Color(0xFFF3F5F9).copy(alpha = 0.48f)))
+                } else {
+                    listOf(
+                        HazeTint(Color(0xFF12141A).copy(alpha = 0.40f)),
+                        HazeTint(Color.White.copy(alpha = 0.04f)),
+                    )
+                },
+                blurRadius = 34.dp,
+                noiseFactor = 0.06f,
+                fallbackTint = HazeTint(
+                    if (isLight) {
+                        Color(0xFFEDEFF5).copy(alpha = 0.90f)
+                    } else {
+                        Color(0xFF171A21).copy(alpha = 0.88f)
+                    },
+                ),
+            ),
+            shadowElevation = 0.dp,
         )
+
         DockStyle.LIQUID_GLASS -> DockVisuals(
             solidContainerColor = Color.Transparent,
             solidBorderColor = Color.Transparent,
-            rimBrush = Brush.verticalGradient(
-                0.0f to if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.10f),
-                1.0f to if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.12f),
-            ),
-            innerSheen = Brush.verticalGradient(
-                if (isDark) {
-                    listOf(
-                        Color(0xFF1E222E).copy(alpha = 0.72f),
-                        Color(0xFF10121A).copy(alpha = 0.80f),
-                    )
-                } else {
-                    listOf(
-                        Color.White.copy(alpha = 0.78f),
-                        Color(0xFFF4F6FA).copy(alpha = 0.86f),
-                    )
-                },
-            ),
-            activePillColor = c.activePill,
-            activeContentColor = c.text,
-            inactiveContentColor = c.textTertiary,
+            rimBrush = if (isLight) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.95f),
+                    0.38f to Color.White.copy(alpha = 0.28f),
+                    0.68f to Color.Black.copy(alpha = 0.06f),
+                    1.0f to Color.White.copy(alpha = 0.65f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.66f),
+                    0.36f to Color.White.copy(alpha = 0.10f),
+                    0.66f to Color.White.copy(alpha = 0.07f),
+                    1.0f to Color.White.copy(alpha = 0.34f),
+                )
+            },
+            innerSheen = if (isLight) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.40f),
+                    0.28f to Color.White.copy(alpha = 0.10f),
+                    0.74f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = 0.18f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.18f),
+                    0.26f to Color.White.copy(alpha = 0.03f),
+                    0.72f to Color.Transparent,
+                    1.0f to Color.White.copy(alpha = 0.05f),
+                )
+            },
+            activePillColor = if (isLight) {
+                Color.Black.copy(alpha = 0.07f)
+            } else {
+                Color.White.copy(alpha = 0.15f)
+            },
+            activePillBorder = if (isLight) {
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.80f), Color.Black.copy(alpha = 0.08f)),
+                )
+            } else {
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.08f)),
+                )
+            },
+            activeLabelColor = if (isLight) Color(0xFF0F172A) else Color.White,
+            activeIconColor = c.accent,
+            inactiveContentColor = if (isLight) Color(0xFF475569) else Color.White.copy(alpha = 0.68f),
             hazeStyle = HazeStyle(
                 backgroundColor = c.bg,
-                tints = if (isDark) {
-                    listOf(HazeTint(Color(0xFF10121A).copy(alpha = 0.35f)))
+                tints = if (isLight) {
+                    listOf(HazeTint(Color.White.copy(alpha = 0.24f)))
                 } else {
-                    listOf(HazeTint(Color.White.copy(alpha = 0.35f)))
+                    listOf(
+                        HazeTint(Color(0xFF0A0C10).copy(alpha = 0.16f)),
+                        HazeTint(Color.White.copy(alpha = 0.03f)),
+                    )
                 },
-                blurRadius = 26.dp,
+                blurRadius = 22.dp,
                 noiseFactor = 0f,
                 fallbackTint = HazeTint(
-                    if (isDark) Color(0xFF161923).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.92f),
+                    if (isLight) {
+                        Color.White.copy(alpha = 0.88f)
+                    } else {
+                        Color(0xFF11141B).copy(alpha = 0.84f)
+                    },
                 ),
             ),
-            shadowElevation = if (isDark) 16.dp else 10.dp,
+            shadowElevation = 0.dp,
         )
     }
 }
@@ -181,19 +259,14 @@ private fun DockSurface(
             shadowElevation = visuals.shadowElevation,
             modifier = modifier,
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 content()
             }
         }
     } else {
+        // Clip before hazeEffect and avoid shadow bleed so dynamic backdrop blur stays crisp.
         Box(
             modifier = modifier
-                .shadow(
-                    elevation = visuals.shadowElevation,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.35f),
-                    spotColor = Color.Black.copy(alpha = 0.45f),
-                )
                 .clip(shape)
                 .hazeEffect(state = hazeState, style = hazeStyle) {
                     inputScale = HazeInputScale.Auto
@@ -216,367 +289,449 @@ private fun DockSurface(
 @Composable
 internal fun FloatingBottomDock(
     activeTab: AppTab,
+    unseenHistoryCount: Int,
     downloadState: DownloadState,
     activeThumbnailUrl: String?,
-    dockCollapsed: Boolean,
+    dockMinimized: Boolean,
     dockStyle: DockStyle,
     hazeState: HazeState,
     onTabSelected: (AppTab) -> Unit,
-    onToggleCollapse: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isActiveTransfer = downloadState is DownloadState.Running || downloadState is DownloadState.Paused
+    val visuals = dockVisuals(dockStyle)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Upper floating transfer pill:
+        // - Unscrolled: full width with inline Pause/Resume + Cancel above the 3-tab dock.
+        // - Scrolled up: seamlessly splits into [Home] [Transfer Pill] [Close X].
+        AnimatedVisibility(
+            visible = isActiveTransfer,
+            enter = slideInVertically(
+                animationSpec = ZarditMotion.DockSpringOffset,
+                initialOffsetY = { it / 2 },
+            ) + expandVertically(
+                animationSpec = ZarditMotion.DockSpringSize,
+            ) + fadeIn(tween(ZarditMotion.DOCK_MORPH_MS, easing = ZarditMotionEasing)),
+            exit = slideOutVertically(
+                animationSpec = ZarditMotion.DockSpringOffset,
+                targetOffsetY = { it / 2 },
+            ) + shrinkVertically(
+                animationSpec = ZarditMotion.DockSpringSize,
+            ) + fadeOut(tween(180, easing = ZarditMotionEasing)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = ZarditMotion.DockSpringSize),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AnimatedVisibility(
+                    visible = dockMinimized,
+                    enter = slideInHorizontally(
+                        animationSpec = ZarditMotion.DockSpringOffset,
+                        initialOffsetX = { -it },
+                    ) + expandHorizontally(
+                        animationSpec = ZarditMotion.DockSpringSize,
+                        expandFrom = Alignment.Start,
+                    ) + fadeIn(tween(220, easing = ZarditMotionEasing)),
+                    exit = slideOutHorizontally(
+                        animationSpec = ZarditMotion.DockSpringOffset,
+                        targetOffsetX = { -it },
+                    ) + shrinkHorizontally(
+                        animationSpec = ZarditMotion.DockSpringSize,
+                        shrinkTowards = Alignment.Start,
+                    ) + fadeOut(tween(160, easing = ZarditMotionEasing)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DockCircleButton(
+                            icon = Icons.Rounded.Home,
+                            contentDescription = "Home",
+                            selected = activeTab == AppTab.DOWNLOADER,
+                            dockStyle = dockStyle,
+                            hazeState = hazeState,
+                            onClick = { onTabSelected(AppTab.DOWNLOADER) },
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
+                }
+
+                ActiveTransferPill(
+                    downloadState = downloadState,
+                    activeThumbnailUrl = activeThumbnailUrl,
+                    showInlineCancel = !dockMinimized,
+                    dockStyle = dockStyle,
+                    hazeState = hazeState,
+                    onClick = { onTabSelected(AppTab.DOWNLOADER) },
+                    onPauseDownload = onPauseDownload,
+                    onResumeDownload = onResumeDownload,
+                    onCancelDownload = onCancelDownload,
+                    modifier = Modifier.weight(1f),
+                )
+
+                AnimatedVisibility(
+                    visible = dockMinimized,
+                    enter = slideInHorizontally(
+                        animationSpec = ZarditMotion.DockSpringOffset,
+                        initialOffsetX = { it },
+                    ) + expandHorizontally(
+                        animationSpec = ZarditMotion.DockSpringSize,
+                        expandFrom = Alignment.End,
+                    ) + fadeIn(tween(220, easing = ZarditMotionEasing)),
+                    exit = slideOutHorizontally(
+                        animationSpec = ZarditMotion.DockSpringOffset,
+                        targetOffsetX = { it },
+                    ) + shrinkHorizontally(
+                        animationSpec = ZarditMotion.DockSpringSize,
+                        shrinkTowards = Alignment.End,
+                    ) + fadeOut(tween(160, easing = ZarditMotionEasing)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(10.dp))
+                        DockCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Cancel download",
+                            selected = false,
+                            dockStyle = dockStyle,
+                            hazeState = hazeState,
+                            onClick = onCancelDownload,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Primary 3-tab bottom pill dock (slides smoothly down when scrolling up, returns on scroll down).
+        AnimatedVisibility(
+            visible = !dockMinimized,
+            enter = slideInVertically(
+                animationSpec = ZarditMotion.DockSpringOffset,
+                initialOffsetY = { it },
+            ) + expandVertically(
+                animationSpec = ZarditMotion.DockSpringSize,
+            ) + fadeIn(tween(220, easing = ZarditMotionEasing)),
+            exit = slideOutVertically(
+                animationSpec = ZarditMotion.DockSpringOffset,
+                targetOffsetY = { it },
+            ) + shrinkVertically(
+                animationSpec = ZarditMotion.DockSpringSize,
+            ) + fadeOut(tween(170, easing = ZarditMotionEasing)),
+        ) {
+            DockSurface(
+                style = dockStyle,
+                shape = RoundedCornerShape(32.dp),
+                hazeState = hazeState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp),
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(5.dp),
+                ) {
+                    val tabs = AppTab.entries
+                    val slotWidth = maxWidth / tabs.size
+                    val activeIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = slotWidth * activeIndex,
+                        animationSpec = ZarditMotion.DockIndicatorSpring,
+                        label = "dockIndicatorOffset",
+                    )
+                    val pillShape = RoundedCornerShape(27.dp)
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = indicatorOffset)
+                            .width(slotWidth)
+                            .fillMaxHeight()
+                            .clip(pillShape)
+                            .background(visuals.activePillColor)
+                            .then(
+                                if (visuals.activePillBorder != null) {
+                                    Modifier.border(0.75.dp, visuals.activePillBorder, pillShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
+
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        tabs.forEach { tab ->
+                            val selected = activeTab == tab
+                            val icon = when (tab) {
+                                AppTab.DOWNLOADER -> Icons.Rounded.Home
+                                AppTab.HISTORY -> Icons.Rounded.History
+                                AppTab.SETTINGS -> Icons.Rounded.Settings
+                            }
+                            val iconColor by animateColorAsState(
+                                targetValue = if (selected) visuals.activeIconColor else visuals.inactiveContentColor,
+                                animationSpec = tween(200, easing = ZarditMotionEasing),
+                                label = "dockIconTint",
+                            )
+                            val labelColor by animateColorAsState(
+                                targetValue = if (selected) visuals.activeLabelColor else visuals.inactiveContentColor,
+                                animationSpec = tween(200, easing = ZarditMotionEasing),
+                                label = "dockLabelTint",
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(pillShape)
+                                    .clickable { onTabSelected(tab) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                            ) {
+                                if (tab == AppTab.HISTORY && unseenHistoryCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = ZarditThemeTokens.colors.accent,
+                                                contentColor = ZarditThemeTokens.colors.onAccent,
+                                            ) {
+                                                Text(
+                                                    text = if (unseenHistoryCount > 99) "99+" else "$unseenHistoryCount",
+                                                    style = MaterialTheme.typography.labelSmall.tabular().copy(
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    ),
+                                                )
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = tab.label,
+                                            tint = iconColor,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = tab.label,
+                                        tint = iconColor,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = labelColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    dockStyle: DockStyle,
+    hazeState: HazeState,
+    onClick: () -> Unit,
+) {
+    val visuals = dockVisuals(dockStyle)
+    DockSurface(
+        style = dockStyle,
+        hazeState = hazeState,
+        shape = CircleShape,
+        modifier = Modifier
+            .size(60.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(5.dp)
+                .clip(CircleShape)
+                .background(if (selected) visuals.activePillColor else Color.Transparent)
+                .then(
+                    if (selected && visuals.activePillBorder != null) {
+                        Modifier.border(0.75.dp, visuals.activePillBorder, CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (selected) visuals.activeIconColor else visuals.inactiveContentColor,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveTransferPill(
+    downloadState: DownloadState,
+    activeThumbnailUrl: String?,
+    showInlineCancel: Boolean,
+    dockStyle: DockStyle,
+    hazeState: HazeState,
+    onClick: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = ZarditThemeTokens.colors
-    val isActiveTransfer = downloadState is DownloadState.Running || downloadState is DownloadState.Paused
-    val isPaused = downloadState is DownloadState.Paused
-    val transferTitle = when (downloadState) {
+    val visuals = dockVisuals(dockStyle)
+    val isPausedState = downloadState is DownloadState.Paused
+    val title = when (downloadState) {
         is DownloadState.Running -> downloadState.title
         is DownloadState.Paused -> downloadState.title
         else -> ""
     }.ifBlank { "Zardit Download" }
-    val transferPct = when (downloadState) {
+    val progress = when (downloadState) {
         is DownloadState.Running -> downloadState.progressPercent
         is DownloadState.Paused -> downloadState.progressPercent
         else -> 0f
     }.coerceIn(0f, 100f)
     val smoothProgress by animateFloatAsState(
-        targetValue = (transferPct / 100f).coerceIn(0.04f, 1f),
-        animationSpec = tween(220, easing = ZarditMotionEasing),
+        targetValue = (progress / 100f).coerceIn(0.03f, 1f),
+        animationSpec = tween(240, easing = ZarditMotionEasing),
         label = "dockProgress",
     )
-    val transferSubtitle = when (downloadState) {
+    val subtitle = when (downloadState) {
         is DownloadState.Running -> downloadState.statusLine
-        is DownloadState.Paused -> "Paused · ${transferPct.toInt()}%"
+        is DownloadState.Paused -> "Paused · ${progress.toInt()}%"
         else -> ""
     }
 
-    val shape = if (isActiveTransfer && !dockCollapsed) {
-        RoundedCornerShape(28.dp)
-    } else {
-        CircleShape
-    }
-
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
+    DockSurface(
+        style = dockStyle,
+        shape = RoundedCornerShape(30.dp),
+        hazeState = hazeState,
+        modifier = modifier
+            .height(60.dp)
+            .clip(RoundedCornerShape(30.dp))
+            .clickable(onClick = onClick),
     ) {
-        DockSurface(
-            style = dockStyle,
-            shape = shape,
-            hazeState = hazeState,
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(
-                    animationSpec = tween(
-                        durationMillis = ZarditMotion.DOCK_MORPH_MS,
-                        easing = ZarditMotionEasing,
-                    ),
-                ),
+                .fillMaxSize()
+                .padding(start = 9.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (isActiveTransfer && dockCollapsed) {
-                // Single unified collapsed pill during active transfer (never stacks two bars).
+            TransferThumb(
+                thumbnailUrl = activeThumbnailUrl,
+                title = title,
+                fallbackBg = visuals.activePillColor,
+                iconTint = visuals.activeIconColor,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(11.dp)),
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = visuals.activeLabelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${progress.toInt()}%",
+                        style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.accent,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.5.sp),
+                    color = visuals.inactiveContentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(if (c.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .fillMaxHeight()
+                            .fillMaxWidth(smoothProgress)
                             .clip(CircleShape)
-                            .background(c.activePill)
-                            .clickable(onClick = onToggleCollapse),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Home,
-                            contentDescription = "Expand navigation tabs",
-                            tint = c.text,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(onClick = onToggleCollapse),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        TransferThumb(
-                            thumbnailUrl = activeThumbnailUrl,
-                            title = transferTitle,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(12.dp)),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = transferTitle,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = c.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "${transferPct.toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = c.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(c.surface3),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(smoothProgress)
-                                        .clip(CircleShape)
-                                        .background(c.accent),
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(c.activePill)
-                            .clickable { if (isPaused) onResumeDownload() else onPauseDownload() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = if (isPaused) "Resume download" else "Pause download",
-                            tint = c.text,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onCancelDownload),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cancel download",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                            .background(c.accent),
+                    )
                 }
-            } else {
-                // Single unified dock container — embeds active transfer strip at the top when downloading.
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (isActiveTransfer) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                TransferThumb(
-                                    thumbnailUrl = activeThumbnailUrl,
-                                    title = transferTitle,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(9.dp)),
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = transferTitle,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = "${transferPct.toInt()}%",
-                                            style = MaterialTheme.typography.labelSmall.monoTabular().copy(fontSize = 11.sp),
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.accent,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    Text(
-                                        text = transferSubtitle,
-                                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.sp),
-                                        color = c.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(c.activePill)
-                                            .clickable { if (isPaused) onResumeDownload() else onPauseDownload() },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                            contentDescription = if (isPaused) "Resume download" else "Pause download",
-                                            tint = c.text,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onCancelDownload),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Cancel download",
-                                            tint = c.textSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onToggleCollapse),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "Collapse transfer pill",
-                                            tint = c.textSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
+            }
 
-                            // Razor-thin 2dp progress edge
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .background(c.border),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(smoothProgress)
-                                        .background(c.accent),
-                                )
-                            }
-                        }
-                    }
-
-                    // Primary 3-tab navigation bar (56dp) with smooth sliding pill indicator
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .padding(4.dp),
-                    ) {
-                        val tabs = AppTab.entries
-                        val slotWidth = maxWidth / tabs.size
-                        val activeIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
-                        val indicatorOffset by animateDpAsState(
-                            targetValue = slotWidth * activeIndex,
-                            animationSpec = tween(250, easing = ZarditMotionEasing),
-                            label = "dockIndicatorOffset",
-                        )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(visuals.activePillColor)
+                        .clickable { if (isPausedState) onResumeDownload() else onPauseDownload() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isPausedState) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (isPausedState) "Resume download" else "Pause download",
+                        tint = visuals.activeLabelColor,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                AnimatedVisibility(
+                    visible = showInlineCancel,
+                    enter = expandHorizontally(animationSpec = ZarditMotion.DockSpringSize) + fadeIn(tween(180)),
+                    exit = shrinkHorizontally(animationSpec = ZarditMotion.DockSpringSize) + fadeOut(tween(140)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(2.dp))
                         Box(
                             modifier = Modifier
-                                .offset(x = indicatorOffset)
-                                .width(slotWidth)
-                                .fillMaxHeight()
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(c.activePill),
-                        )
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            tabs.forEach { tab ->
-                                val selected = activeTab == tab
-                                val icon = when (tab) {
-                                    AppTab.DOWNLOADER -> Icons.Rounded.Home
-                                    AppTab.HISTORY -> Icons.Rounded.History
-                                    AppTab.SETTINGS -> Icons.Rounded.Settings
-                                }
-                                val iconColor by animateColorAsState(
-                                    targetValue = if (selected) c.accent else c.textTertiary,
-                                    animationSpec = tween(160, easing = ZarditMotionEasing),
-                                    label = "dockIconTint",
-                                )
-                                val labelColor by animateColorAsState(
-                                    targetValue = if (selected) c.text else c.textTertiary,
-                                    animationSpec = tween(160, easing = ZarditMotionEasing),
-                                    label = "dockLabelTint",
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .clickable { onTabSelected(tab) },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = tab.label,
-                                        tint = iconColor,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = tab.label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = labelColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
+                                .clickable(onClick = onCancelDownload),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel download",
+                                tint = visuals.inactiveContentColor,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
@@ -589,9 +744,10 @@ internal fun FloatingBottomDock(
 private fun TransferThumb(
     thumbnailUrl: String?,
     title: String,
+    fallbackBg: Color,
+    iconTint: Color,
     modifier: Modifier = Modifier,
 ) {
-    val c = ZarditThemeTokens.colors
     if (!thumbnailUrl.isNullOrBlank()) {
         AsyncImage(
             model = thumbnailUrl,
@@ -601,14 +757,14 @@ private fun TransferThumb(
         )
     } else {
         Box(
-            modifier = modifier.background(c.surface2),
+            modifier = modifier.background(fallbackBg),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Download,
                 contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.size(18.dp),
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
             )
         }
     }

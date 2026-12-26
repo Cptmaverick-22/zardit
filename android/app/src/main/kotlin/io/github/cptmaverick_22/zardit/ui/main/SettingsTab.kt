@@ -1,5 +1,7 @@
 package io.github.cptmaverick_22.zardit.ui.main
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,6 +70,7 @@ import io.github.cptmaverick_22.zardit.downloader.ImageFormat
 import io.github.cptmaverick_22.zardit.downloader.QuickDownloadMode
 import io.github.cptmaverick_22.zardit.downloader.ThemeMode
 import io.github.cptmaverick_22.zardit.downloader.ZarditEngine
+import io.github.cptmaverick_22.zardit.ui.theme.ZarditMotionEasing
 import io.github.cptmaverick_22.zardit.ui.theme.ZarditThemeTokens
 import io.github.cptmaverick_22.zardit.ui.theme.accentPaletteFor
 import io.github.cptmaverick_22.zardit.ui.theme.monoTabular
@@ -399,20 +402,30 @@ internal fun SettingsTab(
                 ) {
                     FRAGMENT_CONCURRENCY_CHOICES.forEach { (count, label) ->
                         val active = ui.fragmentConcurrency == count
+                        val segBg by animateColorAsState(
+                            targetValue = if (active) c.accentSoft else Color.Transparent,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "fragBg",
+                        )
+                        val segText by animateColorAsState(
+                            targetValue = if (active) c.accent else c.textSecondary,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "fragText",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp)
+                                .height(34.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .background(segBg)
                                 .clickable { onFragmentConcurrencySelected(count) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (active) c.accent else c.textSecondary,
+                                color = segText,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -794,12 +807,22 @@ internal fun SettingsTab(
                             ThemeMode.LIGHT -> Icons.Rounded.LightMode
                             ThemeMode.DARK -> Icons.Rounded.DarkMode
                         }
+                        val themeBg by animateColorAsState(
+                            targetValue = if (active) c.accentSoft else Color.Transparent,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "themeSegBg",
+                        )
+                        val themeTint by animateColorAsState(
+                            targetValue = if (active) c.accent else c.textSecondary,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "themeSegTint",
+                        )
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(36.dp)
+                                .height(38.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .background(themeBg)
                                 .clickable { onThemeModeSelected(mode) },
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
@@ -807,14 +830,14 @@ internal fun SettingsTab(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = null,
-                                tint = if (active) c.accent else c.textSecondary,
-                                modifier = Modifier.size(15.dp),
+                                tint = themeTint,
+                                modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = mode.label,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (active) c.accent else c.textSecondary,
+                                color = themeTint,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -841,19 +864,29 @@ internal fun SettingsTab(
                 ) {
                     DockStyle.entries.forEach { style ->
                         val active = ui.dockStyle == style
+                        val dockSegBg by animateColorAsState(
+                            targetValue = if (active) c.accentSoft else Color.Transparent,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "dockSegBg",
+                        )
+                        val dockSegText by animateColorAsState(
+                            targetValue = if (active) c.accent else c.textSecondary,
+                            animationSpec = tween(180, easing = ZarditMotionEasing),
+                            label = "dockSegText",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(36.dp)
+                                .height(38.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .background(dockSegBg)
                                 .clickable { onDockStyleSelected(style) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = style.label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                                color = if (active) c.accent else c.textSecondary,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                color = dockSegText,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -886,7 +919,7 @@ internal fun SettingsTab(
                     Text("Accent color", style = MaterialTheme.typography.titleSmall, color = c.text)
                     Text(
                         text = ui.accentColor.label,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
                         fontWeight = FontWeight.Medium,
                         color = c.accent,
                     )
@@ -934,7 +967,7 @@ internal fun SettingsTab(
                             }
                             Text(
                                 text = accent.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                 fontWeight = FontWeight.Medium,
                                 color = if (selected) c.text else c.textTertiary,
                                 maxLines = 1,
@@ -971,7 +1004,7 @@ internal fun SettingsTab(
                         val sizeStr = ui.ffmpegSizeBytes?.let { ZarditEngine.formatFileSize(it) } ?: "~5.0 MB"
                         Text(
                             text = if (ui.ffmpegInstalled) "Installed · $sizeStr" else "Optional · $sizeStr",
-                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 12.5.sp),
                             color = if (ui.ffmpegInstalled) c.success else c.textSecondary,
                         )
                     }
@@ -1179,7 +1212,7 @@ internal fun SettingsTab(
         Spacer(
             modifier = Modifier
                 .navigationBarsPadding()
-                .height(92.dp),
+                .height(108.dp),
         )
     }
 }
