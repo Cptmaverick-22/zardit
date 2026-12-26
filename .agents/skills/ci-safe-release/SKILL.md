@@ -25,4 +25,4 @@ Follow these steps whenever pushing to `main` or publishing/re-issuing a `v*` re
 ## 3. Stage 2 — Tag and Verify `Release`
 1. Only after `main` CI is green across all triggered workflows, verify release notes (`docs/release-notes/vX.Y.Z.md`) and version metadata are aligned.
 2. Create or force-update the release tag (`git tag -f vX.Y.Z`) and push it (if re-issuing an existing tag: `git push origin :refs/tags/vX.Y.Z && git push origin vX.Y.Z`).
-3. Watch `Release` (`gh run watch <release-run-id> --exit-status`) and verify `build-linux`, `build-windows`, `build-android`, and `publish-release` all finish with `success`.
+3. Watch `Release` (`gh run watch <release-run-id> --exit-status`) and verify `prepare-release`, `build-linux`, `build-windows`, `build-android`, and `publish-release` all finish with `success`.

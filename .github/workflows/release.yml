@@ -27,9 +27,66 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.event.inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_publish: ${{ steps.target.outputs.should_publish }}
+      tag: ${{ steps.target.outputs.tag }}
+
+    steps:
+      - name: Resolve release target
+        id: target
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_STR: ${{ github.ref }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.target.outputs.should_publish == 'true'
+        uses: actions/checkout@v6
+
+      - name: Ensure draft release exists
+        if: steps.target.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; build jobs will replace assets with --clobber."
+            exit 0
+          fi
+          notes_path="docs/release-notes/${RELEASE_TAG}.md"
+          if [ -f "$notes_path" ]; then
+            echo "Creating draft release ${RELEASE_TAG} using ${notes_path}"
+            gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --notes-file "$notes_path"
+          else
+            echo "Creating draft release ${RELEASE_TAG} with generated notes"
+            gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
+
   build-linux:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
+    needs: [prepare-release]
+    if: |
+      !cancelled() &&
+      needs.prepare-release.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -60,14 +117,35 @@ jobs:
           chmod +x packaging/linux/AppRun packaging/linux/build_appimage.sh packaging/linux/install_local.sh
           ./packaging/linux/build_appimage.sh
 
-      - name: Upload Linux release artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: zardit-linux-x86_64-appimage
-          path: dist/Zardit-*-x86_64.AppImage
+      - name: Upload Linux asset to release
+        if: needs.prepare-release.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/Zardit-*-x86_64.AppImage)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No Linux release asset found in dist/" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "gh release upload failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
 
   build-windows:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_windows == 'true'
+    needs: [prepare-release]
+    if: |
+      !cancelled() &&
+      needs.prepare-release.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.build_windows == 'true')
     runs-on: windows-latest
     timeout-minutes: 25
 
@@ -104,16 +182,32 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build_windows.ps1
 
-      - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zardit-windows-x64
-          path: |
-            dist/Zardit-*-win64-*.zip
-            dist/Zardit-*-win64-*.exe
+      - name: Upload Windows assets to release
+        if: needs.prepare-release.outputs.should_publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          $zips = @(Get-ChildItem -Path 'dist/Zardit-*-win64-*.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $exes = @(Get-ChildItem -Path 'dist/Zardit-*-win64-*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          if ($zips.Count -eq 0 -or $exes.Count -eq 0) {
+            throw "Expected Windows ZIP and EXE release assets in dist/ (found $($zips.Count) zip, $($exes.Count) exe)"
+          }
+          $files = $zips + $exes
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release upload $env:RELEASE_TAG @files --clobber
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw "gh release upload failed after $attempt attempts" }
+            Start-Sleep -Seconds 5
+          }
 
   build-android:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_android == 'true'
+    needs: [prepare-release]
+    if: |
+      !cancelled() &&
+      needs.prepare-release.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.build_android == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -165,19 +259,34 @@ jobs:
           cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/Zardit-${VERSION}-android-arm64.apk"
           cp android/ffmpeg-addon/build/outputs/apk/release/ffmpeg-addon-arm64-v8a-release.apk "dist/Zardit-FFmpeg-Addon-${VERSION}-android-arm64.apk"
 
-      - name: Upload Android release artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zardit-android-apk
-          path: |
-            dist/Zardit-*-android-arm64.apk
-            dist/Zardit-FFmpeg-Addon-*-android-arm64.apk
+      - name: Upload Android assets to release
+        if: needs.prepare-release.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/Zardit-*-android-arm64.apk dist/Zardit-FFmpeg-Addon-*-android-arm64.apk)
+          if [ "${#files[@]}" -ne 2 ]; then
+            echo "Expected 2 Android release APKs in dist/, found ${#files[@]}" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "gh release upload failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
 
   publish-release:
-    needs: [build-linux, build-windows, build-android]
+    needs: [prepare-release, build-linux, build-windows, build-android]
     if: |
       !failure() && !cancelled() &&
-      (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
+      needs.prepare-release.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -185,11 +294,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Download build artifacts
-        uses: actions/download-artifact@v7
-        with:
-          path: release-assets
-          merge-multiple: true
+      - name: Download release assets for checksum generation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          rm -rf release-assets
+          mkdir -p release-assets
+          gh release download "$RELEASE_TAG" --pattern 'Zardit-*' --dir release-assets --clobber
+          shopt -s nullglob
+          assets=(release-assets/Zardit-*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No Zardit-* assets found on release ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          printf 'Downloaded %d release asset(s):\n' "${#assets[@]}"
+          ls -lh "${assets[@]}"
 
       - name: Generate unified SHA256SUMS.txt
         run: |
@@ -197,21 +317,24 @@ jobs:
           sha256sum Zardit-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Resolve release notes
-        id: release_notes
+      - name: Upload SHA256SUMS.txt and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
-          TAG="${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}"
-          if [ -f "docs/release-notes/${TAG}.md" ]; then
-            echo "path=docs/release-notes/${TAG}.md" >> "$GITHUB_OUTPUT"
-            echo "Using curated notes from docs/release-notes/${TAG}.md"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" release-assets/SHA256SUMS.txt --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to upload SHA256SUMS.txt after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          notes_path="docs/release-notes/${RELEASE_TAG}.md"
+          if [ -f "$notes_path" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --title "$RELEASE_TAG" --notes-file "$notes_path"
           else
-            echo "No curated notes for ${TAG}; falling back to generated notes"
+            gh release edit "$RELEASE_TAG" --draft=false --title "$RELEASE_TAG"
           fi
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}
-          body_path: ${{ steps.release_notes.outputs.path }}
-          files: release-assets/*
-          generate_release_notes: ${{ steps.release_notes.outputs.path == '' }}
