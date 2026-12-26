@@ -30,19 +30,43 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal object MediaTransfer {
-    private const val IO_BUFFER_BYTES = 64 * 1024
-    private const val PROBE_TIMEOUT_MS = 2_500
+    private const val IO_BUFFER_BYTES = 256 * 1024
+    private const val PROBE_TIMEOUT_MS = 1_800
     private const val MAX_PROBE_CACHE_SIZE = 512
+    internal const val PROBE_CACHE_TTL_MS = 10L * 60L * 1000L
     private const val MULTI_RANGE_MIN_BYTES = 4L * 1024L * 1024L
     private const val MULTI_RANGE_LARGE_BYTES = 24L * 1024L * 1024L
     private const val MULTI_RANGE_CHUNKS = 3
     private const val MULTI_RANGE_LARGE_CHUNKS = 4
+    private const val MAX_MULTI_RANGE_CHUNKS = 6
     private val cancelledDirectIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    private data class ProbeMeta(
+    internal data class ProbeMeta(
         val size: Long,
         val acceptsRanges: Boolean,
+        val cachedAtMs: Long,
     )
+
+    internal fun isProbeFresh(meta: ProbeMeta, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val age = nowMs - meta.cachedAtMs
+        return age in 0L..PROBE_CACHE_TTL_MS
+    }
+
+    internal fun resolveMultiRangeChunks(totalBytes: Long, maxChunks: Int): Int {
+        val clampedMax = maxChunks.coerceIn(2, MAX_MULTI_RANGE_CHUNKS)
+        return when {
+            totalBytes >= MULTI_RANGE_LARGE_BYTES -> maxOf(MULTI_RANGE_LARGE_CHUNKS, clampedMax).coerceAtMost(MAX_MULTI_RANGE_CHUNKS)
+            totalBytes >= MULTI_RANGE_MIN_BYTES -> MULTI_RANGE_CHUNKS.coerceAtMost(clampedMax)
+            else -> 1
+        }
+    }
+
+    internal fun jitteredBackoffMs(baseMs: Long, attempt: Int): Long {
+        // Deterministic-safe +/-15% jitter avoids synchronized retry bursts on 429/503 CDNs.
+        val spread = (baseMs * 0.15).toLong().coerceAtLeast(1L)
+        val delta = ((System.nanoTime() xor (attempt.toLong() * 31L)) and 0x7FFF_FFFFL) % (spread * 2L + 1L)
+        return (baseMs - spread + delta).coerceAtLeast(100L)
+    }
 
     private val probeCache: MutableMap<String, ProbeMeta> = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, ProbeMeta>(64, 0.75f, true) {
@@ -168,12 +192,23 @@ internal object MediaTransfer {
 
     private fun rememberProbeMeta(url: String, size: Long, acceptsRanges: Boolean) {
         if (size <= 0L) return
-        probeCache[url] = ProbeMeta(size = size, acceptsRanges = acceptsRanges)
+        probeCache[url] = ProbeMeta(
+            size = size,
+            acceptsRanges = acceptsRanges,
+            cachedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    private fun getFreshProbeMeta(url: String): ProbeMeta? {
+        val entry = probeCache[url] ?: return null
+        if (isProbeFresh(entry)) return entry
+        probeCache.remove(url)
+        return null
     }
 
     fun probeUrlSize(url: String): Long? {
         if (url.isBlank() || isManifestStreamUrl(url)) return null
-        probeCache[url]?.let { return it.size }
+        getFreshProbeMeta(url)?.let { return it.size }
 
         runCatching {
             val (conn, _) = openSafePublicConnection(
@@ -236,7 +271,7 @@ internal object MediaTransfer {
         val out = LinkedHashMap<String, Long?>(unique.size)
         val pending = ArrayList<String>()
         for (u in unique) {
-            val cached = probeCache[u]
+            val cached = getFreshProbeMeta(u)
             if (cached != null) {
                 out[u] = cached.size
             } else if (!isManifestStreamUrl(u)) {
@@ -446,6 +481,7 @@ internal object MediaTransfer {
         progressStart: Float,
         progressSpan: Float,
         processId: String?,
+        maxChunks: Int,
         onProgress: (Float, String) -> Unit,
     ): Boolean {
         val lower = fileUrl.lowercase(Locale.US)
@@ -453,7 +489,7 @@ internal object MediaTransfer {
             return false
         }
 
-        val cachedMeta = probeCache[fileUrl]
+        val cachedMeta = getFreshProbeMeta(fileUrl)
         val headInfo = if (cachedMeta != null && cachedMeta.acceptsRanges && cachedMeta.size >= MULTI_RANGE_MIN_BYTES) {
             cachedMeta.size
         } else if (cachedMeta != null && !cachedMeta.acceptsRanges) {
@@ -486,11 +522,7 @@ internal object MediaTransfer {
             }.getOrNull() ?: return false
         }
 
-        val chunkCount = if (headInfo >= MULTI_RANGE_LARGE_BYTES) {
-            MULTI_RANGE_LARGE_CHUNKS
-        } else {
-            MULTI_RANGE_CHUNKS
-        }
+        val chunkCount = resolveMultiRangeChunks(headInfo, maxChunks)
         val ranges = computeChunkRanges(headInfo, chunkCount)
         if (ranges.size < 2) return false
 
@@ -616,6 +648,7 @@ internal object MediaTransfer {
         processId: String? = null,
         allowResume: Boolean = false,
         multiRange: Boolean = false,
+        maxChunks: Int = MULTI_RANGE_LARGE_CHUNKS,
         onProgress: (Float, String) -> Unit,
     ) {
         val lower = fileUrl.lowercase(Locale.US)
@@ -631,12 +664,12 @@ internal object MediaTransfer {
 
         val initialExisting = if (allowResume && destFile.isFile) destFile.length() else 0L
         if (multiRange && initialExisting == 0L) {
-            if (tryMultiRangeDirectHttp(fileUrl, destFile, baseHeaders, progressStart, progressSpan, processId, onProgress)) {
+            if (tryMultiRangeDirectHttp(fileUrl, destFile, baseHeaders, progressStart, progressSpan, processId, maxChunks, onProgress)) {
                 return
             }
         }
 
-        val retryBackoffMs = longArrayOf(500L, 1_500L)
+        val retryBackoffMs = longArrayOf(400L, 1_200L, 2_800L)
         var lastError: Throwable? = null
         for (attempt in 0..retryBackoffMs.size) {
             if (isCancelled(processId)) {
@@ -664,7 +697,7 @@ internal object MediaTransfer {
                         val ioErr = IOException("HTTP $code downloading media.")
                         if (code in setOf(408, 429, 500, 502, 503, 504) && attempt < retryBackoffMs.size) {
                             lastError = ioErr
-                            sleepWithCancel(processId, retryBackoffMs[attempt])
+                            sleepWithCancel(processId, jitteredBackoffMs(retryBackoffMs[attempt], attempt))
                             continue
                         }
                         throw ioErr
@@ -705,7 +738,7 @@ internal object MediaTransfer {
                 lastError = ioe
                 if (attempt < retryBackoffMs.size) {
                     DiagnosticLog.log("HttpRetry", "Attempt ${attempt + 1} failed (${ioe.message}); retrying…")
-                    sleepWithCancel(processId, retryBackoffMs[attempt])
+                    sleepWithCancel(processId, jitteredBackoffMs(retryBackoffMs[attempt], attempt))
                     continue
                 }
                 throw ioe

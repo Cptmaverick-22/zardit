@@ -1,6 +1,7 @@
 """Shared Dark/Light/System theme tokens, QSS builder, and Rich themes."""
 
 import os
+import re
 from config import load_settings, remember_setting
 
 THEME_MODES = ("system", "light", "dark")
@@ -215,6 +216,8 @@ GUI_PALETTES = {
         "danger_border": "rgba(244, 63, 94, 0.32)",
         "danger_text": "#E11D48",
         "thumb_bg": "#E3E6EC",
+        "shimmer_a": "#E8EBF0",
+        "shimmer_b": "#F3F5F8",
         "list_alt": "#EEF0F4",
         "list_selected": "rgba(225, 29, 72, 0.10)",
         "list_selected_text": "#0F131B",
@@ -269,6 +272,8 @@ GUI_PALETTES = {
         "danger_border": "rgba(244, 63, 94, 0.34)",
         "danger_text": "#FB7185",
         "thumb_bg": "#1A1E26",
+        "shimmer_a": "#171A22",
+        "shimmer_b": "#232734",
         "list_alt": "#161922",
         "list_selected": "rgba(225, 29, 72, 0.16)",
         "list_selected_text": "#F4F5F8",
@@ -314,20 +319,53 @@ def get_gui_palette(theme_name, accent=None):
     return base
 
 
-def build_qt_stylesheet(theme_name, accent=None):
-    """Generate a modern QSS stylesheet for 'light' or 'dark' theme and accent."""
+def _scale_qss_metrics(qss: str, scale: float) -> str:
+    """Scale QSS font sizes and input heights proportionally; no-op at scale=1.0."""
+
+    if abs(scale - 1.0) < 0.01:
+        return qss
+    s = max(0.9, min(1.35, float(scale)))
+
+    def _scale_font(match: re.Match) -> str:
+        val = float(match.group(1))
+        scaled = round(val * s * 2.0) / 2.0
+        text = f"{int(scaled)}" if scaled.is_integer() else f"{scaled:.1f}"
+        return f"font-size: {text}px"
+
+    out = re.sub(r"font-size:\s*(\d+(?:\.\d+)?)px", _scale_font, qss)
+    input_min_h = int(round(22 * s))
+    out = out.replace("min-height: 22px;", f"min-height: {input_min_h}px;")
+    check_sz = int(round(16 * s))
+    out = re.sub(
+        r"(QLabel#subtitleCheck\s*\{[^}]*?\})",
+        lambda m: (
+            m.group(1)
+            .replace("min-width: 16px;", f"min-width: {check_sz}px;")
+            .replace("max-width: 16px;", f"max-width: {check_sz}px;")
+            .replace("min-height: 16px;", f"min-height: {check_sz}px;")
+            .replace("max-height: 16px;", f"max-height: {check_sz}px;")
+        ),
+        out,
+        count=1,
+        flags=re.DOTALL,
+    )
+    return out
+
+
+def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
+    """Generate a modern QSS stylesheet for 'light' or 'dark' theme, accent, and UI scale."""
 
     c = get_gui_palette(theme_name, accent=accent)
 
-    return f"""
+    qss = f"""
     QWidget {{
         color: {c["text"]};
-        font-size: 13px;
+        font-size: 13.5px;
     }}
 
     QWidget#mainWindow {{
         background-color: {c["bg"]};
-        border: 1px solid {c["border_strong"]};
+        border: none;
     }}
 
     QWidget#scrollContent, QWidget#contentHost {{
@@ -406,8 +444,8 @@ def build_qt_stylesheet(theme_name, accent=None):
         color: {c["text_secondary"]};
         border: 1px solid transparent;
         border-radius: 10px;
-        padding: 9px 12px;
-        font-size: 13px;
+        padding: 10px 12px;
+        font-size: 13.5px;
         font-weight: 600;
         text-align: left;
     }}
@@ -592,7 +630,7 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QLabel#pageTitle {{
-        font-size: 19px;
+        font-size: 22px;
         font-weight: 700;
         color: {c["text"]};
     }}
@@ -613,31 +651,31 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QLabel#sectionTitle {{
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 600;
         color: {c["text_secondary"]};
     }}
 
     QLabel#cardHeading {{
-        font-size: 13.5px;
+        font-size: 15px;
         font-weight: 600;
         color: {c["text"]};
     }}
 
     QLabel#fieldLabel {{
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 600;
         color: {c["text_secondary"]};
     }}
 
     QLabel#mediaTitle {{
-        font-size: 15px;
+        font-size: 16.5px;
         font-weight: 700;
         color: {c["text"]};
     }}
 
     QLabel#mediaMeta {{
-        font-size: 12.5px;
+        font-size: 13px;
         color: {c["text_secondary"]};
     }}
 
@@ -742,9 +780,30 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QFrame#privacyCallout {{
-        background-color: {c["surface_alt"]};
-        border: 1px solid {c["border"]};
+        background-color: {c["success_bg"]};
+        border: 1px solid {c["success_border"]};
         border-radius: 12px;
+    }}
+
+    QPushButton#segmentTab {{
+        background-color: transparent;
+        color: {c["text_secondary"]};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 7px 12px;
+        font-size: 12.5px;
+        font-weight: 600;
+    }}
+
+    QPushButton#segmentTab:hover {{
+        color: {c["text"]};
+        background-color: {c["surface_hover"]};
+    }}
+
+    QPushButton#segmentTab:checked {{
+        background-color: {c["segment_active_bg"]};
+        color: {c["text"]};
+        border: 1px solid {c["border_strong"]};
     }}
 
     QPushButton#imageFormatPill {{
@@ -752,8 +811,8 @@ def build_qt_stylesheet(theme_name, accent=None):
         color: {c["text"]};
         border: 1px solid {c["border"]};
         border-radius: 10px;
-        padding: 8px 12px;
-        font-size: 12.5px;
+        padding: 9px 14px;
+        font-size: 13px;
         font-weight: 600;
     }}
 
@@ -836,19 +895,48 @@ def build_qt_stylesheet(theme_name, accent=None):
         border-radius: 12px;
     }}
 
-    QPushButton#platformTile {{
+    QToolButton#platformTile {{
         background-color: {c["surface_alt"]};
         color: {c["text"]};
         border: 1px solid {c["border"]};
-        border-radius: 12px;
-        padding: 12px 6px;
+        border-radius: 13px;
+        padding: 12px 6px 10px 6px;
+        font-size: 12.5px;
+        font-weight: 600;
+    }}
+
+    QToolButton#platformTile:hover {{
+        background-color: {c["surface_hover"]};
+        border-color: {c["border_strong"]};
+    }}
+
+    QToolButton#platformTile:pressed {{
+        background-color: {c["accent_soft"]};
+        border-color: {c["accent_soft_border"]};
+    }}
+
+    QPushButton#historyPlayBtn {{
+        background-color: {c["accent"]};
+        color: {c["accent_text"]};
+        border: none;
+        border-radius: 8px;
+        padding: 4px 12px;
         font-size: 12px;
         font-weight: 600;
     }}
 
-    QPushButton#platformTile:hover {{
-        background-color: {c["surface_hover"]};
-        border-color: {c["border_strong"]};
+    QPushButton#historyPlayBtn:hover {{
+        background-color: {c["accent_hover"]};
+    }}
+
+    QPushButton#historyPlayBtn:pressed {{
+        background-color: {c["accent_pressed"]};
+    }}
+
+    QPushButton#historyPlayBtn:disabled {{
+        background-color: {c["disabled_bg"]};
+        color: {c["disabled_text"]};
+        border: none;
     }}
 
     QFrame#recentTile {{
@@ -918,16 +1006,49 @@ def build_qt_stylesheet(theme_name, accent=None):
         color: {c["text_secondary"]};
         border: none;
         border-radius: 8px;
-        padding: 5px 8px;
-        font-size: 11.5px;
+        padding: 5px 10px;
+        font-size: 12px;
         font-weight: 600;
     }}
 
     QPushButton#subSegmentBtn:hover {{
         color: {c["text"]};
+        background-color: {c["surface_hover"]};
     }}
 
     QPushButton#subSegmentBtn:checked {{
+        background-color: {c["accent_soft"]};
+        color: {c["accent"]};
+        border: none;
+    }}
+
+    QFrame#subtitleDrawerCard {{
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
+        border-radius: 12px;
+    }}
+
+    QFrame#deliveryTrack {{
+        background-color: {c["surface"]};
+        border: 1px solid {c["border"]};
+        border-radius: 9px;
+    }}
+
+    QPushButton#deliveryPill {{
+        background-color: transparent;
+        color: {c["text_secondary"]};
+        border: none;
+        border-radius: 7px;
+        padding: 4px 10px;
+        font-size: 11.5px;
+        font-weight: 600;
+    }}
+
+    QPushButton#deliveryPill:hover {{
+        color: {c["text"]};
+    }}
+
+    QPushButton#deliveryPill:checked {{
         background-color: {c["accent_soft"]};
         color: {c["accent"]};
     }}
@@ -941,6 +1062,10 @@ def build_qt_stylesheet(theme_name, accent=None):
         min-height: 22px;
         selection-background-color: {c["accent"]};
         selection-color: {c["accent_text"]};
+    }}
+
+    QPlainTextEdit#offlineSourceInput {{
+        min-height: 160px;
     }}
 
     QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover {{
@@ -999,11 +1124,12 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QPushButton#subtitleTrigger {{
-        background-color: {c["input_bg"]};
+        background-color: {c["surface_alt"]};
         color: {c["text"]};
         border: 1px solid {c["border"]};
-        border-radius: 10px;
-        padding: 8px 12px;
+        border-radius: 11px;
+        padding: 9px 14px;
+        font-size: 13px;
         font-weight: 600;
         text-align: left;
     }}
@@ -1014,8 +1140,8 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QPushButton#subtitleTrigger[selected="true"] {{
-        background-color: {c["accent_soft"]};
-        border: 1px solid {c["accent_soft_border"]};
+        background-color: {c["surface_alt"]};
+        border: 1px solid {c["border"]};
     }}
 
     QPushButton#subtitleTrigger:disabled {{
@@ -1051,6 +1177,10 @@ def build_qt_stylesheet(theme_name, accent=None):
     QRadioButton#pillRadio::indicator {{
         width: 0px;
         height: 0px;
+        border: none;
+        background: transparent;
+        margin: 0px;
+        padding: 0px;
     }}
 
     QPushButton {{
@@ -1083,7 +1213,7 @@ def build_qt_stylesheet(theme_name, accent=None):
         border: none;
         border-radius: 11px;
         padding: 10px 20px;
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 600;
     }}
 
@@ -1113,6 +1243,27 @@ def build_qt_stylesheet(theme_name, accent=None):
         background-color: {c["accent"]};
         color: {c["accent_text"]};
         border-color: {c["accent"]};
+    }}
+
+    QPushButton#softDangerBtn {{
+        background-color: {c["danger_bg"]};
+        color: {c["danger_text"]};
+        border: 1px solid {c["danger_border"]};
+        border-radius: 10px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 600;
+    }}
+
+    QPushButton#softDangerBtn:hover {{
+        background-color: {c["danger_border"]};
+        color: {c["danger_text"]};
+    }}
+
+    QPushButton#softDangerBtn:disabled {{
+        background-color: {c["disabled_bg"]};
+        color: {c["disabled_text"]};
+        border-color: transparent;
     }}
 
     QPushButton#accentSoftBtn:disabled {{
@@ -1263,11 +1414,11 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QLabel#subtitleCheck {{
-        min-width: 15px;
-        max-width: 15px;
-        min-height: 15px;
-        max-height: 15px;
-        border-radius: 4px;
+        min-width: 16px;
+        max-width: 16px;
+        min-height: 16px;
+        max-height: 16px;
+        border-radius: 5px;
         border: 1.5px solid {c["text_muted"]};
         background-color: transparent;
         color: {c["accent_text"]};
@@ -1282,13 +1433,13 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QLabel#formatTitle {{
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 700;
         color: {c["text"]};
     }}
 
     QLabel#formatDetail {{
-        font-size: 11.5px;
+        font-size: 12px;
         color: {c["text_secondary"]};
     }}
 
@@ -1297,7 +1448,7 @@ def build_qt_stylesheet(theme_name, accent=None):
         color: {c["text_secondary"]};
         border: none;
         padding: 0px 2px;
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 600;
     }}
 
@@ -1307,7 +1458,7 @@ def build_qt_stylesheet(theme_name, accent=None):
     }}
 
     QLabel#formatSize {{
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 500;
         color: {c["text_secondary"]};
     }}
@@ -1396,6 +1547,7 @@ def build_qt_stylesheet(theme_name, accent=None):
         color: {c["text"]};
     }}
     """
+    return _scale_qss_metrics(qss, scale)
 
 
 # --------------------------------------------------------------------------

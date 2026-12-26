@@ -1866,6 +1866,7 @@ object ZarditEngine {
                 val firstErr = AtomicReference<Throwable?>(null)
                 val siblingAborted = AtomicBoolean(false)
                 try {
+                    val maxChunks = ZarditPrefs(context).getFragmentConcurrency()
                     val vFut = pool.submit {
                         try {
                             MediaTransfer.downloadDirectHttp(
@@ -1876,6 +1877,7 @@ object ZarditEngine {
                                 processId = processId,
                                 allowResume = isResume,
                                 multiRange = multiRangeEnabled,
+                                maxChunks = maxChunks,
                             ) { pct, _ ->
                                 if (siblingAborted.get()) throw CancellationException("Download cancelled.")
                                 synchronized(progressLock) {
@@ -1899,6 +1901,7 @@ object ZarditEngine {
                                 processId = processId,
                                 allowResume = isResume,
                                 multiRange = multiRangeEnabled,
+                                maxChunks = maxChunks,
                             ) { pct, _ ->
                                 if (siblingAborted.get()) throw CancellationException("Download cancelled.")
                                 synchronized(progressLock) {
@@ -1930,6 +1933,7 @@ object ZarditEngine {
                     processId = processId,
                     allowResume = isResume,
                     multiRange = multiRangeEnabled,
+                    maxChunks = ZarditPrefs(context).getFragmentConcurrency(),
                     onProgress = onProgress,
                 )
                 return trimVideoIfClipped(outFile)
@@ -1966,6 +1970,7 @@ object ZarditEngine {
                     throw (err ?: CancellationException("Download cancelled."))
                 }
                 DiagnosticLog.log("InfoCache", "Cached info download retry without cache: ${err?.message}")
+                infoMemoryCache.remove(infoCacheKey(url))
                 runCatching { cachedJson.delete() }
             }
             SubtitleDownloader.executeYtDlpRequest(

@@ -7,6 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -980,10 +983,13 @@ class DownloadService : Service() {
                         retryIntent,
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
-                    val note = NotificationCompat.Builder(this@DownloadService, CHANNEL_ID)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                    val note = NotificationCompat.Builder(this@DownloadService, ALERT_CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_stat_zardit)
+                        .setColor(NOTIFICATION_ACCENT_COLOR)
+                        .setLargeIcon(BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher))
                         .setContentTitle("Quick Download failed — tap to open")
                         .setContentText(msg)
+                        .setDefaults(NotificationCompat.DEFAULT_ALL)
                         .setOngoing(false)
                         .setAutoCancel(true)
                         .setContentIntent(retryPending)
@@ -1067,14 +1073,35 @@ class DownloadService : Service() {
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Downloads",
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+
+            val progressChannel = NotificationChannel(
+                PROGRESS_CHANNEL_ID,
+                "Download Progress",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Zardit media download progress"
+                description = "Live progress bar for active media downloads"
+                setShowBadge(false)
             }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
+            val defaultSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Download Status",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Alerts when downloads finish or fail"
+                enableVibration(true)
+                setSound(defaultSound, audioAttrs)
+            }
+
+            mgr.createNotificationChannel(progressChannel)
+            mgr.createNotificationChannel(alertChannel)
         }
     }
 
@@ -1084,12 +1111,17 @@ class DownloadService : Service() {
         progress: Int,
         indeterminate: Boolean,
         ongoing: Boolean,
-    ) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setSmallIcon(R.mipmap.ic_launcher)
+    ) = NotificationCompat.Builder(
+        this,
+        if (ongoing) PROGRESS_CHANNEL_ID else ALERT_CHANNEL_ID,
+    )
+        .setSmallIcon(R.drawable.ic_stat_zardit)
+        .setColor(NOTIFICATION_ACCENT_COLOR)
         .setContentTitle(title)
         .setContentText(text)
-        .setOnlyAlertOnce(true)
+        .setOnlyAlertOnce(ongoing)
         .setOngoing(ongoing)
+        .setAutoCancel(!ongoing)
         .setContentIntent(
             PendingIntent.getActivity(
                 this,
@@ -1112,6 +1144,9 @@ class DownloadService : Service() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
                 addAction(0, "Cancel", cancelPending)
+            } else {
+                setDefaults(NotificationCompat.DEFAULT_ALL)
+                setLargeIcon(BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher))
             }
         }
         .build()
@@ -1140,7 +1175,10 @@ class DownloadService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "zardit_downloads"
+        private const val LEGACY_CHANNEL_ID = "zardit_downloads"
+        internal const val PROGRESS_CHANNEL_ID = "zardit_download_progress_v2"
+        internal const val ALERT_CHANNEL_ID = "zardit_download_alerts_v2"
+        private const val NOTIFICATION_ACCENT_COLOR = 0xFFE11D48.toInt()
         private const val NOTIFICATION_ID = 1001
 
         private const val ACTION_START = "io.github.cptmaverick_22.zardit.action.START"

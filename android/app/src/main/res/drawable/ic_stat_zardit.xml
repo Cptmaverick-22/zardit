@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <!-- Simplified monochrome Zardit flame silhouette with transparent play-arrow cutout. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M132,34 C142,62 174,74 182,110 C188,96 198,90 200,108 C205,154 178,206 128,214 C76,206 52,162 58,118 C61,98 76,88 82,106 C86,74 114,54 132,34 Z M108,118 L162,148 L108,178 Z" />
+</vector>

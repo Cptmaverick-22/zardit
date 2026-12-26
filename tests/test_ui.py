@@ -139,8 +139,8 @@ class GuiInterfaceTests(unittest.TestCase):
             QBoxLayout.Direction.LeftToRight,
         )
         wide_margins = self.window.content_layout.contentsMargins()
-        self.assertEqual(wide_margins.left(), 24)
-        self.assertEqual(wide_margins.right(), 24)
+        self.assertEqual(wide_margins.left(), 32)
+        self.assertEqual(wide_margins.right(), 32)
 
     def test_history_page_scrolls_instead_of_clipping(self):
         # The history page used to be a bare widget: at the minimum window size
@@ -156,13 +156,39 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertIs(
             self.window.pages.currentWidget(), self.window.history_scroll
         )
-        self.assertTrue(self.window.history_scroll.verticalScrollBar().isVisible())
+        # Native OS chrome removed the 40px custom title bar, so the empty card fits
+        # cleanly at 460px tall; verify scrollbar activates whenever content exceeds viewport.
+        if self.window.history_page.minimumSizeHint().height() > self.window.history_scroll.viewport().height():
+            self.assertTrue(self.window.history_scroll.verticalScrollBar().isVisible())
+        else:
+            self.assertEqual(
+                self.window.history_scroll.verticalScrollBarPolicy(),
+                gui.Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+            )
 
         toolbar = self.window.history_page_layout.itemAt(0).widget()
         for widget in (toolbar, self.window.history_empty_card):
             self.assertGreaterEqual(
                 widget.height(), widget.layout().minimumSize().height()
             )
+
+        # Populate enough items to exceed the 460px viewport and verify scrollbar appears.
+        sample_entries = [
+            {
+                "id": f"scroll-{i}",
+                "title": f"Scroll Test Item {i}",
+                "channel": "Creator",
+                "quality": "1080p MP4",
+                "kind": "video",
+                "size": 1024,
+                "file_path": f"/tmp/nonexistent_scroll_{i}.mp4",
+            }
+            for i in range(10)
+        ]
+        with mock.patch.object(gui, "load_history", return_value=sample_entries):
+            self.window.refresh_history()
+            self.app.processEvents()
+        self.assertTrue(self.window.history_scroll.verticalScrollBar().isVisible())
 
     def test_responsive_header_tiles_and_hints(self):
         # At narrow width (< 580), header stacks, header controls stack, url_hint hides, and tiles wrap to 2 columns.
@@ -241,7 +267,8 @@ class GuiInterfaceTests(unittest.TestCase):
 
         self.window.show_page("history")
         self.assertEqual(self.window.history_list.count(), 2)
-        self.assertIn("2", self.window.nav_history_btn.text())
+        self.assertEqual(self.window.nav_history_btn.text(), "History (2)")
+        self.assertTrue(self.window.sidebar_history_badge.isHidden())
 
         self.window.set_history_filter("audio")
         self.assertEqual(self.window.history_list.count(), 1)
@@ -2450,20 +2477,21 @@ class GuiInterfaceTests(unittest.TestCase):
             self.window.settings_daily_label.geometry().right(),
             self.window.settings_page.width(),
         )
-        # Actions wrap into 2x2 grid at narrow widths
+        # Actions stack cleanly full-width (1x4) at narrow widths
         idx_about = self.window.settings_actions_grid.indexOf(self.window.about_button)
         r_a, c_a, _, _ = self.window.settings_actions_grid.getItemPosition(idx_about)
-        self.assertEqual((r_a, c_a), (1, 1))
+        self.assertEqual((r_a, c_a), (3, 0))
         # Defaults stack cleanly (label above combo) at narrow widths
         idx_fc = self.window.settings_defaults_grid.indexOf(self.window.fragment_concurrency_combo)
         r_fc, c_fc, _, _ = self.window.settings_defaults_grid.getItemPosition(idx_fc)
         self.assertEqual((r_fc, c_fc), (7, 0))
 
-        # Wide screen shows 2-column Settings layout with full-width audio/fragment dropdowns
-        # so long labels ("Original audio (no conversion)") never truncate.
-        self.window.resize(1400, 900)
+        # Standard desktop (1120x740) keeps scale=1.0, 220px sidebar, and full-width audio/fragment rows.
+        self.window.resize(1120, 740)
         self.app.processEvents()
         self.assertFalse(self.window._is_narrow)
+        self.assertEqual(self.window._ui_scale, 1.0)
+        self.assertEqual(self.window.sidebar_rail.width(), 220)
         self.assertEqual(
             self.window.settings_defaults_grid.getItemPosition(idx_fc)[:2],
             (5, 0),
@@ -2475,6 +2503,19 @@ class GuiInterfaceTests(unittest.TestCase):
         )
         self.assertGreater(self.window.default_audio_combo.width(), self.window.default_video_combo.width())
         self.assertGreater(self.window.fragment_concurrency_combo.width(), self.window.playlist_concurrency_combo.width())
+
+        # Widescreen (1400x900) switches to balanced 2x2 Settings grid and scales up cleanly.
+        self.window.resize(1400, 900)
+        self.app.processEvents()
+        self.assertAlmostEqual(self.window._ui_scale, 1.12, places=2)
+        idx_ab = self.window.settings_defaults_grid.indexOf(self.window.default_audio_combo)
+        idx_vq = self.window.settings_defaults_grid.indexOf(self.window.default_video_combo)
+        idx_pc = self.window.settings_defaults_grid.indexOf(self.window.playlist_concurrency_combo)
+        idx_fc = self.window.settings_defaults_grid.indexOf(self.window.fragment_concurrency_combo)
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_ab), (1, 0, 1, 1))
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_vq), (1, 1, 1, 1))
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_pc), (3, 0, 1, 1))
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_fc), (3, 1, 1, 1))
         self.assertEqual(len(self.window.accent_buttons), len(theme.ACCENT_MODES))
         self.assertEqual(theme.get_saved_accent(), "red")
         self.window.set_accent_mode("teal")
@@ -2644,9 +2685,10 @@ class GuiInterfaceTests(unittest.TestCase):
             self.app.processEvents()
 
     def test_desktop_redesign_frameless_sidebar_split_scroll_and_order(self):
-        # True frameless window with custom draggable title bar
-        self.assertTrue(bool(self.window.windowFlags() & gui.Qt.WindowType.FramelessWindowHint))
-        self.assertEqual(self.window.title_bar.height(), 40)
+        # Native OS window chrome (resizable, no FramelessWindowHint)
+        self.assertFalse(bool(self.window.windowFlags() & gui.Qt.WindowType.FramelessWindowHint))
+        self.assertTrue(bool(self.window.windowFlags() & gui.Qt.WindowType.Window))
+        self.assertLessEqual(self.window.minimumWidth(), 420)
 
         # Sidebar collapses to narrow top nav below 680px and restores at >= 680px
         self.window.show()
@@ -2661,6 +2703,51 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertFalse(self.window._is_sidebar_collapsed)
         self.assertTrue(self.window.sidebar_rail.isVisible())
         self.assertFalse(self.window.narrow_nav_bar.isVisible())
+
+        # Settings & Downloader scale up and utilize maximized width cleanly without huge side gutters
+        self.window.show_page("settings")
+        self.window.resize(1920, 1080)
+        self.app.processEvents()
+        self.assertGreaterEqual(self.window._ui_scale, 1.2)
+        self.assertGreaterEqual(self.window.sidebar_rail.width(), 260)
+        self.assertGreaterEqual(self.window.ig_button.height(), 84)
+        self.assertGreaterEqual(self.window.download_button.height(), 54)
+        self.assertGreaterEqual(self.window.settings_container.width(), 1400)
+        idx_ab = self.window.settings_defaults_grid.indexOf(self.window.default_audio_combo)
+        idx_fc = self.window.settings_defaults_grid.indexOf(self.window.fragment_concurrency_combo)
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_ab), (1, 0, 1, 1))
+        self.assertEqual(self.window.settings_defaults_grid.getItemPosition(idx_fc), (3, 1, 1, 1))
+        self.assertEqual(theme.build_qt_stylesheet("dark", scale=1.0), theme.build_qt_stylesheet("dark"))
+        scaled_qss = theme.build_qt_stylesheet("dark", scale=1.24)
+        self.assertRegex(scaled_qss, r"QWidget\s*\{[^}]*font-size:\s*16\.5px;")
+        self.assertRegex(theme.build_qt_stylesheet("dark"), r"QWidget\s*\{[^}]*font-size:\s*13\.5px;")
+        self.window.show_page("downloader")
+        self.app.processEvents()
+        self.assertGreaterEqual(self.window.url_card.width(), 1500)
+        # Returning to idle must never violently shrink a 1920x1080 window down to 620px
+        self.window.set_state("idle")
+        self.app.processEvents()
+        self.assertGreaterEqual(self.window.height(), 1000)
+        # Quick launch tiles stay balanced rounded cards (never flat stretched pancakes)
+        tile0 = self.window.platform_tiles[0]
+        self.assertLessEqual(tile0.width(), 170)
+        self.assertGreaterEqual(tile0.height(), 120)
+        self.assertLessEqual(tile0.width() / max(1, tile0.height()), 1.6)
+        self.window.resize(1120, 740)
+        self.app.processEvents()
+        self.assertEqual(self.window._ui_scale, 1.0)
+        self.assertEqual(self.window.sidebar_rail.width(), 220)
+        self.window.resize(1080, 680)
+        self.app.processEvents()
+
+        # Fetching hides redundant progress_box and info status_banner; cancel updates fetch_busy_btn
+        self.window.set_state("fetching")
+        self.window.show_status("Fetching media info…", "info")
+        self.assertTrue(self.window.progress_box.isHidden())
+        self.assertTrue(self.window.status_banner.isHidden())
+        self.window.cancel_download()
+        self.assertFalse(self.window.fetch_busy_btn.isEnabled())
+        self.assertEqual(self.window.fetch_busy_btn.text(), "Cancelling…")
 
         # Fetched video activates 2-col split-scroll at 1080x680 with Subtitle section BEFORE Clip range
         info = {
@@ -2694,19 +2781,66 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertLess(idx_list, idx_sub)
         self.assertLess(idx_sub, idx_clip)
 
-        # Progress updates drive the inline sidebar transfer card
+        # Subtitles Only CTA accuracy
+        self.window._set_subtitle_workflow_mode(gui.SUBTITLE_MODE_SUBTITLES_ONLY, resize=False)
+        self.assertEqual(self.window.download_button.text(), "Choose subtitles")
+        self.assertFalse(self.window.download_button.isEnabled())
+        self.window._selected_subtitles = [("en", False)]
+        self.window.update_download_button()
+        self.assertEqual(self.window.download_button.text(), "Download 1 .srt")
+        self.assertTrue(self.window.download_button.isEnabled())
+        self.window._set_subtitle_workflow_mode(gui.SUBTITLE_MODE_VIDEO_ONLY, resize=False)
+
+        # Progress updates drive the inline sidebar transfer card & disable right CTA
         self.window.set_state("downloading")
+        self.assertFalse(self.window.progress_box.isHidden())
+        self.assertFalse(self.window.cancel_button.isHidden())
+        self.assertEqual(self.window.download_button.text(), "Downloading…")
+        self.assertFalse(self.window.download_button.isEnabled())
         self.window.on_progress(500, 1000, 1024, 2)
         self.assertFalse(self.window.sidebar_transfer_card.isHidden())
         self.assertEqual(self.window.sidebar_transfer_pct.text(), "50%")
+        # Post-processing stage labels surface inside the left progress card
+        self.window.on_stage("Merging with FFmpeg…")
+        self.assertEqual(self.window.progress_title_lbl.text(), "Merging with FFmpeg…")
         self.window.on_progress_done()
         self.assertTrue(self.window.sidebar_transfer_card.isHidden())
+
+        # Accent switch updates existing selected FormatRowWidget radio dot color immediately
+        self.window.set_accent_mode("teal")
+        row_w0 = self.window.format_list.itemWidget(self.window.format_list.item(0))
+        self.assertEqual(row_w0.radio_dot._accent.name().lower(), theme.ACCENT_PRESETS["teal"]["hex"].lower())
+        self.window.set_accent_mode("red")
 
         # Accent CSS injection reflects persisted preset
         qss_teal = theme.build_qt_stylesheet("dark", accent="teal")
         self.assertIn(theme.ACCENT_PRESETS["teal"]["hex"], qss_teal)
         qss_default = theme.build_qt_stylesheet("dark")
         self.assertIn(theme.ACCENT_PRESETS["red"]["hex"], qss_default)
+
+        # Animated shimmer skeleton timer runs while fetching and stops when hidden
+        self.window.set_state("fetching")
+        self.app.processEvents()
+        self.assertTrue(self.window.skeleton_card._shimmer_timer.isActive())
+        self.window.set_state("ready")
+        self.app.processEvents()
+        self.assertFalse(self.window.skeleton_card._shimmer_timer.isActive())
+
+        # Single-line FormatRowWidget stays compact & clip inputs stay tight
+        row_item = self.window.format_list.item(0)
+        self.assertLessEqual(row_item.sizeHint().height(), 46)
+        self.assertLessEqual(self.window.clip_start_input.width(), 90)
+        self.assertLessEqual(self.window.clip_end_input.width(), 90)
+
+        # InstagramAccessDialog reserves generous vertical height for Tab 1 (Offline Source)
+        ig_dlg = gui.InstagramAccessDialog(self.window)
+        ig_dlg.show()
+        self.app.processEvents()
+        ig_dlg._switch_tab(1)
+        self.app.processEvents()
+        self.assertGreaterEqual(ig_dlg.height(), 520)
+        self.assertGreaterEqual(ig_dlg.source_text.height(), 160)
+        ig_dlg.close()
 
 
     def test_subtitle_drawer_toggle_preserves_window_height_and_video_only_hides_controls(self):

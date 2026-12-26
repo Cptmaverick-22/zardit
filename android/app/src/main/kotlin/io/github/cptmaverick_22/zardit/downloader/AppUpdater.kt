@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -62,7 +65,9 @@ object AppUpdater {
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
     private const val MAX_SUMS_BYTES = 256 * 1024
     private const val MAX_APK_BYTES = 200L * 1024L * 1024L
-    private const val NOTIF_CHANNEL_ID = "zardit_app_updates"
+    private const val LEGACY_NOTIF_CHANNEL_ID = "zardit_app_updates"
+    internal const val NOTIF_CHANNEL_ID = "zardit_app_updates_v2"
+    private const val NOTIFICATION_ACCENT_COLOR = 0xFFE11D48.toInt()
     private const val NOTIF_ID = 4102
 
     private val TRUSTED_HOSTS = setOf(
@@ -622,12 +627,20 @@ object AppUpdater {
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.deleteNotificationChannel(LEGACY_NOTIF_CHANNEL_ID)
+            val defaultSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
             val channel = NotificationChannel(
                 NOTIF_CHANNEL_ID,
                 "App Updates",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 description = "Notifies when a new Zardit release or verified hotfix is ready."
+                enableVibration(true)
+                setSound(defaultSound, audioAttrs)
             }
             manager.createNotificationChannel(channel)
         }
@@ -646,9 +659,12 @@ object AppUpdater {
             "Zardit ${info.tagName} is available"
         }
         val notification = NotificationCompat.Builder(context, NOTIF_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_zardit)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
+            .setLargeIcon(BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher))
             .setContentTitle(title)
             .setContentText("Tap Updates in Zardit to verify and install.")
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
