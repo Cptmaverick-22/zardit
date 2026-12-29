@@ -59,3 +59,4 @@ AppDir/
 packaging/cache/
 android/ffmpeg-addon/src/main/jniLibs/
 /*.spec
+Migration.md
