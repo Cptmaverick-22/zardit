@@ -85,20 +85,22 @@ object ChapterHelper {
         return out.sortedBy { it.startSec }
     }
 
+    private val OBJECT_BLOCK_REGEX = Regex("\\{[^{}]*\\}")
+    private val CATEGORY_FIELD_REGEX = Regex(""""category"\s*:\s*"([^"]+)"""")
+    private val SEGMENT_FIELD_REGEX = Regex(""""segment"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]""")
+
     fun parseSponsorSegmentsJson(jsonText: String): List<SponsorSegment> {
         val raw = jsonText.trim()
-        if (!raw.startsWith("[")) return emptyList()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        if (!raw.startsWith("[") || !raw.endsWith("]")) return emptyList()
         val out = mutableListOf<SponsorSegment>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val cat = obj.optString("category").trim().lowercase(Locale.US)
+        for (block in OBJECT_BLOCK_REGEX.findAll(raw)) {
+            val text = block.value
+            val cat = CATEGORY_FIELD_REGEX.find(text)?.groupValues?.get(1)?.trim()?.lowercase(Locale.US) ?: continue
             if (cat !in ALLOWED_CATEGORY_SET) continue
-            val segArr = obj.optJSONArray("segment") ?: continue
-            if (segArr.length() < 2) continue
-            val start = segArr.optDouble(0, Double.NaN)
-            val end = segArr.optDouble(1, Double.NaN)
-            if (start.isNaN() || end.isNaN() || start < 0.0 || end <= start) continue
+            val segMatch = SEGMENT_FIELD_REGEX.find(text) ?: continue
+            val start = segMatch.groupValues[1].toDoubleOrNull() ?: continue
+            val end = segMatch.groupValues[2].toDoubleOrNull() ?: continue
+            if (start < 0.0 || end <= start) continue
             out += SponsorSegment(start, end, cat)
         }
         return out.sortedBy { it.startSec }
