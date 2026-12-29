@@ -215,7 +215,7 @@ The Desktop app features a frameless `40px` draggable title bar (double-click to
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v2.0.0 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v2.1.0 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │
