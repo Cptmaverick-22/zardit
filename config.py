@@ -43,8 +43,37 @@ MAX_FRAGMENT_CONCURRENCY = 8
 DEFAULT_PLAYLIST_CONCURRENCY = 1
 MAX_PLAYLIST_CONCURRENCY = 4
 
+RATE_LIMIT_CHOICES = [0, 1, 2, 5, 10, 20]  # 0 = Unlimited, otherwise MB/s
+SPONSORBLOCK_MODES = ("off", "remove", "mark")
+SPONSORBLOCK_CATEGORIES = ("sponsor", "selfpromo", "interaction")
+MEDIA_SUBFOLDERS = {
+    "video": "Videos",
+    "audio": "Audio",
+    "image": "Images",
+    "subtitles": "Subtitles",
+}
+
 ORIGINAL_IMAGE = "original"
 IMAGE_FORMATS = [ORIGINAL_IMAGE, "png", "jpg", "webp"]
+
+
+def rate_limit_label(mbps):
+    """How a download speed cap reads on screen."""
+
+    try:
+        val = int(mbps or 0)
+    except (TypeError, ValueError):
+        val = 0
+    return "Unlimited" if val <= 0 else f"{val} MB/s"
+
+
+def sponsorblock_label(mode):
+    """How a SponsorBlock mode reads on screen."""
+
+    return {
+        "remove": "Remove segments",
+        "mark": "Mark chapters",
+    }.get(str(mode or "off").strip().lower(), "Off")
 
 
 def audio_label(setting):
@@ -193,6 +222,9 @@ def get_playlist_selection(url_key: str) -> dict | None:
 
 def save_playlist_selection(url_key: str, entry: dict) -> None:
     """Persist a bounded LRU per-URL playlist/carousel selection record."""
+
+    if get_incognito_mode():
+        return
 
     if not isinstance(url_key, str) or not url_key.strip() or not isinstance(entry, dict):
         return
@@ -387,3 +419,101 @@ def save_playlist_concurrency(count):
         value = DEFAULT_PLAYLIST_CONCURRENCY
     save_setting("playlist_concurrency", value)
     return value
+
+
+def _get_bool_setting(key: str, default: bool = False) -> bool:
+    raw = load_settings().get(key, default)
+    return raw if isinstance(raw, bool) else default
+
+
+def _save_bool_setting(key: str, enabled: bool) -> bool:
+    val = bool(enabled)
+    save_setting(key, val)
+    return val
+
+
+def get_incognito_mode() -> bool:
+    """When True, skip recording history and per-URL playlist selections."""
+
+    return _get_bool_setting("incognito_mode", False)
+
+
+def save_incognito_mode(enabled: bool) -> bool:
+    return _save_bool_setting("incognito_mode", enabled)
+
+
+def get_crop_audio_artwork() -> bool:
+    """When True, center-crop embedded audio cover art to a 1:1 square."""
+
+    return _get_bool_setting("crop_audio_artwork", False)
+
+
+def save_crop_audio_artwork(enabled: bool) -> bool:
+    return _save_bool_setting("crop_audio_artwork", enabled)
+
+
+def get_rate_limit_mbps() -> int:
+    """Return download rate limit in MB/s (0 means unlimited)."""
+
+    raw = load_settings().get("rate_limit_mbps", 0)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if value in RATE_LIMIT_CHOICES else 0
+
+
+def save_rate_limit_mbps(mbps: int) -> int:
+    try:
+        value = int(mbps or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value not in RATE_LIMIT_CHOICES:
+        value = 0
+    save_setting("rate_limit_mbps", value)
+    return value
+
+
+def get_force_ipv4() -> bool:
+    """When True, force yt-dlp requests and downloads over IPv4."""
+
+    return _get_bool_setting("force_ipv4", False)
+
+
+def save_force_ipv4(enabled: bool) -> bool:
+    return _save_bool_setting("force_ipv4", enabled)
+
+
+def get_restrict_filenames() -> bool:
+    """When True, limit output filenames to ASCII-safe characters."""
+
+    return _get_bool_setting("restrict_filenames", False)
+
+
+def save_restrict_filenames(enabled: bool) -> bool:
+    return _save_bool_setting("restrict_filenames", enabled)
+
+
+def get_sponsorblock_mode() -> str:
+    """Return opt-in SponsorBlock mode ('off', 'remove', or 'mark')."""
+
+    raw = str(load_settings().get("sponsorblock_mode", "off") or "off").strip().lower()
+    return raw if raw in SPONSORBLOCK_MODES else "off"
+
+
+def save_sponsorblock_mode(mode: str) -> str:
+    norm = str(mode or "off").strip().lower()
+    if norm not in SPONSORBLOCK_MODES:
+        norm = "off"
+    save_setting("sponsorblock_mode", norm)
+    return norm
+
+
+def get_organize_subfolders() -> bool:
+    """When True, route downloads into Videos/, Audio/, Images/, Subtitles/."""
+
+    return _get_bool_setting("organize_subfolders", False)
+
+
+def save_organize_subfolders(enabled: bool) -> bool:
+    return _save_bool_setting("organize_subfolders", enabled)

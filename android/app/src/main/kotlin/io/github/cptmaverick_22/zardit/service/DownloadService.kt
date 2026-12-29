@@ -1156,6 +1156,7 @@ class DownloadService : Service() {
         item: HistoryItem,
         thumbUrl: String?,
     ) {
+        if (ZarditPrefs(applicationContext).isIncognitoMode()) return
         historyStore.add(item)
         if (!thumbUrl.isNullOrBlank()) {
             scope.launch {

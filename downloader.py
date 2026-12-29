@@ -33,12 +33,21 @@ from config import (
     AUDIO_BITRATES,
     AUDIO_CHOICES,
     IMAGE_FORMATS,
+    MEDIA_SUBFOLDERS,
     ORIGINAL_AUDIO,
     ORIGINAL_IMAGE,
     PLAYLIST_QUALITIES,
+    SPONSORBLOCK_CATEGORIES,
+    SPONSORBLOCK_MODES,
+    get_crop_audio_artwork,
     get_download_dir,
+    get_force_ipv4,
     get_fragment_concurrency,
     get_ig_browser,
+    get_organize_subfolders,
+    get_rate_limit_mbps,
+    get_restrict_filenames,
+    get_sponsorblock_mode,
 )
 from zardit_core.errors import (
     ANSI_PATTERN,
@@ -371,6 +380,8 @@ def _ydl(**options):
         "socket_timeout": 20,
         "extractor_retries": 2,
     }
+    if get_force_ipv4():
+        settings["source_address"] = "0.0.0.0"
     settings.update(options)
 
     return yt_dlp.YoutubeDL(settings)
@@ -1228,14 +1239,19 @@ SPACE_FACTOR = {"video": 2.1, "audio": 1.6}
 SPACE_SLACK = 50 * 1024 * 1024
 
 
-def get_output_directory(output_dir=None):
-    """Resolve, validate, and create the destination directory."""
+def get_output_directory(output_dir=None, kind=None):
+    """Resolve, validate, and create the destination directory.
 
-    directory = (
-        Path(output_dir).expanduser().resolve()
-        if output_dir is not None
-        else get_download_dir()
-    )
+    When output_dir is omitted and organize_subfolders is enabled, routes
+    media into Videos/, Audio/, Images/, or Subtitles/ under the base folder.
+    """
+
+    if output_dir is not None:
+        directory = Path(output_dir).expanduser().resolve()
+    else:
+        directory = get_download_dir()
+        if get_organize_subfolders() and kind in MEDIA_SUBFOLDERS:
+            directory = directory / MEDIA_SUBFOLDERS[kind]
 
     if directory.exists() and not directory.is_dir():
         raise NotADirectoryError(
@@ -1585,6 +1601,78 @@ SUBTITLE_429_DELAYS = (5, 15)   # longer bounded backoff for HTTP 429 on timedte
 RETRYABLE = re.compile(r"HTTP Error (403|429|5\d\d)")
 
 
+class _SquareCoverCropPP(yt_dlp.postprocessor.PostProcessor):
+    """Center-crop yt-dlp's downloaded thumbnail to a 1:1 square before embedding."""
+
+    def run(self, info):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return [], info
+        for thumb in info.get("thumbnails") or ():
+            fp = thumb.get("filepath")
+            if not fp:
+                continue
+            path = Path(fp)
+            if not path.is_file():
+                continue
+            tmp = path.with_name(f".{path.stem}.sq.jpg")
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(path),
+                        "-vf", "crop='min(iw,ih)':'min(iw,ih)'",
+                        "-q:v", "2",
+                        str(tmp),
+                    ],
+                    capture_output=True,
+                    timeout=20,
+                    **_core_subprocess_creation_flags(),
+                )
+                if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                    os.replace(str(tmp), str(path))
+            except (OSError, subprocess.SubprocessError):
+                log.debug("Square artwork crop skipped for %s", path, exc_info=True)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return [], info
+
+
+def _sponsorblock_postprocessors(url, mode):
+    """Return official yt-dlp SponsorBlock postprocessors for opt-in YouTube use."""
+
+    norm = str(mode or "off").strip().lower()
+    if norm not in ("remove", "mark") or detect_platform(url) != "YouTube":
+        return []
+    cats = set(SPONSORBLOCK_CATEGORIES)
+    pps = [
+        {
+            "key": "SponsorBlock",
+            "categories": cats,
+            "api": "https://sponsor.ajay.app",
+            "when": "after_filter",
+        },
+        {
+            "key": "ModifyChapters",
+            "remove_chapters_patterns": [],
+            "remove_sponsor_segments": cats if norm == "remove" else set(),
+            "remove_ranges": [],
+            "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l",
+            "force_keyframes": False,
+        },
+    ]
+    if norm == "mark":
+        pps.append(
+            {
+                "key": "FFmpegMetadata",
+                "add_chapters": True,
+                "add_metadata": False,
+                "add_infojson": None,
+            }
+        )
+    return pps
+
+
 def _run_once(options, url, info):
     """Download once.
 
@@ -1592,7 +1680,12 @@ def _run_once(options, url, info):
     If reusing the information fails unexpectedly, fall back to the normal way.
     """
 
-    with _ydl(**options) as ydl:
+    clean_options = dict(options)
+    crop_cover = bool(clean_options.pop("_zardit_crop_cover", False))
+
+    with _ydl(**clean_options) as ydl:
+        if crop_cover:
+            ydl.add_post_processor(_SquareCoverCropPP(), when="before_dl")
         if info is not None:
             try:
                 ydl.process_ie_result(_without_selection(info), download=True)
@@ -1621,6 +1714,7 @@ def _strip_thumbnail_options(options):
     cleaned = dict(options)
     cleaned.pop("writethumbnail", None)
     cleaned.pop("write_all_thumbnails", None)
+    cleaned.pop("_zardit_crop_cover", None)
     pps = cleaned.get("postprocessors")
     if isinstance(pps, list):
         filtered = [pp for pp in pps if pp.get("key") not in _THUMBNAIL_PP_KEYS]
@@ -2361,6 +2455,8 @@ def _download(
     video_id=None, subtitle_lang=None, subtitle_auto=None,
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
     start_time=None, end_time=None,
+    rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
+    crop_audio_artwork=None, sponsorblock_mode=None,
 ):
     """Download one video ("video") or audio track ("audio").
 
@@ -2400,9 +2496,16 @@ def _download(
     plan = _plan(kind, setting, ceiling, clip=clip)
     folder = None
     saved_file = None
+    eff_rate_mbps = get_rate_limit_mbps() if rate_limit_mbps is None else max(0, int(rate_limit_mbps or 0))
+    eff_ipv4 = get_force_ipv4() if force_ipv4 is None else bool(force_ipv4)
+    eff_restrict = get_restrict_filenames() if restrict_filenames is None else bool(restrict_filenames)
+    eff_crop_cover = get_crop_audio_artwork() if crop_audio_artwork is None else bool(crop_audio_artwork)
+    eff_sb_mode = get_sponsorblock_mode() if sponsorblock_mode is None else str(sponsorblock_mode or "off").strip().lower()
+    if eff_sb_mode not in SPONSORBLOCK_MODES:
+        eff_sb_mode = "off"
 
     try:
-        folder = get_output_directory(output_dir)
+        folder = get_output_directory(output_dir, kind=kind)
 
         if _is_cancelled(cancel):
             return DownloadResult("cancelled", folder)
@@ -2543,7 +2646,13 @@ def _download(
             opts = {
                 **active_selection,
                 "paths": {"home": str(target_dir)},
-                "outtmpl": build_outtmpl(target_dir, info.get("title"), video_id, tag),
+                "outtmpl": build_outtmpl(
+                    target_dir,
+                    info.get("title"),
+                    video_id,
+                    tag,
+                    restrict_ascii=eff_restrict,
+                ),
                 "windowsfilenames": True,
                 "noplaylist": True,
                 "noprogress": True,
@@ -2567,7 +2676,26 @@ def _download(
             }
             if fragment_workers > 1:
                 opts["concurrent_fragment_downloads"] = fragment_workers
+            if eff_rate_mbps > 0:
+                opts["ratelimit"] = eff_rate_mbps * 1024 * 1024
+            if eff_ipv4:
+                opts["source_address"] = "0.0.0.0"
+            if eff_restrict:
+                opts["restrictfilenames"] = True
             opts.update(active_options)
+            merged_pps = list(opts.get("postprocessors") or [])
+            sb_pps = _sponsorblock_postprocessors(url, eff_sb_mode)
+            if sb_pps:
+                if not shutil.which("ffmpeg"):
+                    reporter.message(
+                        "SponsorBlock skipped because FFmpeg was not found.",
+                        "warning",
+                    )
+                else:
+                    merged_pps.extend(sb_pps)
+            opts["postprocessors"] = merged_pps
+            if kind == "audio" and eff_crop_cover:
+                opts["_zardit_crop_cover"] = True
             opts.update(_ig_cookie_options(url))
             return opts
 
@@ -2707,6 +2835,8 @@ def download_video(
     reporter=None, cancel=None, subtitle_lang=None, subtitle_auto=None,
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
     start_time=None, end_time=None,
+    rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
+    sponsorblock_mode=None,
 ):
     """Download and merge video and audio into an MP4 file.
 
@@ -2723,6 +2853,10 @@ def download_video(
         subtitle_lang=subtitle_lang, subtitle_auto=subtitle_auto,
         subtitles=subtitles, subtitle_delivery=subtitle_delivery,
         start_time=start_time, end_time=end_time,
+        rate_limit_mbps=rate_limit_mbps,
+        force_ipv4=force_ipv4,
+        restrict_filenames=restrict_filenames,
+        sponsorblock_mode=sponsorblock_mode,
     )
 
 
@@ -2744,7 +2878,7 @@ def download_subtitles(
 
     folder = None
     try:
-        folder = get_output_directory(output_dir)
+        folder = get_output_directory(output_dir, kind="subtitles")
         if _is_cancelled(cancel):
             return DownloadResult("cancelled", folder)
 
@@ -2762,6 +2896,7 @@ def download_subtitles(
                 (info or {}).get("title"),
                 max_bytes=max_title_bytes(folder),
                 fallback=video_id,
+                restrict_ascii=get_restrict_filenames(),
             )
             stem = f"{safe_title} [{video_id}]"
 
@@ -2824,6 +2959,8 @@ def download_subtitles(
 def download_audio(
     url, bitrate, output_dir=None, info=None, reporter=None, cancel=None,
     start_time=None, end_time=None,
+    rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
+    crop_audio_artwork=None, sponsorblock_mode=None,
 ):
     """Download audio with cover art and tags.
 
@@ -2837,11 +2974,17 @@ def download_audio(
     return _download(
         url, "audio", bitrate, output_dir, info, False, reporter, cancel,
         start_time=start_time, end_time=end_time,
+        rate_limit_mbps=rate_limit_mbps,
+        force_ipv4=force_ipv4,
+        restrict_filenames=restrict_filenames,
+        crop_audio_artwork=crop_audio_artwork,
+        sponsorblock_mode=sponsorblock_mode,
     )
 
 
 def download_image(
     url, fmt=ORIGINAL_IMAGE, output_dir=None, info=None, reporter=None, cancel=None,
+    rate_limit_mbps=None, restrict_filenames=None,
 ):
     """Download an image (or video thumbnail) as original, PNG, JPG, or WebP."""
 
@@ -2850,9 +2993,11 @@ def download_image(
 
     folder = None
     media_id = None
+    eff_rate_mbps = get_rate_limit_mbps() if rate_limit_mbps is None else max(0, int(rate_limit_mbps or 0))
+    eff_restrict = get_restrict_filenames() if restrict_filenames is None else bool(restrict_filenames)
 
     try:
-        folder = get_output_directory(output_dir)
+        folder = get_output_directory(output_dir, kind="image")
 
         if _is_cancelled(cancel):
             return DownloadResult("cancelled", folder)
@@ -2897,7 +3042,10 @@ def download_image(
         title = info.get("title") or "Image"
         tag = f"[{quality_label}]"
         safe_title = sanitize_name(
-            title, max_bytes=max_title_bytes(folder), fallback=media_id
+            title,
+            max_bytes=max_title_bytes(folder),
+            fallback=media_id,
+            restrict_ascii=eff_restrict,
         )
         final_path = folder / f"{safe_title} {tag} [{media_id}].{target_ext}"
         temp_path = folder / f"{safe_title} {tag} [{media_id}].tmp.{source_ext}"
@@ -2946,6 +3094,14 @@ def download_image(
                                 "Image file is larger than the 50 MB limit."
                             )
                         handle.write(chunk)
+
+                        if eff_rate_mbps > 0:
+                            target_elapsed = downloaded / (eff_rate_mbps * 1024 * 1024)
+                            actual_elapsed = time.monotonic() - started
+                            if target_elapsed > actual_elapsed:
+                                (cancel or threading.Event()).wait(
+                                    min(1.0, target_elapsed - actual_elapsed)
+                                )
 
                         elapsed = max(0.05, time.monotonic() - started)
                         speed = downloaded / elapsed
@@ -3063,7 +3219,9 @@ def download_playlist(
     reporter = reporter or Reporter()
 
     try:
-        folder = get_output_directory() / safe_folder_name(folder_name)
+        folder = get_output_directory(kind=kind) / safe_folder_name(
+            folder_name, restrict_ascii=get_restrict_filenames()
+        )
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         log.error("Could not create playlist folder", exc_info=True)

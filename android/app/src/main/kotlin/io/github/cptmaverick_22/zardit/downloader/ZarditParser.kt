@@ -561,7 +561,28 @@ object ZarditParser {
         }
     }
 
-    fun sanitizeTitle(raw: String, fallback: String = "Zardit"): String {
+    fun restrictFilenameChars(raw: String, fallback: String = "Zardit"): String {
+        val decomposed = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKD)
+        val ascii = buildString(decomposed.length) {
+            for (ch in decomposed) {
+                if (ch.code < 128) append(ch)
+            }
+        }
+        val cleaned = ascii
+            .replace(Regex("""[^A-Za-z0-9._-]+"""), "_")
+            .replace(Regex("""_+"""), "_")
+            .trim('.', '_', '-')
+        return cleaned.ifBlank { fallback }
+    }
+
+    fun mediaSubfolderName(mode: DownloadMode, isSubtitleOnly: Boolean = false): String = when {
+        isSubtitleOnly -> "Subtitles"
+        mode == DownloadMode.AUDIO -> "Audio"
+        mode == DownloadMode.IMAGE -> "Images"
+        else -> "Videos"
+    }
+
+    fun sanitizeTitle(raw: String, fallback: String = "Zardit", restrictAscii: Boolean = false): String {
         val decoded = decodeBasicHtml(raw)
         val noHashtags = decoded.replace(Regex("""#\S+"""), " ")
         val safe = noHashtags
@@ -571,7 +592,8 @@ object ZarditParser {
             .replace(Regex("""[\r\n\t]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '.', '-')
-        return safe.take(65).trim().ifBlank { fallback }
+        val normalized = if (restrictAscii) restrictFilenameChars(safe, fallback = "") else safe
+        return normalized.take(65).trim(' ', '.', '_', '-').ifBlank { fallback }
     }
 
     fun qualityBadge(height: Int): String = when {

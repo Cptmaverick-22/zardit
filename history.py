@@ -120,7 +120,7 @@ def add_history_entry(
 ):
     """Record a downloaded video, audio, or image file at the top of history."""
 
-    if not file_path:
+    if not file_path or config.get_incognito_mode():
         return None
 
     resolved = str(Path(file_path).expanduser().resolve())

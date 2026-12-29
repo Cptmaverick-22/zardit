@@ -23,10 +23,27 @@ internal object SubtitleDownloader {
         fastTransfer: Boolean = false,
         progressCallback: (Float, Long, String) -> Unit,
     ) {
+        val prefs = ZarditPrefs(context)
         req.addOption("-c")
         req.addOption("--no-warnings")
+        if (prefs.isForceIpv4Enabled()) {
+            req.addOption("--force-ipv4")
+        }
+        val rateMbps = prefs.getRateLimitMbps()
+        if (rateMbps > 0 && fastTransfer) {
+            req.addOption("--limit-rate", "${rateMbps}M")
+        }
+        val platform = ZarditParser.detectPlatformName(url)
+        val sbMode = prefs.getSponsorBlockMode()
+        if (fastTransfer && platform == "YouTube" && sbMode != "off" && FfmpegAddonManager.isInstalled(context)) {
+            if (sbMode == "remove") {
+                req.addOption("--sponsorblock-remove", ZarditPrefs.SPONSORBLOCK_CATEGORIES)
+            } else if (sbMode == "mark") {
+                req.addOption("--sponsorblock-mark", ZarditPrefs.SPONSORBLOCK_CATEGORIES)
+            }
+        }
         if (fastTransfer) {
-            val fragments = ZarditPrefs(context).getFragmentConcurrency()
+            val fragments = prefs.getFragmentConcurrency()
             req.addOption("--concurrent-fragments", fragments.toString())
             req.addOption("--http-chunk-size", "10M")
             req.addOption("--buffer-size", "262144")
@@ -40,7 +57,6 @@ internal object SubtitleDownloader {
             req.addOption("--socket-timeout", "15")
             req.addOption("--no-check-formats")
         }
-        val platform = ZarditParser.detectPlatformName(url)
         if (platform == "Facebook" && FacebookAuth.hasSession(context)) {
             req.addOption("--user-agent", MediaTransfer.genuineBrowserUserAgent(context))
             req.addOption("--sleep-requests", "1")

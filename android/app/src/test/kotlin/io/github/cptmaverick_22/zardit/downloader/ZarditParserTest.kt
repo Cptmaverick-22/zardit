@@ -797,4 +797,32 @@ class ZarditParserTest {
         val oversized = "a".repeat(5000) + " https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         assertNull(ZarditParser.extractFirstHttpUrl(oversized))
     }
+
+    @Test
+    fun restrictFilenameChars_andMediaSubfolderName_behaveSafely() {
+        assertEquals(
+            "Cafe_Song_1080p",
+            ZarditParser.restrictFilenameChars("Café Song (1080p)🎵", fallback = "fallback"),
+        )
+        assertEquals(
+            "fallback",
+            ZarditParser.restrictFilenameChars("🎵🔥✨", fallback = "fallback"),
+        )
+        assertEquals(
+            "Videos",
+            ZarditParser.mediaSubfolderName(DownloadMode.VIDEO),
+        )
+        assertEquals(
+            "Audio",
+            ZarditParser.mediaSubfolderName(DownloadMode.AUDIO),
+        )
+        assertEquals(
+            "Images",
+            ZarditParser.mediaSubfolderName(DownloadMode.IMAGE),
+        )
+        assertEquals(
+            "Subtitles",
+            ZarditParser.mediaSubfolderName(DownloadMode.VIDEO, isSubtitleOnly = true),
+        )
+    }
 }

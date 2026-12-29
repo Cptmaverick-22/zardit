@@ -52,9 +52,12 @@ from config import (
     IG_BROWSERS,
     IMAGE_FORMATS,
     PLAYLIST_QUALITIES,
+    RATE_LIMIT_CHOICES,
+    SPONSORBLOCK_MODES,
     audio_label,
     get_download_dir,
     get_ig_browser,
+    get_incognito_mode,
     get_playlist_concurrency,
     image_label,
     load_settings,
@@ -1193,6 +1196,8 @@ def run_download(
             if kind in ("video", "audio") and clip_range is not None:
                 kwargs["start_time"] = clip_range.start_label
                 kwargs["end_time"] = clip_range.end_label
+            if kind in ("video", "audio"):
+                kwargs.update(_CLI_DOWNLOAD_OVERRIDES)
             result = function(url, setting, **kwargs)
     except DownloadError as error:
         show_error(error)
@@ -1237,6 +1242,7 @@ def run_download(
             q_label = choice_text(kind, len(sub_paths) if kind == "subtitles" else setting)
             if clip_range is not None:
                 q_label = f"{q_label} ({clip_range.start_label}-{clip_range.end_label})"
+        if not _is_incognito():
             add_history_entry(
                 title=summary.title,
                 file_path=result.file_path,
@@ -1304,6 +1310,7 @@ def run_download(
         if getattr(result, "file_path", None) is not None:
             summary = summarize_video(info)
             q_label = choice_text(kind, len(sub_paths) if kind == "subtitles" else setting)
+        if not _is_incognito():
             add_history_entry(
                 title=summary.title,
                 file_path=result.file_path,
@@ -1370,6 +1377,12 @@ def inspect_single(kind):
 _CLIP_CANCEL = object()
 _CLI_PRESET_CLIP = (None, None)
 _CLI_CONCURRENCY = None
+_CLI_INCOGNITO = False
+_CLI_DOWNLOAD_OVERRIDES = {}
+
+
+def _is_incognito():
+    return bool(_CLI_INCOGNITO or get_incognito_mode())
 
 
 def select_clip_range(duration_seconds=None, preset_start=None, preset_end=None):
@@ -1816,15 +1829,16 @@ def _inspect_loaded_playlist(playlist, url, preset_kind=None):
         return
 
     for item in getattr(result, "completed_items", ()):
-        add_history_entry(
-            title=item.get("title"),
-            file_path=item.get("file_path"),
-            kind=item.get("kind"),
-            quality=item.get("quality", ""),
-            video_id=item.get("video_id", ""),
-            duration=item.get("duration"),
-            platform=detect_platform(url),
-        )
+        if not _is_incognito():
+            add_history_entry(
+                title=item.get("title"),
+                file_path=item.get("file_path"),
+                kind=item.get("kind"),
+                quality=item.get("quality", ""),
+                video_id=item.get("video_id", ""),
+                duration=item.get("duration"),
+                platform=detect_platform(url),
+            )
 
     summary = (
         f"[success]{result.completed} completed[/], "
@@ -2231,6 +2245,37 @@ def build_cli_parser():
         metavar="N",
         help="Parallel download workers (1-4) for --urls-file batch or playlist downloads.",
     )
+    parser.add_argument(
+        "--incognito",
+        action="store_true",
+        help="Do not record downloaded items in history for this session.",
+    )
+    parser.add_argument(
+        "--ipv4",
+        action="store_true",
+        default=None,
+        help="Force yt-dlp requests and downloads over IPv4.",
+    )
+    parser.add_argument(
+        "--rate-limit",
+        type=int,
+        choices=RATE_LIMIT_CHOICES,
+        default=None,
+        metavar="MBPS",
+        help="Limit download speed in MB/s (0 = unlimited).",
+    )
+    parser.add_argument(
+        "--restrict-filenames",
+        action="store_true",
+        default=None,
+        help="Restrict output filenames to ASCII-safe characters.",
+    )
+    parser.add_argument(
+        "--sponsorblock",
+        choices=SPONSORBLOCK_MODES,
+        default=None,
+        help="Opt-in YouTube SponsorBlock mode (queries sponsor.ajay.app).",
+    )
     return parser
 
 
@@ -2400,6 +2445,7 @@ def run_batch_cli(args):
                 if clip is not None:
                     dl_kwargs["start_time"] = clip.start_label
                     dl_kwargs["end_time"] = clip.end_label
+                dl_kwargs.update(_CLI_DOWNLOAD_OVERRIDES)
                 result = function(url, setting, **dl_kwargs)
                 with output_lock:
                     if result.status == "completed" and result.file_path is not None:
@@ -2413,16 +2459,17 @@ def run_batch_cli(args):
                     q_label = choice_text(args.kind, setting)
                     if clip is not None:
                         q_label = f"{q_label} ({clip.start_label}-{clip.end_label})"
-                    with history_lock:
-                        add_history_entry(
-                            title=info.get("title") or result.file_path.stem,
-                            file_path=result.file_path,
-                            kind=args.kind,
-                            quality=q_label,
-                            video_id=info.get("id", ""),
-                            duration=clip.duration_seconds if clip is not None else info.get("duration"),
-                            platform=detect_platform(url),
-                        )
+                    if not _is_incognito():
+                        with history_lock:
+                            add_history_entry(
+                                title=info.get("title") or result.file_path.stem,
+                                file_path=result.file_path,
+                                kind=args.kind,
+                                quality=q_label,
+                                video_id=info.get("id", ""),
+                                duration=clip.duration_seconds if clip is not None else info.get("duration"),
+                                platform=detect_platform(url),
+                            )
                 return 0
             except DownloadError as err:
                 with output_lock:
@@ -2447,7 +2494,7 @@ def run_batch_cli(args):
 
 
 def run(argv=None):
-    global _CLI_PRESET_CLIP, _CLI_CONCURRENCY
+    global _CLI_PRESET_CLIP, _CLI_CONCURRENCY, _CLI_INCOGNITO, _CLI_DOWNLOAD_OVERRIDES
     setup_logging()
 
     parser = build_cli_parser()
@@ -2470,18 +2517,31 @@ def run(argv=None):
             show_error(clip_err)
             return 2
 
-    if args.urls_file:
-        if args.url:
-            show_error("Specify either --url or --urls-file, not both.")
-            return 2
-        return run_batch_cli(args)
+    overrides = {}
+    if args.rate_limit is not None:
+        overrides["rate_limit_mbps"] = args.rate_limit
+    if args.ipv4 is not None:
+        overrides["force_ipv4"] = bool(args.ipv4)
+    if args.restrict_filenames is not None:
+        overrides["restrict_filenames"] = bool(args.restrict_filenames)
+    if args.sponsorblock is not None:
+        overrides["sponsorblock_mode"] = args.sponsorblock
 
-    if args.url:
-        return run_direct_cli(args)
+    _CLI_INCOGNITO = bool(args.incognito)
+    _CLI_DOWNLOAD_OVERRIDES = overrides
 
-    _CLI_PRESET_CLIP = (args.start, args.end)
-    _CLI_CONCURRENCY = args.concurrency
     try:
+        if args.urls_file:
+            if args.url:
+                show_error("Specify either --url or --urls-file, not both.")
+                return 2
+            return run_batch_cli(args)
+
+        if args.url:
+            return run_direct_cli(args)
+
+        _CLI_PRESET_CLIP = (args.start, args.end)
+        _CLI_CONCURRENCY = args.concurrency
         main()
         return 0
 
@@ -2491,6 +2551,8 @@ def run(argv=None):
     finally:
         _CLI_PRESET_CLIP = (None, None)
         _CLI_CONCURRENCY = None
+        _CLI_INCOGNITO = False
+        _CLI_DOWNLOAD_OVERRIDES = {}
 
 
 if __name__ == "__main__":

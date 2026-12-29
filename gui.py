@@ -92,7 +92,25 @@ from config import (
     IG_BROWSERS,
     ORIGINAL_IMAGE,
     PLAYLIST_QUALITIES,
+    RATE_LIMIT_CHOICES,
+    SPONSORBLOCK_MODES,
     audio_label,
+    get_crop_audio_artwork,
+    get_force_ipv4,
+    get_incognito_mode,
+    get_organize_subfolders,
+    get_rate_limit_mbps,
+    get_restrict_filenames,
+    get_sponsorblock_mode,
+    rate_limit_label,
+    save_crop_audio_artwork,
+    save_force_ipv4,
+    save_incognito_mode,
+    save_organize_subfolders,
+    save_rate_limit_mbps,
+    save_restrict_filenames,
+    save_sponsorblock_mode,
+    sponsorblock_label,
     clear_playlist_selection,
     get_build_info,
     get_download_dir,
@@ -201,25 +219,55 @@ _FONT_FAMILIES = {
 }
 
 
+def _preferred_font_hinting():
+    if sys.platform == "win32":
+        return QFont.HintingPreference.PreferDefaultHinting
+    return QFont.HintingPreference.PreferNoHinting
+
+
+def _pick_installed_font(candidates, installed):
+    for name in candidates:
+        if name in installed:
+            return name
+    return ""
+
+
 def load_bundled_fonts():
-    """Load bundled variable fonts once if present; fall back cleanly otherwise."""
+    """Load platform-optimal UI fonts once; prefer native ClearType fonts on Windows."""
 
     global _BUNDLED_FONTS_LOADED
     if _BUNDLED_FONTS_LOADED:
         return dict(_FONT_FAMILIES)
     _BUNDLED_FONTS_LOADED = True
+
+    if sys.platform == "win32" and QApplication.instance() is not None:
+        installed = set(QFontDatabase.families())
+        _FONT_FAMILIES["display"] = _pick_installed_font(
+            ("Segoe UI Variable Display", "Segoe UI"), installed
+        )
+        _FONT_FAMILIES["sans"] = _pick_installed_font(
+            ("Segoe UI Variable Text", "Segoe UI"), installed
+        )
+        _FONT_FAMILIES["mono"] = _pick_installed_font(
+            ("Cascadia Mono", "Consolas"), installed
+        )
+
     font_dir = resource_dir() / "assets" / "fonts"
-    for key, fname in (
-        ("display", "plus_jakarta_sans_var.ttf"),
-        ("sans", "dm_sans_var.ttf"),
-        ("mono", "jetbrains_mono_var.ttf"),
+    for key, fname, preferred in (
+        ("display", "plus_jakarta_sans_var.ttf", "Plus Jakarta Sans"),
+        ("sans", "dm_sans_var.ttf", "DM Sans"),
+        ("mono", "jetbrains_mono_var.ttf", "JetBrains Mono"),
     ):
+        if _FONT_FAMILIES[key]:
+            continue
         fpath = font_dir / fname
         if fpath.is_file():
             fid = QFontDatabase.addApplicationFont(str(fpath))
             if fid >= 0:
                 fams = QFontDatabase.applicationFontFamilies(fid)
-                if fams:
+                if preferred in fams:
+                    _FONT_FAMILIES[key] = preferred
+                elif fams:
                     _FONT_FAMILIES[key] = fams[0]
     return dict(_FONT_FAMILIES)
 
@@ -229,6 +277,8 @@ def make_mono_font(point_size=10, weight=QFont.Weight.Medium):
     fam = fams.get("mono") or "monospace"
     f = QFont(fam, point_size)
     f.setWeight(weight)
+    f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    f.setHintingPreference(_preferred_font_hinting())
     return f
 
 
@@ -691,14 +741,19 @@ def repolish(widget):
     widget.update()
 
 
-def make_platform_icon(platform_name):
-    """Draw a crisp 20x20 vector brand emblem for supported platforms."""
+def make_platform_pixmap(platform_name, size=20):
+    """Draw a crisp HiDPI vector brand emblem pixmap for supported platforms."""
 
-    size = 20
-    pix = QPixmap(size, size)
+    dpr = 2.0
+    logical = max(12, int(round(size)))
+    px = int(round(logical * dpr))
+    pix = QPixmap(px, px)
+    pix.setDevicePixelRatio(dpr)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(logical / 20.0, logical / 20.0)
+    base = 20
     white = QColor("#FFFFFF")
 
     if platform_name == "YouTube":
@@ -709,13 +764,13 @@ def make_platform_icon(platform_name):
         tri = QPolygonF([QPointF(7.6, 5.8), QPointF(14.8, 10.0), QPointF(7.6, 14.2)])
         painter.drawPolygon(tri)
     elif platform_name == "Instagram":
-        grad = QLinearGradient(0, size, size, 0)
+        grad = QLinearGradient(0, base, base, 0)
         grad.setColorAt(0.0, QColor("#F58529"))
         grad.setColorAt(0.45, QColor("#DD2A7B"))
         grad.setColorAt(1.0, QColor("#8134AF"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(grad)
-        painter.drawRoundedRect(0, 0, size, size, 5.5, 5.5)
+        painter.drawRoundedRect(0, 0, base, base, 5.5, 5.5)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(white, 1.6))
         painter.drawRoundedRect(QRectF(4.0, 4.0, 12.0, 12.0), 3.3, 3.3)
@@ -726,7 +781,7 @@ def make_platform_icon(platform_name):
     elif platform_name == "Facebook":
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#1877F2"))
-        painter.drawEllipse(0, 0, size, size)
+        painter.drawEllipse(0, 0, base, base)
         pen = QPen(white, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -739,7 +794,7 @@ def make_platform_icon(platform_name):
     elif platform_name == "X / Twitter":
         painter.setPen(QPen(QColor("#2A2F3A"), 1.0))
         painter.setBrush(QColor("#111317"))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), 5.0, 5.0)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, base - 1.0, base - 1.0), 5.0, 5.0)
         pen = QPen(white, 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.drawLine(QPointF(5.5, 5.2), QPointF(14.5, 14.8))
@@ -747,7 +802,7 @@ def make_platform_icon(platform_name):
     elif platform_name == "Threads":
         painter.setPen(QPen(QColor("#2A2F3A"), 1.0))
         painter.setBrush(QColor("#111317"))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), 5.0, 5.0)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, base - 1.0, base - 1.0), 5.0, 5.0)
         pen = QPen(white, 1.55, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -756,12 +811,18 @@ def make_platform_icon(platform_name):
     else:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#E63946"))
-        painter.drawRoundedRect(0, 0, size, size, 5, 5)
+        painter.drawRoundedRect(0, 0, base, base, 5, 5)
         painter.setBrush(white)
         painter.drawEllipse(QRectF(7.0, 7.0, 6.0, 6.0))
 
     painter.end()
-    return QIcon(pix)
+    return pix
+
+
+def make_platform_icon(platform_name, size=20):
+    """Draw a crisp HiDPI vector brand icon for supported platforms."""
+
+    return QIcon(make_platform_pixmap(platform_name, size=size))
 
 
 _UI_ICON_CACHE = {}
@@ -3090,16 +3151,19 @@ class MainWindow(QWidget):
             self.active_theme, accent=self.accent_mode, scale=self._ui_scale
         )
         if fams.get("sans"):
-            stylesheet += f'\nQWidget {{ font-family: "{fams["sans"]}", sans-serif; }}'
+            sans_fallback = '"Segoe UI", sans-serif' if sys.platform == "win32" else "sans-serif"
+            stylesheet += f'\nQWidget {{ font-family: "{fams["sans"]}", {sans_fallback}; }}'
         if fams.get("display"):
+            display_fb = fams.get("sans", "") or ("Segoe UI" if sys.platform == "win32" else "")
             stylesheet += (
                 f'\nQLabel#appTitle, QLabel#pageTitle, QLabel#heroTitle, QLabel#mediaTitle, '
-                f'QLabel#titleBarBrand {{ font-family: "{fams["display"]}", "{fams.get("sans", "")}", sans-serif; }}'
+                f'QLabel#titleBarBrand {{ font-family: "{fams["display"]}", "{display_fb}", sans-serif; }}'
             )
         if fams.get("mono"):
+            mono_fb = '"Consolas", monospace' if sys.platform == "win32" else "monospace"
             stylesheet += (
                 f'\nQLabel#versionBadge, QLabel#titleBarVersion, QLabel#kbdBadge, '
-                f'QLabel#formatSize, QLabel#countBadge {{ font-family: "{fams["mono"]}", monospace; }}'
+                f'QLabel#formatSize, QLabel#countBadge {{ font-family: "{fams["mono"]}", {mono_fb}; }}'
             )
         palette = build_qt_palette(self.active_theme)
 
@@ -3585,18 +3649,40 @@ class MainWindow(QWidget):
             ("Threads", "https://www.threads.net/"),
         )
         for platform, launch_url in platforms:
+            label_text = platform.split(" /")[0]
             tile = QToolButton()
-            tile.setText(platform.split(" /")[0])
             tile.setObjectName("platformTile")
-            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            tile.setIcon(make_platform_icon(platform))
-            tile.setIconSize(QSize(28, 28))
+            tile.setText("")
+            tile.setIcon(QIcon())
+            tile.setAccessibleName(label_text)
             tile.setFixedHeight(88)
             tile.setMinimumWidth(0)
             tile.setMaximumWidth(112)
             tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             tile.setCursor(Qt.CursorShape.PointingHandCursor)
             tile.setToolTip(f"Open {platform} in browser to copy a link")
+
+            tile_layout = QVBoxLayout(tile)
+            tile_layout.setContentsMargins(6, 8, 6, 8)
+            tile_layout.setSpacing(7)
+            tile_layout.addStretch(1)
+            icon_lbl = QLabel()
+            icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon_lbl.setStyleSheet("background: transparent; border: none;")
+            icon_lbl.setPixmap(make_platform_pixmap(platform, 28))
+            text_lbl = QLabel(label_text)
+            text_lbl.setObjectName("platformTileLabel")
+            text_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            text_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tile_layout.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+            tile_layout.addWidget(text_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+            tile_layout.addStretch(1)
+
+            tile._platform_name = platform
+            tile._tile_layout = tile_layout
+            tile._icon_label = icon_lbl
+            tile._text_label = text_lbl
             tile.clicked.connect(
                 lambda _c=False, u=launch_url: QDesktopServices.openUrl(QUrl(u))
             )
@@ -4602,6 +4688,94 @@ class MainWindow(QWidget):
         self.settings_defaults_grid.setHorizontalSpacing(12)
         self.settings_defaults_grid.setVerticalSpacing(6)
         dl_col.addLayout(self.settings_defaults_grid)
+
+        divider_prefs = QFrame()
+        divider_prefs.setObjectName("divider")
+        divider_prefs.setFrameShape(QFrame.Shape.HLine)
+        dl_col.addWidget(divider_prefs)
+
+        prefs_heading = _setting_text("Preferences & privacy", "cardHeading")
+        dl_col.addWidget(prefs_heading)
+
+        self.settings_rl_lbl = _setting_text("Speed limit")
+        self.rate_limit_combo = ThemedComboBox(max_width=None)
+        for mbps in RATE_LIMIT_CHOICES:
+            self.rate_limit_combo.addItem(rate_limit_label(mbps), mbps)
+        self.rate_limit_combo.setToolTip(
+            "Limit maximum download speed so large transfers don't saturate your network"
+        )
+        rl_idx = self.rate_limit_combo.findData(get_rate_limit_mbps())
+        self.rate_limit_combo.setCurrentIndex(max(0, rl_idx))
+        self.rate_limit_combo.currentIndexChanged.connect(
+            lambda idx: save_rate_limit_mbps(self.rate_limit_combo.itemData(idx))
+        )
+
+        self.settings_sb_lbl = _setting_text("SponsorBlock")
+        self.sponsorblock_combo = ThemedComboBox(max_width=None)
+        for mode in SPONSORBLOCK_MODES:
+            self.sponsorblock_combo.addItem(sponsorblock_label(mode), mode)
+        self.sponsorblock_combo.setToolTip(
+            "Opt-in (YouTube only): queries sponsor.ajay.app to remove or mark sponsor/self-promo segments"
+        )
+        sb_idx = self.sponsorblock_combo.findData(get_sponsorblock_mode())
+        self.sponsorblock_combo.setCurrentIndex(max(0, sb_idx))
+        self.sponsorblock_combo.currentIndexChanged.connect(
+            lambda idx: save_sponsorblock_mode(self.sponsorblock_combo.itemData(idx))
+        )
+
+        self._themed_combos = (
+            *self._themed_combos,
+            self.rate_limit_combo,
+            self.sponsorblock_combo,
+        )
+
+        self.settings_adv_grid = QGridLayout()
+        self.settings_adv_grid.setHorizontalSpacing(12)
+        self.settings_adv_grid.setVerticalSpacing(6)
+        dl_col.addLayout(self.settings_adv_grid)
+
+        def _make_toggle(text, tooltip, initial, setter):
+            cb = QCheckBox(text)
+            cb.setChecked(bool(initial))
+            cb.setToolTip(tooltip)
+            cb.setCursor(Qt.CursorShape.PointingHandCursor)
+            cb.toggled.connect(setter)
+            return cb
+
+        self.incognito_checkbox = _make_toggle(
+            "Incognito mode",
+            "Don't record download history or remember playlist selections",
+            get_incognito_mode(),
+            save_incognito_mode,
+        )
+        self.crop_artwork_checkbox = _make_toggle(
+            "Crop audio artwork (1:1)",
+            "Center-crop embedded audio thumbnails into square album art",
+            get_crop_audio_artwork(),
+            save_crop_audio_artwork,
+        )
+        self.force_ipv4_checkbox = _make_toggle(
+            "Force IPv4",
+            "Route yt-dlp connections over IPv4 (helps on broken IPv6 networks)",
+            get_force_ipv4(),
+            save_force_ipv4,
+        )
+        self.restrict_names_checkbox = _make_toggle(
+            "ASCII-safe filenames",
+            "Replace spaces and non-ASCII characters for USB/older device compatibility",
+            get_restrict_filenames(),
+            save_restrict_filenames,
+        )
+        self.subfolders_checkbox = _make_toggle(
+            "Organize subfolders",
+            "Save into Videos/, Audio/, Images/, and Subtitles/ subfolders",
+            get_organize_subfolders(),
+            save_organize_subfolders,
+        )
+        self.settings_toggles_grid = QGridLayout()
+        self.settings_toggles_grid.setHorizontalSpacing(12)
+        self.settings_toggles_grid.setVerticalSpacing(6)
+        dl_col.addLayout(self.settings_toggles_grid)
         dl_col.addStretch(1)
 
         # Right Column: Appearance Card + Keyboard Shortcuts Card
@@ -5593,17 +5767,20 @@ class MainWindow(QWidget):
             self.platforms_grid.setColumnStretch(c, 1 if c < cols else 0)
         s = self._ui_scale
         if narrow:
-            tile_h, icon_sz, max_w = 84, 26, 16777215
+            tile_h, icon_sz, max_w, gap = 84, 26, 16777215, 6
         elif s >= 1.2:
-            tile_h, icon_sz, max_w = 126, 38, 164
+            tile_h, icon_sz, max_w, gap = 126, 36, 164, 9
         elif wide or s >= 1.1:
-            tile_h, icon_sz, max_w = 106, 34, 136
+            tile_h, icon_sz, max_w, gap = 106, 32, 136, 8
         else:
-            tile_h, icon_sz, max_w = 88, 28, 112
+            tile_h, icon_sz, max_w, gap = 88, 28, 112, 7
         for idx, tile in enumerate(self.platform_tiles):
             tile.setFixedHeight(tile_h)
-            tile.setIconSize(QSize(icon_sz, icon_sz))
             tile.setMaximumWidth(max_w)
+            if hasattr(tile, "_tile_layout"):
+                tile._tile_layout.setSpacing(gap)
+            if hasattr(tile, "_icon_label"):
+                tile._icon_label.setPixmap(make_platform_pixmap(tile._platform_name, icon_sz))
             self.platforms_grid.addWidget(tile, idx // cols, idx % cols)
         self.platforms_grid.invalidate()
         self.hero_card.updateGeometry()
@@ -5697,6 +5874,47 @@ class MainWindow(QWidget):
         self.settings_theme_row.setDirection(
             QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
         )
+
+        if hasattr(self, "settings_adv_grid"):
+            while self.settings_adv_grid.count():
+                self.settings_adv_grid.takeAt(0)
+            for col in range(2):
+                self.settings_adv_grid.setColumnStretch(col, 0)
+            if narrow:
+                self.settings_adv_grid.addWidget(self.settings_rl_lbl, 0, 0)
+                self.settings_adv_grid.addWidget(self.rate_limit_combo, 1, 0)
+                self.settings_adv_grid.addWidget(self.settings_sb_lbl, 2, 0)
+                self.settings_adv_grid.addWidget(self.sponsorblock_combo, 3, 0)
+                self.settings_adv_grid.setColumnStretch(0, 1)
+            else:
+                self.settings_adv_grid.addWidget(self.settings_rl_lbl, 0, 0)
+                self.settings_adv_grid.addWidget(self.settings_sb_lbl, 0, 1)
+                self.settings_adv_grid.addWidget(self.rate_limit_combo, 1, 0)
+                self.settings_adv_grid.addWidget(self.sponsorblock_combo, 1, 1)
+                self.settings_adv_grid.setColumnStretch(0, 1)
+                self.settings_adv_grid.setColumnStretch(1, 1)
+
+        if hasattr(self, "settings_toggles_grid"):
+            while self.settings_toggles_grid.count():
+                self.settings_toggles_grid.takeAt(0)
+            for col in range(2):
+                self.settings_toggles_grid.setColumnStretch(col, 0)
+            toggles = (
+                self.incognito_checkbox,
+                self.crop_artwork_checkbox,
+                self.force_ipv4_checkbox,
+                self.restrict_names_checkbox,
+                self.subfolders_checkbox,
+            )
+            if narrow:
+                for idx, cb in enumerate(toggles):
+                    self.settings_toggles_grid.addWidget(cb, idx, 0)
+                self.settings_toggles_grid.setColumnStretch(0, 1)
+            else:
+                for idx, cb in enumerate(toggles):
+                    self.settings_toggles_grid.addWidget(cb, idx // 2, idx % 2)
+                self.settings_toggles_grid.setColumnStretch(0, 1)
+                self.settings_toggles_grid.setColumnStretch(1, 1)
 
         while self.settings_actions_grid.count():
             self.settings_actions_grid.takeAt(0)
@@ -8815,6 +9033,12 @@ def main():
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    fams = load_bundled_fonts()
+    if fams.get("sans"):
+        ui_font = QFont(fams["sans"], 10)
+        ui_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+        ui_font.setHintingPreference(_preferred_font_hinting())
+        app.setFont(ui_font)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName(APP_SLUG)
     icon = load_app_icon()

@@ -328,9 +328,8 @@ def _scale_qss_metrics(qss: str, scale: float) -> str:
 
     def _scale_font(match: re.Match) -> str:
         val = float(match.group(1))
-        scaled = round(val * s * 2.0) / 2.0
-        text = f"{int(scaled)}" if scaled.is_integer() else f"{scaled:.1f}"
-        return f"font-size: {text}px"
+        scaled = int(round(val * s))
+        return f"font-size: {scaled}px"
 
     out = re.sub(r"font-size:\s*(\d+(?:\.\d+)?)px", _scale_font, qss)
     input_min_h = int(round(22 * s))
@@ -360,7 +359,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     qss = f"""
     QWidget {{
         color: {c["text"]};
-        font-size: 13.5px;
+        font-size: 13px;
     }}
 
     QWidget#mainWindow {{
@@ -378,7 +377,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#titleBarBrand {{
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 700;
         color: {c["text"]};
     }}
@@ -392,7 +391,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#titleBarVersion {{
-        font-size: 10.5px;
+        font-size: 10px;
         font-weight: 500;
         color: {c["text_muted"]};
     }}
@@ -433,7 +432,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#sidebarSectionLabel {{
-        font-size: 10.5px;
+        font-size: 10px;
         font-weight: 700;
         letter-spacing: 0.9px;
         color: {c["text_muted"]};
@@ -445,7 +444,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: 1px solid transparent;
         border-radius: 10px;
         padding: 10px 12px;
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 600;
         text-align: left;
     }}
@@ -467,7 +466,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border-radius: 9px;
         padding: 1px 6px;
         min-width: 16px;
-        font-size: 10.5px;
+        font-size: 10px;
         font-weight: 700;
     }}
 
@@ -478,7 +477,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
 
     QLabel#sidebarThemeValue {{
         color: {c["text_muted"]};
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 500;
     }}
 
@@ -497,7 +496,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: none;
         border-radius: 9px;
         padding: 7px 10px;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 500;
         text-align: left;
     }}
@@ -529,7 +528,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: none;
         border-radius: 8px;
         padding: 5px 9px;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
     }}
 
@@ -604,7 +603,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: 1px solid {c["border"]};
         border-radius: 14px;
         padding: 12px 14px;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         text-align: left;
     }}
@@ -663,13 +662,13 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#fieldLabel {{
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         color: {c["text_secondary"]};
     }}
 
     QLabel#mediaTitle {{
-        font-size: 16.5px;
+        font-size: 16px;
         font-weight: 700;
         color: {c["text"]};
     }}
@@ -692,7 +691,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
 
     QLabel#historyDateHeader {{
         color: {c["text_secondary"]};
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 700;
         padding: 6px 2px 2px 2px;
     }}
@@ -721,7 +720,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
 
     QLabel#progressDetail {{
         color: {c["text_secondary"]};
-        font-size: 11.5px;
+        font-size: 11px;
     }}
 
     QLabel#thumbPlaceholder {{
@@ -739,7 +738,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         color: {c["text_muted"]};
         border: none;
         border-radius: 8px;
-        font-size: 9.5px;
+        font-size: 10px;
         font-weight: 700;
         letter-spacing: 0.6px;
     }}
@@ -791,7 +790,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: 1px solid transparent;
         border-radius: 8px;
         padding: 7px 12px;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
     }}
 
@@ -873,7 +872,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
 
     QLabel#clipDurationBadge {{
         color: {c["accent"]};
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 700;
     }}
 
@@ -900,8 +899,14 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         color: {c["text"]};
         border: 1px solid {c["border"]};
         border-radius: 13px;
-        padding: 12px 6px 10px 6px;
-        font-size: 12.5px;
+        padding: 0px;
+    }}
+
+    QLabel#platformTileLabel {{
+        background: transparent;
+        border: none;
+        color: {c["text"]};
+        font-size: 12px;
         font-weight: 600;
     }}
 
@@ -957,7 +962,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#heroBody {{
-        font-size: 12.5px;
+        font-size: 12px;
         color: {c["text_secondary"]};
     }}
 
@@ -1040,7 +1045,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: none;
         border-radius: 7px;
         padding: 4px 10px;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
     }}
 
@@ -1155,7 +1160,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         border: 1px solid transparent;
         border-radius: 8px;
         padding: 7px 12px;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         spacing: 6px;
     }}
@@ -1448,7 +1453,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         color: {c["text_secondary"]};
         border: none;
         padding: 0px 2px;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
     }}
 
@@ -1458,7 +1463,7 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QLabel#formatSize {{
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 500;
         color: {c["text_secondary"]};
     }}

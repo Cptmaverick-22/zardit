@@ -1418,8 +1418,10 @@ object ZarditEngine {
         val existingFiles: List<String> = emptyList(),
     )
 
-    fun subtitleAnchorFileName(customTitle: String?, mediaId: String): String {
-        val safeTitle = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) } ?: "Subtitles"
+    fun subtitleAnchorFileName(customTitle: String?, mediaId: String, restrictAscii: Boolean = false): String {
+        val safeTitle = customTitle?.takeIf { it.isNotBlank() }?.let {
+            ZarditParser.sanitizeTitle(it, restrictAscii = restrictAscii)
+        } ?: "Subtitles"
         val cleanId = mediaId.ifBlank { "sub" }
         return "$safeTitle [$cleanId].srt"
     }
@@ -1513,7 +1515,8 @@ object ZarditEngine {
                 val ext = targetFile.extension.lowercase(Locale.US)
                 if (ext in setOf("mp4", "m4a", "m4v", "mov") && !coverUrl.isNullOrBlank()) {
                     runCatching {
-                        val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl)
+                        val cropSquare = mode == DownloadMode.AUDIO && ZarditPrefs(context).isCropAudioArtworkEnabled()
+                        val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl, cropSquare = cropSquare)
                         if (coverFile == null) {
                             DiagnosticLog.log("CoverArt", "Cover download/decode skipped for ${targetFile.name}")
                         } else if (!Mp4CoverArt.embedCover(targetFile, coverFile)) {
@@ -1758,7 +1761,11 @@ object ZarditEngine {
         fun finalizeAudioFile(rawFile: File, wantMp3: Boolean): File {
             if (wantMp3) {
                 val mp3Out = File(workDir, "${rawFile.nameWithoutExtension}.mp3")
-                val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl)
+                val coverFile = MediaTransfer.prepareCoverArtFile(
+                    workDir,
+                    coverUrl,
+                    cropSquare = ZarditPrefs(context).isCropAudioArtworkEnabled(),
+                )
                 var mp3Input = rawFile
                 var trimmedTemp: File? = null
                 if (clipRange != null) {
@@ -1824,7 +1831,9 @@ object ZarditEngine {
             return clipped
         }
 
-        val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let { ZarditParser.sanitizeTitle(it) }
+        val safePrefix = customTitle?.takeIf { it.isNotBlank() }?.let {
+            ZarditParser.sanitizeTitle(it, restrictAscii = ZarditPrefs(context).isRestrictFilenamesEnabled())
+        }
         val mediaId = customMediaId?.takeIf { it.isNotBlank() }
             ?: Regex("""(?:v=|youtu\.be/|shorts/|/reel/|/reels/|/p/|/tv/|/post/)([A-Za-z0-9_-]{6,})""")
                 .find(url)?.groupValues?.getOrNull(1) ?: url.hashCode().toString()

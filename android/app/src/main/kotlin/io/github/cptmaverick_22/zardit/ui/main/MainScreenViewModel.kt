@@ -70,6 +70,13 @@ data class MainUiState(
     val quickDownloadImageFormat: ImageFormat = ImageFormat.ORIGINAL,
     val quickDownloadSubtitles: Boolean = false,
     val quickDownloadSaveThumbnail: Boolean = true,
+    val incognitoMode: Boolean = false,
+    val cropAudioArtwork: Boolean = false,
+    val rateLimitMbps: Int = 0,
+    val forceIpv4: Boolean = false,
+    val restrictFilenames: Boolean = false,
+    val sponsorBlockMode: String = "off",
+    val organizeSubfolders: Boolean = false,
     val folderDisplayName: String = "Downloads/Zardit",
     val hasCustomFolder: Boolean = false,
     val isFetching: Boolean = false,
@@ -153,6 +160,13 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             quickDownloadImageFormat = prefs.getQuickDownloadImageFormat(),
             quickDownloadSubtitles = prefs.isQuickDownloadSubtitlesEnabled(),
             quickDownloadSaveThumbnail = prefs.isQuickDownloadSaveThumbnailEnabled(),
+            incognitoMode = prefs.isIncognitoMode(),
+            cropAudioArtwork = prefs.isCropAudioArtworkEnabled(),
+            rateLimitMbps = prefs.getRateLimitMbps(),
+            forceIpv4 = prefs.isForceIpv4Enabled(),
+            restrictFilenames = prefs.isRestrictFilenamesEnabled(),
+            sponsorBlockMode = prefs.getSponsorBlockMode(),
+            organizeSubfolders = prefs.isOrganizeSubfoldersEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
             autoCheckUpdates = prefs.isAppUpdateAutoCheckEnabled(),
@@ -349,6 +363,41 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setQuickDownloadSaveThumbnail(enabled: Boolean) {
         prefs.setQuickDownloadSaveThumbnailEnabled(enabled)
         _uiState.update { it.copy(quickDownloadSaveThumbnail = enabled) }
+    }
+
+    fun setIncognitoMode(enabled: Boolean) {
+        prefs.setIncognitoMode(enabled)
+        _uiState.update { it.copy(incognitoMode = enabled) }
+    }
+
+    fun setCropAudioArtwork(enabled: Boolean) {
+        prefs.setCropAudioArtworkEnabled(enabled)
+        _uiState.update { it.copy(cropAudioArtwork = enabled) }
+    }
+
+    fun setRateLimitMbps(mbps: Int) {
+        prefs.setRateLimitMbps(mbps)
+        _uiState.update { it.copy(rateLimitMbps = prefs.getRateLimitMbps()) }
+    }
+
+    fun setForceIpv4(enabled: Boolean) {
+        prefs.setForceIpv4Enabled(enabled)
+        _uiState.update { it.copy(forceIpv4 = enabled) }
+    }
+
+    fun setRestrictFilenames(enabled: Boolean) {
+        prefs.setRestrictFilenamesEnabled(enabled)
+        _uiState.update { it.copy(restrictFilenames = enabled) }
+    }
+
+    fun setSponsorBlockMode(mode: String) {
+        prefs.setSponsorBlockMode(mode)
+        _uiState.update { it.copy(sponsorBlockMode = prefs.getSponsorBlockMode()) }
+    }
+
+    fun setOrganizeSubfolders(enabled: Boolean) {
+        prefs.setOrganizeSubfoldersEnabled(enabled)
+        _uiState.update { it.copy(organizeSubfolders = enabled) }
     }
 
     fun onFolderPicked(uri: Uri?) {
@@ -1042,7 +1091,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update { it.copy(existingDownloadPath = null) }
                     return@launch
                 }
-                val anchorName = ZarditEngine.subtitleAnchorFileName(preview.sanitizedTitle, preview.mediaId)
+                val anchorName = ZarditEngine.subtitleAnchorFileName(
+                    preview.sanitizedTitle,
+                    preview.mediaId,
+                    restrictAscii = prefs.isRestrictFilenamesEnabled(),
+                )
                 val manualLangs = chosen.filter { !it.isAuto }.map { it.lang.lowercase() }.toSet()
                 val subPaths = chosen.map { sel ->
                     val autoSuffix = sel.isAuto && sel.lang.lowercase() in manualLangs

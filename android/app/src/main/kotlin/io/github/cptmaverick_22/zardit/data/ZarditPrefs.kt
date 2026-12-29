@@ -208,12 +208,63 @@ class ZarditPrefs(context: Context) {
 
     @Synchronized
     fun savePlaylistSelection(urlKey: String, entry: SavedSelectionEntry) {
-        if (urlKey.isBlank()) return
+        if (urlKey.isBlank() || isIncognitoMode()) return
         val cleanKey = urlKey.trim()
         val map = ZarditParser.decodeSavedSelections(prefs.getString(KEY_PLAYLIST_SELECTIONS, ""))
         map.remove(cleanKey)
         map[cleanKey] = entry.copy(updatedAtSec = System.currentTimeMillis() / 1000L)
         prefs.edit().putString(KEY_PLAYLIST_SELECTIONS, ZarditParser.encodeSavedSelections(map)).apply()
+    }
+
+    fun isIncognitoMode(): Boolean = prefs.getBoolean(KEY_INCOGNITO_MODE, false)
+
+    fun setIncognitoMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_INCOGNITO_MODE, enabled).apply()
+    }
+
+    fun isCropAudioArtworkEnabled(): Boolean = prefs.getBoolean(KEY_CROP_AUDIO_ARTWORK, false)
+
+    fun setCropAudioArtworkEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CROP_AUDIO_ARTWORK, enabled).apply()
+    }
+
+    fun getRateLimitMbps(): Int {
+        val raw = prefs.getInt(KEY_RATE_LIMIT_MBPS, 0)
+        return if (raw in RATE_LIMIT_CHOICES) raw else 0
+    }
+
+    fun setRateLimitMbps(mbps: Int) {
+        val safe = if (mbps in RATE_LIMIT_CHOICES) mbps else 0
+        prefs.edit().putInt(KEY_RATE_LIMIT_MBPS, safe).apply()
+    }
+
+    fun isForceIpv4Enabled(): Boolean = prefs.getBoolean(KEY_FORCE_IPV4, false)
+
+    fun setForceIpv4Enabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FORCE_IPV4, enabled).apply()
+    }
+
+    fun isRestrictFilenamesEnabled(): Boolean = prefs.getBoolean(KEY_RESTRICT_FILENAMES, false)
+
+    fun setRestrictFilenamesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_RESTRICT_FILENAMES, enabled).apply()
+    }
+
+    fun getSponsorBlockMode(): String {
+        val raw = prefs.getString(KEY_SPONSORBLOCK_MODE, "off")?.trim()?.lowercase() ?: "off"
+        return if (raw in SPONSORBLOCK_MODES) raw else "off"
+    }
+
+    fun setSponsorBlockMode(mode: String) {
+        val norm = mode.trim().lowercase()
+        val safe = if (norm in SPONSORBLOCK_MODES) norm else "off"
+        prefs.edit().putString(KEY_SPONSORBLOCK_MODE, safe).apply()
+    }
+
+    fun isOrganizeSubfoldersEnabled(): Boolean = prefs.getBoolean(KEY_ORGANIZE_SUBFOLDERS, false)
+
+    fun setOrganizeSubfoldersEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ORGANIZE_SUBFOLDERS, enabled).apply()
     }
 
     @Synchronized
@@ -250,8 +301,18 @@ class ZarditPrefs(context: Context) {
         private const val KEY_QUICK_DL_IMAGE_FORMAT = "quick_dl_image_format"
         private const val KEY_QUICK_DL_SUBTITLES = "quick_dl_subtitles"
         private const val KEY_QUICK_DL_SAVE_THUMB = "quick_dl_save_thumbnail"
+        private const val KEY_INCOGNITO_MODE = "incognito_mode"
+        private const val KEY_CROP_AUDIO_ARTWORK = "crop_audio_artwork"
+        private const val KEY_RATE_LIMIT_MBPS = "rate_limit_mbps"
+        private const val KEY_FORCE_IPV4 = "force_ipv4"
+        private const val KEY_RESTRICT_FILENAMES = "restrict_filenames"
+        private const val KEY_SPONSORBLOCK_MODE = "sponsorblock_mode"
+        private const val KEY_ORGANIZE_SUBFOLDERS = "organize_subfolders"
         const val MIN_FRAGMENT_CONCURRENCY = 2
         const val DEFAULT_FRAGMENT_CONCURRENCY = 4
         const val MAX_FRAGMENT_CONCURRENCY = 6
+        val RATE_LIMIT_CHOICES = listOf(0, 1, 2, 5, 10, 20)
+        val SPONSORBLOCK_MODES = listOf("off", "remove", "mark")
+        const val SPONSORBLOCK_CATEGORIES = "sponsor,selfpromo,interaction"
     }
 }

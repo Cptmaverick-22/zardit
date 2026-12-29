@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import io.github.cptmaverick_22.zardit.data.DiagnosticLog
 import io.github.cptmaverick_22.zardit.data.HistoryStore
+import io.github.cptmaverick_22.zardit.data.ZarditPrefs
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -408,7 +409,27 @@ internal object MediaTransfer {
         return match?.let { "Downloads/Zardit/${it.name}" }
     }
 
-    fun prepareCoverArtFile(workDir: File, coverUrl: String?): File? {
+    private fun cropBitmapToSquare(src: Bitmap): Bitmap {
+        val side = minOf(src.width, src.height)
+        if (side <= 0 || src.width == src.height) return src
+        val left = (src.width - side) / 2
+        val top = (src.height - side) / 2
+        return Bitmap.createBitmap(src, left, top, side, side)
+    }
+
+    private fun throttleTransferIfNeeded(bytesSoFar: Long, startedAtMs: Long, rateLimitMbps: Int) {
+        if (rateLimitMbps <= 0) return
+        val bytesPerMs = (rateLimitMbps.toLong() * 1024L * 1024L) / 1000L
+        if (bytesPerMs <= 0L) return
+        val targetElapsedMs = bytesSoFar / bytesPerMs
+        val actualElapsedMs = System.currentTimeMillis() - startedAtMs
+        val waitMs = (targetElapsedMs - actualElapsedMs).coerceAtMost(1_000L)
+        if (waitMs > 0L) {
+            runCatching { Thread.sleep(waitMs) }
+        }
+    }
+
+    fun prepareCoverArtFile(workDir: File, coverUrl: String?, cropSquare: Boolean = false): File? {
         if (coverUrl.isNullOrBlank()) return null
         val target = File(workDir, "cover_art.jpg")
         return runCatching {
@@ -436,22 +457,27 @@ internal object MediaTransfer {
                         out.toByteArray()
                     }
                     if (bytes.size >= 128) {
-                        if (Mp4CoverArt.detectImageTypeCode(bytes) != null) {
+                        if (!cropSquare && Mp4CoverArt.detectImageTypeCode(bytes) != null) {
                             target.writeBytes(bytes)
                             return@runCatching target
                         }
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         if (bmp != null) {
+                            val outBmp = if (cropSquare) cropBitmapToSquare(bmp) else bmp
                             try {
                                 FileOutputStream(target).use { out ->
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                    outBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
                                 }
                                 if (target.isFile && target.length() >= 128L) {
                                     return@runCatching target
                                 }
                             } finally {
+                                if (outBmp !== bmp) outBmp.recycle()
                                 bmp.recycle()
                             }
+                        } else if (Mp4CoverArt.detectImageTypeCode(bytes) != null) {
+                            target.writeBytes(bytes)
+                            return@runCatching target
                         }
                     }
                 }
@@ -802,6 +828,9 @@ internal object MediaTransfer {
                 }
             },
         )
+        val prefs = ZarditPrefs(context)
+        val rateLimitMbps = prefs.getRateLimitMbps()
+        val restrictAscii = prefs.isRestrictFilenamesEnabled()
         val rawBytes = try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -812,6 +841,7 @@ internal object MediaTransfer {
             if (declaredLen > maxImageBytes) {
                 error("Image file exceeds 50 MB limit.")
             }
+            val startedAtMs = System.currentTimeMillis()
             conn.inputStream.use { input ->
                 val buf = ByteArray(IO_BUFFER_BYTES)
                 val out = java.io.ByteArrayOutputStream()
@@ -822,6 +852,7 @@ internal object MediaTransfer {
                     total += n
                     if (total > maxImageBytes) error("Image file exceeds 50 MB limit.")
                     out.write(buf, 0, n)
+                    throttleTransferIfNeeded(total.toLong(), startedAtMs, rateLimitMbps)
                 }
                 out.toByteArray()
             }
@@ -830,7 +861,7 @@ internal object MediaTransfer {
         }
         onProgress(70f, "70% · Evolving image format…")
 
-        val safeTitle = ZarditParser.sanitizeTitle(title, fallback = "image")
+        val safeTitle = ZarditParser.sanitizeTitle(title, fallback = "image", restrictAscii = restrictAscii)
         val fileName = "$safeTitle [${format.id}] [$mediaId].${format.ext}"
         val tempFile = File(context.cacheDir, fileName)
 
@@ -868,7 +899,14 @@ internal object MediaTransfer {
         sourceFile: File,
         mode: DownloadMode,
         treeUri: Uri?,
+        organizeSubfolders: Boolean = ZarditPrefs(context).isOrganizeSubfoldersEnabled(),
+        isSubtitleOnly: Boolean = false,
     ): SaveResult {
+        val subfolder = if (organizeSubfolders) {
+            ZarditParser.mediaSubfolderName(mode, isSubtitleOnly = isSubtitleOnly)
+        } else {
+            null
+        }
         val mimeType = when (sourceFile.extension.lowercase(Locale.US)) {
             "mp4" -> "video/mp4"
             "mp3" -> "audio/mpeg"
@@ -887,8 +925,15 @@ internal object MediaTransfer {
         }
 
         if (treeUri != null) {
-            val dir = DocumentFile.fromTreeUri(context, treeUri)
+            val rootDir = DocumentFile.fromTreeUri(context, treeUri)
                 ?: error("Selected folder is no longer accessible.")
+            val dir = if (subfolder != null) {
+                rootDir.findFile(subfolder)?.takeIf { it.isDirectory }
+                    ?: rootDir.createDirectory(subfolder)
+                    ?: rootDir
+            } else {
+                rootDir
+            }
             val created = dir.createFile(mimeType, sourceFile.name)
                 ?: error("Could not create file in ${dir.name ?: "selected folder"}.")
             context.contentResolver.openOutputStream(created.uri)?.use { out ->
@@ -903,6 +948,7 @@ internal object MediaTransfer {
             )
         }
 
+        val relFolder = if (subfolder != null) "Zardit/$subfolder" else "Zardit"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -910,21 +956,21 @@ internal object MediaTransfer {
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/Zardit",
+                    "${Environment.DIRECTORY_DOWNLOADS}/$relFolder",
                 )
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Could not create file in Downloads/Zardit.")
+                ?: error("Could not create file in Downloads/$relFolder.")
             resolver.openOutputStream(uri)?.use { out ->
                 sourceFile.inputStream().use { input -> input.copyTo(out, IO_BUFFER_BYTES) }
-            } ?: error("Could not write to Downloads/Zardit.")
+            } ?: error("Could not write to Downloads/$relFolder.")
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             return SaveResult(
                 fileName = sourceFile.name,
-                savedLocation = "Downloads/Zardit/${sourceFile.name}",
+                savedLocation = "Downloads/$relFolder/${sourceFile.name}",
                 contentUri = uri.toString(),
                 fileSizeBytes = sourceFile.length().takeIf { it > 0L },
             )
@@ -932,7 +978,7 @@ internal object MediaTransfer {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "Zardit",
+                relFolder,
             ).apply { mkdirs() }
             val dest = File(dir, sourceFile.name)
             sourceFile.copyTo(dest, overwrite = true)
@@ -949,7 +995,7 @@ internal object MediaTransfer {
             }.getOrDefault(Uri.fromFile(dest).toString())
             return SaveResult(
                 fileName = sourceFile.name,
-                savedLocation = "Downloads/Zardit/${sourceFile.name}",
+                savedLocation = "Downloads/$relFolder/${sourceFile.name}",
                 contentUri = contentUri,
                 fileSizeBytes = sourceFile.length().takeIf { it > 0L },
             )

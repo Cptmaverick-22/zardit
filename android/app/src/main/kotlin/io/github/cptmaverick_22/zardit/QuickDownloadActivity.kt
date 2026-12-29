@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,8 +37,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Cancel
@@ -65,8 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.cptmaverick_22.zardit.data.ZarditPrefs
@@ -277,7 +282,8 @@ private fun QuickDownloadOverlaySheet(
                         onClick = {},
                     )
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // Handle + Header
@@ -396,119 +402,132 @@ private fun QuickDownloadOverlaySheet(
                 }
 
                 // Format preference chips
+                val fontScale = LocalDensity.current.fontScale
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Format preference",
                         style = MaterialTheme.typography.labelLarge,
                         color = c.accent,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        // Video quality dropdown chip
-                        Box {
-                            val active = mode == QuickDownloadMode.VIDEO
-                            OverlayPreferenceChip(
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val singleLine = maxWidth >= 300.dp && fontScale <= 1.25f
+                        val videoChip: @Composable (Modifier, Boolean) -> Unit = { chipMod, compact ->
+                            OverlayDropdownChip(
                                 icon = Icons.Rounded.HighQuality,
                                 label = "${videoHeight}p",
-                                highlighted = active,
-                                trailingArrow = true,
+                                highlighted = mode == QuickDownloadMode.VIDEO,
                                 useMono = true,
-                                onClick = { qualityMenuOpen = true },
-                            )
-                            DropdownMenu(
                                 expanded = qualityMenuOpen,
-                                onDismissRequest = { qualityMenuOpen = false },
-                                containerColor = c.surface,
-                            ) {
-                                QUICK_QUALITY_CHOICES.forEach { q ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "${q}p",
-                                                style = MaterialTheme.typography.bodyMedium.monoTabular(),
-                                                color = if (q == videoHeight) c.accent else c.text,
-                                                fontWeight = if (q == videoHeight) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            videoHeight = q
-                                            mode = QuickDownloadMode.VIDEO
-                                            qualityMenuOpen = false
-                                        },
-                                    )
-                                }
-                            }
+                                onExpand = { qualityMenuOpen = true },
+                                onDismiss = { qualityMenuOpen = false },
+                                menuContent = {
+                                    QUICK_QUALITY_CHOICES.forEach { q ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "${q}p",
+                                                    style = MaterialTheme.typography.bodyMedium.monoTabular(),
+                                                    color = if (q == videoHeight) c.accent else c.text,
+                                                    fontWeight = if (q == videoHeight) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            onClick = {
+                                                videoHeight = q
+                                                mode = QuickDownloadMode.VIDEO
+                                                qualityMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                },
+                                fillWidth = compact,
+                                horizontalPadding = if (compact) 8.dp else 12.dp,
+                                modifier = chipMod,
+                            )
                         }
-
-                        // Audio format dropdown chip
-                        Box {
-                            val active = mode == QuickDownloadMode.AUDIO
-                            OverlayPreferenceChip(
+                        val audioChip: @Composable (Modifier, Boolean) -> Unit = { chipMod, compact ->
+                            OverlayDropdownChip(
                                 icon = Icons.Rounded.AudioFile,
                                 label = audioLabel,
-                                highlighted = active,
-                                trailingArrow = true,
-                                onClick = { audioMenuOpen = true },
-                            )
-                            DropdownMenu(
+                                highlighted = mode == QuickDownloadMode.AUDIO,
+                                useMono = false,
                                 expanded = audioMenuOpen,
-                                onDismissRequest = { audioMenuOpen = false },
-                                containerColor = c.surface,
-                            ) {
-                                QUICK_AUDIO_CHOICES.forEach { (id, label) ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (id == audioId) c.accent else c.text,
-                                                fontWeight = if (id == audioId) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            audioId = id
-                                            mode = QuickDownloadMode.AUDIO
-                                            audioMenuOpen = false
-                                        },
-                                    )
-                                }
-                            }
+                                onExpand = { audioMenuOpen = true },
+                                onDismiss = { audioMenuOpen = false },
+                                menuContent = {
+                                    QUICK_AUDIO_CHOICES.forEach { (id, label) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (id == audioId) c.accent else c.text,
+                                                    fontWeight = if (id == audioId) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            onClick = {
+                                                audioId = id
+                                                mode = QuickDownloadMode.AUDIO
+                                                audioMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                },
+                                fillWidth = compact,
+                                horizontalPadding = if (compact) 8.dp else 12.dp,
+                                modifier = chipMod,
+                            )
                         }
-
-                        // Image format dropdown chip
-                        Box {
-                            val active = mode == QuickDownloadMode.IMAGE
-                            OverlayPreferenceChip(
+                        val imageChip: @Composable (Modifier, Boolean) -> Unit = { chipMod, compact ->
+                            OverlayDropdownChip(
                                 icon = Icons.Rounded.Image,
                                 label = imageFormat.label,
-                                highlighted = active,
-                                trailingArrow = true,
-                                onClick = { imageMenuOpen = true },
-                            )
-                            DropdownMenu(
+                                highlighted = mode == QuickDownloadMode.IMAGE,
+                                useMono = false,
                                 expanded = imageMenuOpen,
-                                onDismissRequest = { imageMenuOpen = false },
-                                containerColor = c.surface,
+                                onExpand = { imageMenuOpen = true },
+                                onDismiss = { imageMenuOpen = false },
+                                menuContent = {
+                                    ImageFormat.entries.forEach { fmt ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = fmt.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (fmt == imageFormat) c.accent else c.text,
+                                                    fontWeight = if (fmt == imageFormat) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            onClick = {
+                                                imageFormat = fmt
+                                                mode = QuickDownloadMode.IMAGE
+                                                imageMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                },
+                                fillWidth = compact,
+                                horizontalPadding = if (compact) 8.dp else 12.dp,
+                                modifier = chipMod,
+                            )
+                        }
+
+                        if (singleLine) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                ImageFormat.entries.forEach { fmt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = fmt.label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (fmt == imageFormat) c.accent else c.text,
-                                                fontWeight = if (fmt == imageFormat) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            imageFormat = fmt
-                                            mode = QuickDownloadMode.IMAGE
-                                            imageMenuOpen = false
-                                        },
-                                    )
-                                }
+                                videoChip(Modifier.weight(0.91f), true)
+                                audioChip(Modifier.weight(1.37f), true)
+                                imageChip(Modifier.weight(0.97f), true)
+                            }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                videoChip(Modifier, false)
+                                audioChip(Modifier, false)
+                                imageChip(Modifier, false)
                             }
                         }
                     }
@@ -521,22 +540,49 @@ private fun QuickDownloadOverlaySheet(
                         style = MaterialTheme.typography.labelLarge,
                         color = c.accent,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OverlayToggleChip(
-                            icon = Icons.Rounded.ClosedCaption,
-                            label = "Download subtitles",
-                            checked = includeSubtitles,
-                            onToggle = { includeSubtitles = !includeSubtitles },
-                        )
-                        OverlayToggleChip(
-                            icon = Icons.Rounded.Image,
-                            label = "Save thumbnail",
-                            checked = saveThumbnail,
-                            onToggle = { saveThumbnail = !saveThumbnail },
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val singleLine = maxWidth >= 300.dp && fontScale <= 1.25f
+                        if (singleLine) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OverlayToggleChip(
+                                    icon = Icons.Rounded.ClosedCaption,
+                                    label = "Download subtitles",
+                                    checked = includeSubtitles,
+                                    fillWidth = true,
+                                    modifier = Modifier.weight(1f),
+                                    onToggle = { includeSubtitles = !includeSubtitles },
+                                )
+                                OverlayToggleChip(
+                                    icon = Icons.Rounded.Image,
+                                    label = "Save thumbnail",
+                                    checked = saveThumbnail,
+                                    fillWidth = true,
+                                    modifier = Modifier.weight(1f),
+                                    onToggle = { saveThumbnail = !saveThumbnail },
+                                )
+                            }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OverlayToggleChip(
+                                    icon = Icons.Rounded.ClosedCaption,
+                                    label = "Download subtitles",
+                                    checked = includeSubtitles,
+                                    onToggle = { includeSubtitles = !includeSubtitles },
+                                )
+                                OverlayToggleChip(
+                                    icon = Icons.Rounded.Image,
+                                    label = "Save thumbnail",
+                                    checked = saveThumbnail,
+                                    onToggle = { saveThumbnail = !saveThumbnail },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -613,17 +659,59 @@ private fun QuickDownloadOverlaySheet(
 }
 
 @Composable
+private fun OverlayDropdownChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    highlighted: Boolean,
+    useMono: Boolean,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    fillWidth: Boolean = false,
+    horizontalPadding: Dp = 12.dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = ZarditThemeTokens.colors
+    Box(modifier = modifier) {
+        OverlayPreferenceChip(
+            icon = icon,
+            label = label,
+            highlighted = highlighted,
+            trailingArrow = true,
+            useMono = useMono,
+            fillWidth = fillWidth,
+            horizontalPadding = horizontalPadding,
+            onClick = onExpand,
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = c.surface,
+            content = menuContent,
+        )
+    }
+}
+
+
+@Composable
 private fun OverlayPreferenceChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     highlighted: Boolean,
     trailingArrow: Boolean = false,
     useMono: Boolean = false,
+    fillWidth: Boolean = false,
+    horizontalPadding: Dp = 12.dp,
     onClick: () -> Unit,
 ) {
     val c = ZarditThemeTokens.colors
+    val gap = if (fillWidth) 4.dp else 6.dp
+    val iconSize = if (fillWidth) 15.dp else 16.dp
+    val arrowSize = if (fillWidth) 14.dp else 16.dp
     Row(
         modifier = Modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .height(38.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (highlighted) c.accentSoft else c.surface2)
@@ -633,15 +721,15 @@ private fun OverlayPreferenceChip(
                 shape = RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = if (highlighted) c.accent else c.textSecondary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(iconSize),
         )
         Text(
             text = label,
@@ -649,14 +737,16 @@ private fun OverlayPreferenceChip(
             color = if (highlighted) c.accent else c.text,
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
+            modifier = if (fillWidth) Modifier.weight(1f, fill = false) else Modifier,
         )
         if (trailingArrow) {
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 tint = if (highlighted) c.accent else c.textSecondary,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(arrowSize),
             )
         }
     }
@@ -667,11 +757,14 @@ private fun OverlayToggleChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     checked: Boolean,
+    fillWidth: Boolean = false,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit,
 ) {
     val c = ZarditThemeTokens.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .height(38.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (checked) c.accentSoft else Color.Transparent)
@@ -681,9 +774,9 @@ private fun OverlayToggleChip(
                 shape = RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         Icon(
             imageVector = if (checked) Icons.Rounded.Check else icon,
@@ -697,6 +790,9 @@ private fun OverlayToggleChip(
             color = if (checked) c.accent else c.text,
             fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (fillWidth) Modifier.weight(1f, fill = false) else Modifier,
         )
     }
 }

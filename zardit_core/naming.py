@@ -64,7 +64,19 @@ def format_file_size(size):
     return f"{val:.1f} TB"
 
 
-def sanitize_name(name, max_bytes=MAX_TITLE_BYTES, fallback="untitled"):
+def restrict_filename_chars(name: str, fallback: str = "untitled") -> str:
+    """Convert text to strict ASCII-safe filename characters (letters, digits, _ - .)."""
+
+    decomposed = unicodedata.normalize("NFKD", str(name or ""))
+    ascii_only = decomposed.encode("ascii", "ignore").decode("ascii")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", ascii_only)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("._-")
+    if cleaned.split(".")[0].strip().upper() in WINDOWS_RESERVED:
+        cleaned = "_" + cleaned
+    return cleaned or fallback
+
+
+def sanitize_name(name, max_bytes=MAX_TITLE_BYTES, fallback="untitled", restrict_ascii=False):
     """Make a string safe as a file or folder name on every platform."""
 
     name = unicodedata.normalize("NFC", str(name or ""))
@@ -74,8 +86,11 @@ def sanitize_name(name, max_bytes=MAX_TITLE_BYTES, fallback="untitled"):
     name = name.translate(REPLACEMENTS)
     name = re.sub(r" +", " ", name).strip(" .")
 
+    if restrict_ascii:
+        name = restrict_filename_chars(name, fallback="")
+
     name = name.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
-    name = name.strip(" .")
+    name = name.strip(" ._-") if restrict_ascii else name.strip(" .")
 
     if name.split(".")[0].strip().upper() in WINDOWS_RESERVED:
         name = "_" + name
@@ -94,20 +109,23 @@ def max_title_bytes(directory):
     return max(limit, 30)
 
 
-def build_outtmpl(directory, title, video_id, tag):
+def build_outtmpl(directory, title, video_id, tag, restrict_ascii=False):
     """Build a safe name template, e.g. 'Title [720p] [id].%(ext)s'."""
 
     safe_title = sanitize_name(
-        title, max_bytes=max_title_bytes(directory), fallback=video_id
+        title,
+        max_bytes=max_title_bytes(directory),
+        fallback=video_id,
+        restrict_ascii=restrict_ascii,
     )
     safe_title = safe_title.replace("%", "%%")
     return f"{safe_title} {tag} [{video_id}].%(ext)s"
 
 
-def safe_folder_name(name, fallback="Playlist"):
+def safe_folder_name(name, fallback="Playlist", restrict_ascii=False):
     """Make a string safe to use as a folder name."""
 
-    return sanitize_name(name, max_bytes=80, fallback=fallback)
+    return sanitize_name(name, max_bytes=80, fallback=fallback, restrict_ascii=restrict_ascii)
 
 
 def clean_ig_title(raw_title, username=None, media_id="ig"):

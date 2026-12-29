@@ -109,6 +109,13 @@ internal fun SettingsTab(
     onQuickDownloadImageFormatSelected: (ImageFormat) -> Unit,
     onQuickDownloadSubtitlesChanged: (Boolean) -> Unit,
     onQuickDownloadSaveThumbnailChanged: (Boolean) -> Unit,
+    onIncognitoModeChanged: (Boolean) -> Unit,
+    onCropAudioArtworkChanged: (Boolean) -> Unit,
+    onRateLimitMbpsSelected: (Int) -> Unit,
+    onForceIpv4Changed: (Boolean) -> Unit,
+    onRestrictFilenamesChanged: (Boolean) -> Unit,
+    onSponsorBlockModeSelected: (String) -> Unit,
+    onOrganizeSubfoldersChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onAccentColorSelected: (AccentColor) -> Unit,
     onDockStyleSelected: (DockStyle) -> Unit,
@@ -125,6 +132,8 @@ internal fun SettingsTab(
     val c = ZarditThemeTokens.colors
     var audioMenuExpanded by remember { mutableStateOf(false) }
     var quickAudioMenuExpanded by remember { mutableStateOf(false) }
+    var rateLimitMenuExpanded by remember { mutableStateOf(false) }
+    val rateLimitLabel = if (ui.rateLimitMbps <= 0) "Unlimited" else "${ui.rateLimitMbps} MB/s"
     val selectedAudioLabel = DEFAULT_AUDIO_CHOICES.find { it.first == ui.defaultAudioId }?.second ?: "Original M4A"
     val selectedQuickAudioLabel = DEFAULT_AUDIO_CHOICES.find { it.first == ui.quickDownloadAudioId }?.second ?: "Original M4A"
     val shortSha = remember { BuildConfig.GIT_COMMIT.take(7) }
@@ -781,6 +790,241 @@ internal fun SettingsTab(
                     checked = ui.quickDownloadSaveThumbnail,
                     onCheckedChange = onQuickDownloadSaveThumbnailChanged,
                 )
+            }
+        }
+
+        // GROUP 2B: PREFERENCES & PRIVACY
+        SettingsSectionGroup(title = "Preferences & privacy") {
+            // Incognito mode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Incognito mode", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = "Skip saving history & playlist selections",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.incognitoMode, onCheckedChange = onIncognitoModeChanged)
+            }
+
+            SettingsDivider()
+
+            // Crop audio artwork (1:1)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Crop audio artwork (1:1)", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = "Center-crop audio cover art to a square",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.cropAudioArtwork, onCheckedChange = onCropAudioArtworkChanged)
+            }
+
+            SettingsDivider()
+
+            // Organize subfolders
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Organize subfolders", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = "Videos/, Audio/, Images/, Subtitles/",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.organizeSubfolders, onCheckedChange = onOrganizeSubfoldersChanged)
+            }
+
+            SettingsDivider()
+
+            // ASCII-safe filenames
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ASCII-safe filenames", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = "Avoid spaces, emojis & non-ASCII chars",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.restrictFilenames, onCheckedChange = onRestrictFilenamesChanged)
+            }
+
+            SettingsDivider()
+
+            // Force IPv4
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.Wifi, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Force IPv4", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = "Applies to yt-dlp transfers & extraction",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.forceIpv4, onCheckedChange = onForceIpv4Changed)
+            }
+
+            SettingsDivider()
+
+            // Rate limit dropdown
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Speed limit", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = rateLimitLabel,
+                        style = MaterialTheme.typography.labelMedium.monoTabular(),
+                        color = c.accent,
+                    )
+                }
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface2)
+                            .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                            .clickable { rateLimitMenuExpanded = true }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = rateLimitLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.text,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = rateLimitMenuExpanded,
+                        onDismissRequest = { rateLimitMenuExpanded = false },
+                        containerColor = c.surface,
+                    ) {
+                        listOf(0, 1, 2, 5, 10, 20).forEach { mbps ->
+                            val label = if (mbps <= 0) "Unlimited" else "$mbps MB/s"
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        color = if (mbps == ui.rateLimitMbps) c.accent else c.text,
+                                        fontWeight = if (mbps == ui.rateLimitMbps) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    onRateLimitMbpsSelected(mbps)
+                                    rateLimitMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsDivider()
+
+            // SponsorBlock (opt-in, YouTube)
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("SponsorBlock (YouTube)", style = MaterialTheme.typography.titleSmall, color = c.text)
+                Text(
+                    text = if (ui.ffmpegInstalled) {
+                        "Opt-in: queries sponsor.ajay.app"
+                    } else {
+                        "Opt-in: queries sponsor.ajay.app (needs FFmpeg Addon)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface2)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    listOf("off" to "Off", "remove" to "Remove", "mark" to "Mark").forEach { (id, label) ->
+                        val active = ui.sponsorBlockMode == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .border(
+                                    width = if (active) 1.dp else 0.dp,
+                                    color = if (active) c.accentBorder else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .clickable { onSponsorBlockModeSelected(id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) c.accent else c.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
 
