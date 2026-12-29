@@ -41,6 +41,7 @@ from config import (
     SPONSORBLOCK_MODES,
     get_crop_audio_artwork,
     get_download_dir,
+    get_embed_chapters,
     get_force_ipv4,
     get_fragment_concurrency,
     get_ig_browser,
@@ -1638,30 +1639,77 @@ class _SquareCoverCropPP(yt_dlp.postprocessor.PostProcessor):
         return [], info
 
 
-def _sponsorblock_postprocessors(url, mode):
-    """Return official yt-dlp SponsorBlock postprocessors for opt-in YouTube use."""
+class _FilterSponsorChaptersPP(yt_dlp.postprocessor.PostProcessor):
+    """Keep only [SponsorBlock]: markers when Embed chapters is disabled.
+
+    Inserts minimal filler spans between markers so MP4 muxers preserve the
+    exact true start/end timestamps instead of shifting the first chapter to 0.
+    """
+
+    SPONSOR_PREFIX = "[SponsorBlock]:"
+
+    def run(self, info):
+        raw = [
+            ch for ch in (info.get("chapters") or [])
+            if str(ch.get("title") or "").startswith(self.SPONSOR_PREFIX)
+            and float(ch.get("end_time") or 0.0) > float(ch.get("start_time") or 0.0)
+        ]
+        raw.sort(key=lambda ch: float(ch.get("start_time") or 0.0))
+        if not raw:
+            info["chapters"] = []
+            return [], info
+
+        filled = []
+        cursor = 0.0
+        for ch in raw:
+            start = max(cursor, float(ch["start_time"]))
+            end = float(ch["end_time"])
+            if end <= start:
+                continue
+            if start - cursor >= 0.05:
+                filled.append({"start_time": cursor, "end_time": start, "title": "—"})
+            filled.append({"start_time": start, "end_time": end, "title": str(ch["title"])})
+            cursor = end
+
+        duration = float(info.get("duration") or 0.0)
+        if duration - cursor >= 0.05:
+            filled.append({"start_time": cursor, "end_time": duration, "title": "—"})
+
+        info["chapters"] = filled
+        return [], info
+
+
+def _sponsorblock_postprocessors(url, mode, embed_chapters=False):
+    """Return declarative SponsorBlock and chapter postprocessors for a download."""
 
     norm = str(mode or "off").strip().lower()
-    if norm not in ("remove", "mark") or detect_platform(url) != "YouTube":
-        return []
-    cats = set(SPONSORBLOCK_CATEGORIES)
-    pps = [
-        {
-            "key": "SponsorBlock",
-            "categories": cats,
-            "api": "https://sponsor.ajay.app",
-            "when": "after_filter",
-        },
-        {
-            "key": "ModifyChapters",
-            "remove_chapters_patterns": [],
-            "remove_sponsor_segments": cats if norm == "remove" else set(),
-            "remove_ranges": [],
-            "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l",
-            "force_keyframes": False,
-        },
-    ]
-    if norm == "mark":
+    want_chapters = bool(embed_chapters)
+    is_youtube = detect_platform(url) == "YouTube"
+    use_sb = is_youtube and norm in ("remove", "mark")
+
+    pps = []
+    if use_sb:
+        cats = set(SPONSORBLOCK_CATEGORIES)
+        pps.extend([
+            {
+                "key": "SponsorBlock",
+                "categories": cats,
+                "api": "https://sponsor.ajay.app",
+                "when": "after_filter",
+            },
+            {
+                "key": "ModifyChapters",
+                "remove_chapters_patterns": [],
+                "remove_sponsor_segments": cats if norm == "remove" else set(),
+                "remove_ranges": [],
+                "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l",
+                "force_keyframes": False,
+            },
+        ])
+        if norm == "mark" and not want_chapters:
+            pps.append({"key": "FilterSponsorChapters"})
+
+    if want_chapters or (use_sb and norm == "mark"):
         pps.append(
             {
                 "key": "FFmpegMetadata",
@@ -1682,10 +1730,26 @@ def _run_once(options, url, info):
 
     clean_options = dict(options)
     crop_cover = bool(clean_options.pop("_zardit_crop_cover", False))
+    filter_sponsor_chapters = bool(clean_options.pop("_zardit_filter_sponsor_chapters", False))
+    embed_chapters_pp = bool(clean_options.pop("_zardit_embed_chapters_pp", False))
 
     with _ydl(**clean_options) as ydl:
         if crop_cover:
             ydl.add_post_processor(_SquareCoverCropPP(), when="before_dl")
+        if filter_sponsor_chapters:
+            ydl.add_post_processor(_FilterSponsorChaptersPP(), when="post_process")
+        if embed_chapters_pp:
+            from yt_dlp.postprocessor.ffmpeg import FFmpegMetadataPP
+
+            ydl.add_post_processor(
+                FFmpegMetadataPP(
+                    ydl,
+                    add_chapters=True,
+                    add_metadata=False,
+                    add_infojson=None,
+                ),
+                when="post_process",
+            )
         if info is not None:
             try:
                 ydl.process_ie_result(_without_selection(info), download=True)
@@ -2456,7 +2520,7 @@ def _download(
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
     start_time=None, end_time=None,
     rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
-    crop_audio_artwork=None, sponsorblock_mode=None,
+    crop_audio_artwork=None, sponsorblock_mode=None, embed_chapters=None,
 ):
     """Download one video ("video") or audio track ("audio").
 
@@ -2503,6 +2567,7 @@ def _download(
     eff_sb_mode = get_sponsorblock_mode() if sponsorblock_mode is None else str(sponsorblock_mode or "off").strip().lower()
     if eff_sb_mode not in SPONSORBLOCK_MODES:
         eff_sb_mode = "off"
+    eff_embed_chapters = get_embed_chapters() if embed_chapters is None else bool(embed_chapters)
 
     try:
         folder = get_output_directory(output_dir, kind=kind)
@@ -2684,16 +2749,31 @@ def _download(
                 opts["restrictfilenames"] = True
             opts.update(active_options)
             merged_pps = list(opts.get("postprocessors") or [])
-            sb_pps = _sponsorblock_postprocessors(url, eff_sb_mode)
+            sb_pps = _sponsorblock_postprocessors(
+                url, eff_sb_mode, embed_chapters=eff_embed_chapters
+            )
+            filter_sponsor_only = False
+            embed_chapters_pp = False
             if sb_pps:
                 if not shutil.which("ffmpeg"):
+                    label = "SponsorBlock / chapters" if eff_embed_chapters else "SponsorBlock"
                     reporter.message(
-                        "SponsorBlock skipped because FFmpeg was not found.",
+                        f"{label} skipped because FFmpeg was not found.",
                         "warning",
                     )
                 else:
-                    merged_pps.extend(sb_pps)
+                    for pp in sb_pps:
+                        if pp.get("key") == "FilterSponsorChapters":
+                            filter_sponsor_only = True
+                        elif pp.get("key") == "FFmpegMetadata" and filter_sponsor_only:
+                            embed_chapters_pp = True
+                        else:
+                            merged_pps.append(pp)
             opts["postprocessors"] = merged_pps
+            if filter_sponsor_only:
+                opts["_zardit_filter_sponsor_chapters"] = True
+            if embed_chapters_pp:
+                opts["_zardit_embed_chapters_pp"] = True
             if kind == "audio" and eff_crop_cover:
                 opts["_zardit_crop_cover"] = True
             opts.update(_ig_cookie_options(url))
@@ -2836,7 +2916,7 @@ def download_video(
     subtitles=None, subtitle_delivery=SUBTITLE_DELIVERY_SEPARATE,
     start_time=None, end_time=None,
     rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
-    sponsorblock_mode=None,
+    sponsorblock_mode=None, embed_chapters=None,
 ):
     """Download and merge video and audio into an MP4 file.
 
@@ -2857,6 +2937,7 @@ def download_video(
         force_ipv4=force_ipv4,
         restrict_filenames=restrict_filenames,
         sponsorblock_mode=sponsorblock_mode,
+        embed_chapters=embed_chapters,
     )
 
 
@@ -2960,7 +3041,7 @@ def download_audio(
     url, bitrate, output_dir=None, info=None, reporter=None, cancel=None,
     start_time=None, end_time=None,
     rate_limit_mbps=None, force_ipv4=None, restrict_filenames=None,
-    crop_audio_artwork=None, sponsorblock_mode=None,
+    crop_audio_artwork=None, sponsorblock_mode=None, embed_chapters=None,
 ):
     """Download audio with cover art and tags.
 
@@ -2979,6 +3060,7 @@ def download_audio(
         restrict_filenames=restrict_filenames,
         crop_audio_artwork=crop_audio_artwork,
         sponsorblock_mode=sponsorblock_mode,
+        embed_chapters=embed_chapters,
     )
 
 

@@ -893,9 +893,16 @@ internal fun HomeTab(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (preview.author.isNotBlank()) {
+                        val metaLine = buildString {
+                            if (preview.author.isNotBlank()) append(preview.author)
+                            if (preview.chapterCount > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("${preview.chapterCount} ${if (preview.chapterCount == 1) "chapter" else "chapters"}")
+                            }
+                        }
+                        if (metaLine.isNotEmpty()) {
                             Text(
-                                text = preview.author,
+                                text = metaLine,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                                 color = c.textSecondary,
                                 maxLines = 1,

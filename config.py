@@ -19,7 +19,7 @@ _SETTINGS_LOCK = threading.RLock()
 APP_NAME = "Zardit"
 APP_SLUG = "zardit"
 APP_TAGLINE = "Blaze through videos, audio & playlists across every platform."
-APP_VERSION = "2.1.0"   # The only place the version is set.
+APP_VERSION = "2.1.1"   # The only place the version is set.
 APP_LICENSE = "GPL-3.0-or-later"
 
 IG_BROWSERS = ("chrome", "firefox", "edge", "brave", "chromium", "opera", "vivaldi")
@@ -72,7 +72,7 @@ def sponsorblock_label(mode):
 
     return {
         "remove": "Remove segments",
-        "mark": "Mark chapters",
+        "mark": "Mark sponsors",
     }.get(str(mode or "off").strip().lower(), "Off")
 
 
@@ -507,6 +507,26 @@ def save_sponsorblock_mode(mode: str) -> str:
         norm = "off"
     save_setting("sponsorblock_mode", norm)
     return norm
+
+
+def get_embed_chapters() -> bool:
+    """When True, embed native media chapters into downloaded video/audio."""
+
+    return _get_bool_setting("embed_chapters", False)
+
+
+def save_embed_chapters(enabled: bool) -> bool:
+    return _save_bool_setting("embed_chapters", enabled)
+
+
+def get_check_updates_every_launch() -> bool:
+    """When True, check for app and yt-dlp updates on every launch instead of once per 24h."""
+
+    return _get_bool_setting("check_updates_every_launch", False)
+
+
+def save_check_updates_every_launch(enabled: bool) -> bool:
+    return _save_bool_setting("check_updates_every_launch", enabled)
 
 
 def get_organize_subfolders() -> bool:

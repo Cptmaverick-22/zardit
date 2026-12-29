@@ -55,6 +55,8 @@ object FfmpegAddonManager {
     private const val METHOD_CONVERT_MP3 = "convert_mp3"
     private const val METHOD_MUX_MP4 = "mux_mp4"
     private const val METHOD_EMBED_SUBTITLES = "embed_subtitles"
+    private const val METHOD_EMBED_CHAPTERS = "embed_chapters"
+    private const val METHOD_REMOVE_SEGMENTS = "remove_segments"
 
     private const val KEY_OK = "ok"
     private const val KEY_ERROR = "error"
@@ -64,6 +66,9 @@ object FfmpegAddonManager {
     private const val KEY_OUTPUT_URI = "output_uri"
     private const val KEY_VIDEO_URI = "video_uri"
     private const val KEY_AUDIO_URI = "audio_uri"
+    private const val KEY_METADATA_URI = "metadata_uri"
+    private const val KEY_MEDIA_EXT = "media_ext"
+    private const val KEY_KEEP_RANGES = "keep_ranges"
     private const val KEY_BITRATE_KBPS = "bitrate_kbps"
     private const val KEY_TITLE = "title"
     private const val KEY_ARTIST = "artist"
@@ -86,7 +91,16 @@ object FfmpegAddonManager {
         return info.enabled
     }
 
-    fun supportsSubtitleEmbedding(context: Context): Boolean {
+    fun supportsSubtitleEmbedding(context: Context): Boolean =
+        hasCapability(context, "embed_subtitles")
+
+    fun supportsChapterEmbedding(context: Context): Boolean =
+        hasCapability(context, "embed_chapters")
+
+    fun supportsSegmentRemoval(context: Context): Boolean =
+        hasCapability(context, "remove_segments")
+
+    private fun hasCapability(context: Context, capability: String): Boolean {
         if (!isInstalled(context) || !hasTrustedAddonSignature(context)) return false
         return runCatching {
             val res = context.contentResolver.call(
@@ -97,7 +111,7 @@ object FfmpegAddonManager {
             ) ?: return@runCatching false
             if (!res.getBoolean(KEY_OK, false)) return@runCatching false
             val caps = res.getString(KEY_CAPABILITIES).orEmpty()
-            "embed_subtitles" in caps.split(',')
+            capability in caps.split(',')
         }.getOrDefault(false)
     }
 
@@ -469,6 +483,168 @@ object FfmpegAddonManager {
         } catch (t: Throwable) {
             val msg = t.message ?: t::class.java.simpleName
             DiagnosticLog.log("FfmpegSubEmbedErr", msg)
+            FfmpegEmbedResult(false, msg)
+        } finally {
+            grantedUris.forEach { uri ->
+                runCatching {
+                    context.revokeUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
+            ipcDir.deleteRecursively()
+        }
+    }
+
+    fun embedChaptersInMedia(
+        context: Context,
+        mediaFile: File,
+        ffmetadata: String,
+        outputFile: File,
+    ): FfmpegEmbedResult {
+        if (!isInstalled(context)) {
+            return FfmpegEmbedResult(false, "FFmpeg Addon is required to embed chapters.")
+        }
+        if (!hasTrustedAddonSignature(context)) {
+            return FfmpegEmbedResult(false, "FFmpeg Addon signature check failed.")
+        }
+        if (!mediaFile.isFile || ffmetadata.isBlank()) {
+            return FfmpegEmbedResult(false, "Missing media or chapter metadata.")
+        }
+        val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
+        val grantedUris = mutableListOf<Uri>()
+        return try {
+            val ext = mediaFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
+            val sharedIn = File(ipcDir, "in.$ext").also { mediaFile.copyTo(it, overwrite = true) }
+            val sharedMeta = File(ipcDir, "chapters.ffmeta").apply { writeText(ffmetadata, Charsets.UTF_8) }
+            val sharedOut = File(ipcDir, "out.$ext").apply { createNewFile() }
+            val authority = "${context.packageName}.fileprovider"
+
+            val inUri = FileProvider.getUriForFile(context, authority, sharedIn).also {
+                context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                grantedUris += it
+            }
+            val metaUri = FileProvider.getUriForFile(context, authority, sharedMeta).also {
+                context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                grantedUris += it
+            }
+            val outUri = FileProvider.getUriForFile(context, authority, sharedOut).also {
+                context.grantUriPermission(
+                    ADDON_PACKAGE_ID,
+                    it,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                grantedUris += it
+            }
+
+            val extras = Bundle().apply {
+                putParcelable(KEY_VIDEO_URI, inUri)
+                putParcelable(KEY_METADATA_URI, metaUri)
+                putParcelable(KEY_OUTPUT_URI, outUri)
+                putString(KEY_MEDIA_EXT, ext)
+            }
+            val res = context.contentResolver.call(
+                Uri.parse("content://$ADDON_AUTHORITY"),
+                METHOD_EMBED_CHAPTERS,
+                null,
+                extras,
+            )
+            if (res?.getBoolean(KEY_OK, false) == true && sharedOut.isFile && sharedOut.length() >= 1024L) {
+                sharedOut.copyTo(outputFile, overwrite = true)
+                FfmpegEmbedResult(true)
+            } else {
+                val err = res?.getString(KEY_ERROR) ?: "No response from FFmpeg addon"
+                DiagnosticLog.log("FfmpegChaptersErr", err)
+                FfmpegEmbedResult(false, err)
+            }
+        } catch (t: Throwable) {
+            val msg = t.message ?: t::class.java.simpleName
+            DiagnosticLog.log("FfmpegChaptersErr", msg)
+            FfmpegEmbedResult(false, msg)
+        } finally {
+            grantedUris.forEach { uri ->
+                runCatching {
+                    context.revokeUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
+            ipcDir.deleteRecursively()
+        }
+    }
+
+    fun removeSegmentsFromMedia(
+        context: Context,
+        mediaFile: File,
+        keepRanges: List<TimeRange>,
+        outputFile: File,
+        shiftedFfmetadata: String? = null,
+    ): FfmpegEmbedResult {
+        if (!isInstalled(context)) {
+            return FfmpegEmbedResult(false, "FFmpeg Addon is required to remove SponsorBlock segments.")
+        }
+        if (!hasTrustedAddonSignature(context)) {
+            return FfmpegEmbedResult(false, "FFmpeg Addon signature check failed.")
+        }
+        if (!mediaFile.isFile || keepRanges.isEmpty()) {
+            return FfmpegEmbedResult(false, "Missing media or keep ranges.")
+        }
+        val ipcDir = File(context.cacheDir, "ffmpeg_ipc/${UUID.randomUUID()}").apply { mkdirs() }
+        val grantedUris = mutableListOf<Uri>()
+        return try {
+            val ext = mediaFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
+            val sharedIn = File(ipcDir, "in.$ext").also { mediaFile.copyTo(it, overwrite = true) }
+            val sharedOut = File(ipcDir, "out.$ext").apply { createNewFile() }
+            val authority = "${context.packageName}.fileprovider"
+
+            val inUri = FileProvider.getUriForFile(context, authority, sharedIn).also {
+                context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                grantedUris += it
+            }
+            val metaUri = if (!shiftedFfmetadata.isNullOrBlank()) {
+                val sharedMeta = File(ipcDir, "chapters.ffmeta").apply { writeText(shiftedFfmetadata, Charsets.UTF_8) }
+                FileProvider.getUriForFile(context, authority, sharedMeta).also {
+                    context.grantUriPermission(ADDON_PACKAGE_ID, it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    grantedUris += it
+                }
+            } else {
+                null
+            }
+            val outUri = FileProvider.getUriForFile(context, authority, sharedOut).also {
+                context.grantUriPermission(
+                    ADDON_PACKAGE_ID,
+                    it,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                grantedUris += it
+            }
+
+            val extras = Bundle().apply {
+                putParcelable(KEY_VIDEO_URI, inUri)
+                putParcelable(KEY_OUTPUT_URI, outUri)
+                metaUri?.let { putParcelable(KEY_METADATA_URI, it) }
+                putString(KEY_MEDIA_EXT, ext)
+                putStringArrayList(KEY_KEEP_RANGES, ChapterHelper.encodeKeepRanges(keepRanges))
+            }
+            val res = context.contentResolver.call(
+                Uri.parse("content://$ADDON_AUTHORITY"),
+                METHOD_REMOVE_SEGMENTS,
+                null,
+                extras,
+            )
+            if (res?.getBoolean(KEY_OK, false) == true && sharedOut.isFile && sharedOut.length() >= 1024L) {
+                sharedOut.copyTo(outputFile, overwrite = true)
+                FfmpegEmbedResult(true)
+            } else {
+                val err = res?.getString(KEY_ERROR) ?: "No response from FFmpeg addon"
+                DiagnosticLog.log("FfmpegRemoveSegErr", err)
+                FfmpegEmbedResult(false, err)
+            }
+        } catch (t: Throwable) {
+            val msg = t.message ?: t::class.java.simpleName
+            DiagnosticLog.log("FfmpegRemoveSegErr", msg)
             FfmpegEmbedResult(false, msg)
         } finally {
             grantedUris.forEach { uri ->

@@ -34,14 +34,6 @@ internal object SubtitleDownloader {
             req.addOption("--limit-rate", "${rateMbps}M")
         }
         val platform = ZarditParser.detectPlatformName(url)
-        val sbMode = prefs.getSponsorBlockMode()
-        if (fastTransfer && platform == "YouTube" && sbMode != "off" && FfmpegAddonManager.isInstalled(context)) {
-            if (sbMode == "remove") {
-                req.addOption("--sponsorblock-remove", ZarditPrefs.SPONSORBLOCK_CATEGORIES)
-            } else if (sbMode == "mark") {
-                req.addOption("--sponsorblock-mark", ZarditPrefs.SPONSORBLOCK_CATEGORIES)
-            }
-        }
         if (fastTransfer) {
             val fragments = prefs.getFragmentConcurrency()
             req.addOption("--concurrent-fragments", fragments.toString())

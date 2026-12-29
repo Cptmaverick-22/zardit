@@ -61,6 +61,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QSystemTrayIcon,
     QToolButton,
     QVBoxLayout,
@@ -96,6 +98,7 @@ from config import (
     SPONSORBLOCK_MODES,
     audio_label,
     get_crop_audio_artwork,
+    get_embed_chapters,
     get_force_ipv4,
     get_incognito_mode,
     get_organize_subfolders,
@@ -104,6 +107,7 @@ from config import (
     get_sponsorblock_mode,
     rate_limit_label,
     save_crop_audio_artwork,
+    save_embed_chapters,
     save_force_ipv4,
     save_incognito_mode,
     save_organize_subfolders,
@@ -1302,6 +1306,265 @@ class UtilityCardButton(QPushButton):
         p.end()
 
 
+def _parse_qss_color(value, fallback="#000000"):
+    """Parse a hex or rgba(...) token from GUI_PALETTES into a QColor."""
+
+    text = str(value or "").strip()
+    if text.lower().startswith("rgba(") and text.endswith(")"):
+        parts = [p.strip() for p in text[5:-1].split(",")]
+        if len(parts) == 4:
+            try:
+                r, g, b = int(float(parts[0])), int(float(parts[1])), int(float(parts[2]))
+                a = float(parts[3])
+                if a <= 1.0:
+                    a = round(a * 255)
+                return QColor(r, g, b, int(max(0, min(255, a))))
+            except ValueError:
+                pass
+    color = QColor(text)
+    return color if color.isValid() else QColor(fallback)
+
+
+class RoundedRowDelegate(QStyledItemDelegate):
+    """Paints hover/selected row fills clipped cleanly to the rounded list viewport."""
+
+    def __init__(
+        self,
+        list_widget,
+        top_radius=11.0,
+        bottom_radius=11.0,
+        selected_bg_key="accent_soft",
+        parent=None,
+    ):
+        super().__init__(parent or list_widget)
+        self._list_widget = list_widget
+        self._top_radius = float(top_radius)
+        self._bottom_radius = float(bottom_radius)
+        self._selected_bg_key = selected_bg_key
+        self._hover_color = QColor(255, 255, 255, 18)
+        self._selected_color = QColor(225, 29, 72, 41)
+        self._divider_color = QColor(255, 255, 255, 18)
+        self._hovered_row = -1
+        list_widget.viewport().setMouseTracking(True)
+        list_widget.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        list_widget.viewport().installEventFilter(self)
+
+    def set_theme_colors(self, palette_dict):
+        self._hover_color = _parse_qss_color(palette_dict.get("surface_hover"), "#222632")
+        self._selected_color = _parse_qss_color(palette_dict.get(self._selected_bg_key), "#E11D48")
+        self._divider_color = _parse_qss_color(palette_dict.get("border"), "#333333")
+        self._list_widget.viewport().update()
+
+    def _viewport_clip_path(self):
+        vp = self._list_widget.viewport()
+        w = float(vp.width())
+        h = float(vp.height())
+        rt = min(self._top_radius, w / 2.0, h / 2.0)
+        rb = min(self._bottom_radius, w / 2.0, h / 2.0)
+        path = QPainterPath()
+        if rt <= 0.0 and rb <= 0.0:
+            path.addRect(QRectF(0.0, 0.0, w, h))
+            return path
+        if abs(rt - rb) < 0.01:
+            path.addRoundedRect(QRectF(0.0, 0.0, w, h), rt, rt)
+            return path
+        path.moveTo(rt, 0.0)
+        path.lineTo(w - rt, 0.0)
+        if rt > 0.0:
+            path.arcTo(QRectF(w - 2 * rt, 0.0, 2 * rt, 2 * rt), 90.0, -90.0)
+        path.lineTo(w, h - rb)
+        if rb > 0.0:
+            path.arcTo(QRectF(w - 2 * rb, h - 2 * rb, 2 * rb, 2 * rb), 0.0, -90.0)
+        path.lineTo(rb, h)
+        if rb > 0.0:
+            path.arcTo(QRectF(0.0, h - 2 * rb, 2 * rb, 2 * rb), -90.0, -90.0)
+        path.lineTo(0.0, rt)
+        if rt > 0.0:
+            path.arcTo(QRectF(0.0, 0.0, 2 * rt, 2 * rt), 180.0, -90.0)
+        path.closeSubpath()
+        return path
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype in (
+            QEvent.Type.MouseMove,
+            QEvent.Type.HoverMove,
+            QEvent.Type.Leave,
+            QEvent.Type.HoverLeave,
+        ):
+            try:
+                if obj is self._list_widget.viewport():
+                    if etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+                        pos = (
+                            event.position().toPoint()
+                            if hasattr(event, "position")
+                            else event.pos()
+                        )
+                        idx = self._list_widget.indexAt(pos)
+                        row = idx.row() if idx.isValid() else -1
+                        if row != self._hovered_row:
+                            self._hovered_row = row
+                            obj.update()
+                    elif self._hovered_row != -1:
+                        self._hovered_row = -1
+                        obj.update()
+            except RuntimeError:
+                return False
+        return super().eventFilter(obj, event)
+
+    def paint(self, painter, option, index):
+        rect = option.rect
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        row = index.row()
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hovered = bool(option.state & QStyle.StateFlag.State_MouseOver) or (
+            row == self._hovered_row
+        )
+        is_last = row == (index.model().rowCount() - 1) if index.model() is not None else False
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setClipPath(self._viewport_clip_path())
+
+        if is_selected:
+            painter.fillRect(rect, self._selected_color)
+        elif is_hovered:
+            painter.fillRect(rect, self._hover_color)
+
+        if not is_last:
+            y = rect.bottom() + 0.5
+            painter.setPen(QPen(self._divider_color, 1.0))
+            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right() + 1.0, y))
+
+        painter.restore()
+
+
+class RoundedComboItemDelegate(QStyledItemDelegate):
+    """Paints antialiased rounded hover/selected pills inside dropdown popups."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text_color = QColor("#0F131B")
+        self._hover_bg = QColor("#E3E6EC")
+        self._selected_bg = QColor(225, 29, 72, 26)
+        self._selected_text = QColor("#E11D48")
+
+    def set_theme_colors(self, palette_dict):
+        self._text_color = _parse_qss_color(palette_dict.get("text"), "#0F131B")
+        self._hover_bg = _parse_qss_color(palette_dict.get("surface_hover"), "#E3E6EC")
+        self._selected_bg = _parse_qss_color(palette_dict.get("accent_soft"), "#FCE7EC")
+        self._selected_text = _parse_qss_color(palette_dict.get("accent"), "#E11D48")
+
+    def sizeHint(self, option, index):
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width() + 20, max(hint.height(), 30))
+
+    def paint(self, painter, option, index):
+        rect = option.rect
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if is_selected or is_hovered:
+            pill = QRectF(rect).adjusted(2.0, 1.0, -2.0, -1.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._selected_bg if is_selected else self._hover_bg)
+            painter.drawRoundedRect(pill, 6.0, 6.0)
+
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        painter.setFont(option.font)
+        painter.setPen(self._selected_text if is_selected else self._text_color)
+        text_rect = rect.adjusted(10, 0, -10, 0)
+        painter.drawText(
+            text_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            text,
+        )
+        painter.restore()
+
+
+def apply_combo_popup_theme(combo, palette_dict):
+    """Apply scoped rounded popup card CSS to QComboBox's internal popup container."""
+
+    view = combo.view()
+    if view is None:
+        return
+    delegate = getattr(combo, "_popup_delegate", None)
+    if isinstance(delegate, RoundedComboItemDelegate):
+        delegate.set_theme_colors(palette_dict)
+    container = view.parentWidget()
+    if container is None:
+        return
+    pal = container.palette()
+    pal.setColor(QPalette.ColorRole.Window, Qt.GlobalColor.transparent)
+    container.setPalette(pal)
+    surface = palette_dict.get("surface", "#FFFFFF")
+    border = palette_dict.get("border_strong", "rgba(15, 23, 42, 0.14)")
+    text = palette_dict.get("text", "#0F131B")
+    qss = (
+        "QFrame#comboPopupContainer {"
+        f" background-color: {surface};"
+        f" border: 1px solid {border};"
+        " border-radius: 10px;"
+        " }"
+        "QListView#comboPopupView {"
+        " background: transparent;"
+        f" color: {text};"
+        " border: none;"
+        " padding: 4px;"
+        " outline: none;"
+        " }"
+    )
+    if container.styleSheet() != qss:
+        container.setStyleSheet(qss)
+    view.viewport().update()
+
+
+def configure_combo_popup(combo):
+    """Make QComboBox's internal popup wrapper frameless and translucent so rounded borders render cleanly."""
+
+    view = combo.view()
+    if view is None:
+        return
+    view.setObjectName("comboPopupView")
+    view.setAutoFillBackground(False)
+    if view.viewport() is not None:
+        view.viewport().setAutoFillBackground(False)
+    if not isinstance(getattr(combo, "_popup_delegate", None), RoundedComboItemDelegate):
+        delegate = RoundedComboItemDelegate(combo)
+        combo._popup_delegate = delegate
+        combo.setItemDelegate(delegate)
+    container = view.parentWidget()
+    if container is None:
+        return
+    if not getattr(container, "_zardit_popup_configured", False):
+        container._zardit_popup_configured = True
+        container.setObjectName("comboPopupContainer")
+        flags = container.windowFlags()
+        container.setWindowFlags(
+            flags | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
+        )
+        container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        container.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
+        container.setAutoFillBackground(False)
+        if isinstance(container, QFrame):
+            container.setFrameShape(QFrame.Shape.NoFrame)
+        pal = container.palette()
+        pal.setColor(QPalette.ColorRole.Window, Qt.GlobalColor.transparent)
+        container.setPalette(pal)
+    win = combo.window()
+    theme_name = getattr(win, "active_theme", None)
+    if theme_name not in ("light", "dark"):
+        theme_name = "dark"
+    accent = getattr(win, "accent_mode", None)
+    apply_combo_popup_theme(combo, get_gui_palette(theme_name, accent=accent))
+
+
 class ThemedComboBox(QComboBox):
     """Dropdown that draws an antialiased chevron arrow; supports full-width or capped modes."""
 
@@ -1309,6 +1572,7 @@ class ThemedComboBox(QComboBox):
         super().__init__(parent)
         self._chevron_color = QColor("#64748B")
         self._max_width = max_width
+        self._popup_delegate = None
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding if max_width is None else QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Fixed,
@@ -1317,6 +1581,11 @@ class ThemedComboBox(QComboBox):
         if max_width:
             self.setMaximumWidth(max_width)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        configure_combo_popup(self)
+
+    def showPopup(self):
+        configure_combo_popup(self)
+        super().showPopup()
 
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
@@ -1737,6 +2006,7 @@ class FormatRowWidget(QWidget):
 
     def __init__(self, option, scale=1.0, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._row_layout = QHBoxLayout(self)
         self._scale = 0.0
         self.set_scale(scale)
@@ -1821,6 +2091,7 @@ class SubtitleRowWidget(QWidget):
 
     def __init__(self, title, badge="", ext_hint="", is_checkbox=True, selectable=True, scale=1.0, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._is_checkbox = is_checkbox
         self._row_layout = QHBoxLayout(self)
         self._ext_label = None
@@ -2007,6 +2278,12 @@ class HistoryRowWidget(QWidget):
         self._date_label.setFont(make_mono_font(mono_sm))
         self._date_label.setFixedWidth(saved_col_w)
         self._date_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        col_line_h = max(
+            self._size_label.sizeHint().height(),
+            self._date_label.sizeHint().height(),
+        )
+        self._size_label.setFixedHeight(col_line_h)
+        self._date_label.setFixedHeight(col_line_h)
         self._content_row.addWidget(self._date_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.actions_widget = QWidget()
@@ -2487,14 +2764,29 @@ class UpdatesDialog(QDialog):
         layout.addWidget(self.app_notes_box)
 
         # Bottom controls
-        footer = QHBoxLayout()
-        footer.setSpacing(8)
+        checks_col = QVBoxLayout()
+        checks_col.setSpacing(4)
         self.daily_check = QCheckBox("Check automatically once a day")
         self.daily_check.setChecked(
             updater.auto_check_enabled() and app_updater.auto_check_enabled()
         )
         self.daily_check.toggled.connect(self._on_daily_toggled)
-        footer.addWidget(self.daily_check, 1)
+        checks_col.addWidget(self.daily_check)
+
+        self.every_launch_check = QCheckBox("Check updates on every launch")
+        self.every_launch_check.setToolTip(
+            "Check GitHub & PyPI every time Zardit opens (default: once every 24 hours)"
+        )
+        self.every_launch_check.setChecked(
+            updater.check_every_launch_enabled() or app_updater.check_every_launch_enabled()
+        )
+        self.every_launch_check.setEnabled(self.daily_check.isChecked())
+        self.every_launch_check.toggled.connect(self._on_every_launch_toggled)
+        checks_col.addWidget(self.every_launch_check)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        footer.addLayout(checks_col, 1)
 
         if hasattr(self.main_window, "copy_diagnostics"):
             diag_btn = QPushButton("Copy diagnostics")
@@ -2523,6 +2815,12 @@ class UpdatesDialog(QDialog):
     def _on_daily_toggled(self, checked):
         updater.set_auto_check(checked)
         app_updater.set_auto_check(checked)
+        if hasattr(self, "every_launch_check"):
+            self.every_launch_check.setEnabled(bool(checked))
+
+    def _on_every_launch_toggled(self, checked):
+        updater.set_check_every_launch(checked)
+        app_updater.set_check_every_launch(checked)
 
     def _apply_app_info(self, info):
         self.app_info = info
@@ -2724,7 +3022,13 @@ class InstagramAccessDialog(QDialog):
         b_layout.setSpacing(8)
         b_label = QLabel("Signed-in browser")
         b_label.setObjectName("fieldLabel")
-        self.browser_combo = QComboBox()
+        self.browser_combo = ThemedComboBox(max_width=None)
+        if hasattr(parent, "active_theme"):
+            pal = get_gui_palette(
+                parent.active_theme, accent=getattr(parent, "accent_mode", None)
+            )
+            self.browser_combo.setChevronColor(pal["text_secondary"])
+            apply_combo_popup_theme(self.browser_combo, pal)
         self.browser_combo.addItem("None (public media works without login)", None)
         for key in IG_BROWSERS:
             self.browser_combo.addItem(IG_BROWSER_LABELS.get(key, key.title()), key)
@@ -3196,6 +3500,9 @@ class MainWindow(QWidget):
             self.clip_slider.setPaletteColors(c)
         for combo in getattr(self, "_themed_combos", ()):
             combo.setChevronColor(c["text_secondary"])
+            apply_combo_popup_theme(combo, c)
+        for delegate in getattr(self, "_rounded_row_delegates", ()):
+            delegate.set_theme_colors(c)
         if hasattr(self, "fetch_spinner"):
             self.fetch_spinner.setColor(c["accent"])
         if hasattr(self, "skeleton_card"):
@@ -3345,6 +3652,10 @@ class MainWindow(QWidget):
         brand_row.addWidget(self._brand_name)
         brand_row.addWidget(self._brand_ver)
         brand_row.addStretch(1)
+        self.sidebar_incognito_pill = plain_label("Incognito", wrap=False, object_name="versionBadge")
+        self.sidebar_incognito_pill.setToolTip("Incognito mode is on — downloads aren't saved to History")
+        self.sidebar_incognito_pill.setVisible(get_incognito_mode())
+        brand_row.addWidget(self.sidebar_incognito_pill)
         sidebar_col.addLayout(brand_row)
 
         ws_label = QLabel("WORKSPACE")
@@ -3924,6 +4235,10 @@ class MainWindow(QWidget):
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
         self.format_list.setMinimumHeight(140)
+        self._format_list_delegate = RoundedRowDelegate(
+            self.format_list, top_radius=11.0, bottom_radius=11.0, selected_bg_key="accent_soft"
+        )
+        self.format_list.setItemDelegate(self._format_list_delegate)
         self.format_list.currentRowChanged.connect(self.on_format_row_changed)
         format_section_layout.addWidget(self.format_list)
 
@@ -4073,6 +4388,10 @@ class MainWindow(QWidget):
         self.subtitle_list.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
+        self._subtitle_list_delegate = RoundedRowDelegate(
+            self.subtitle_list, top_radius=9.0, bottom_radius=9.0, selected_bg_key="accent_soft"
+        )
+        self.subtitle_list.setItemDelegate(self._subtitle_list_delegate)
         self.subtitle_list.itemClicked.connect(self._on_subtitle_item_clicked)
         self.subtitle_list.itemActivated.connect(self._on_subtitle_item_clicked)
         drawer_layout.addWidget(self.subtitle_list)
@@ -4272,6 +4591,10 @@ class MainWindow(QWidget):
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
         self.image_format_list.setMinimumHeight(120)
+        self._image_format_list_delegate = RoundedRowDelegate(
+            self.image_format_list, top_radius=11.0, bottom_radius=11.0, selected_bg_key="accent_soft"
+        )
+        self.image_format_list.setItemDelegate(self._image_format_list_delegate)
         self.image_format_list.currentRowChanged.connect(
             self.on_image_format_row_changed
         )
@@ -4715,7 +5038,7 @@ class MainWindow(QWidget):
         for mode in SPONSORBLOCK_MODES:
             self.sponsorblock_combo.addItem(sponsorblock_label(mode), mode)
         self.sponsorblock_combo.setToolTip(
-            "Opt-in (YouTube only): queries sponsor.ajay.app to remove or mark sponsor/self-promo segments"
+            "Opt-in (YouTube only): queries sponsor.ajay.app to mark sponsor/self-promo/interaction markers or cut them out"
         )
         sb_idx = self.sponsorblock_combo.findData(get_sponsorblock_mode())
         self.sponsorblock_combo.setCurrentIndex(max(0, sb_idx))
@@ -4746,7 +5069,13 @@ class MainWindow(QWidget):
             "Incognito mode",
             "Don't record download history or remember playlist selections",
             get_incognito_mode(),
-            save_incognito_mode,
+            self._on_incognito_toggled,
+        )
+        self.embed_chapters_checkbox = _make_toggle(
+            "Embed chapters",
+            "Embed native media chapters into downloaded video/audio when available (works offline, any site)",
+            get_embed_chapters(),
+            save_embed_chapters,
         )
         self.crop_artwork_checkbox = _make_toggle(
             "Crop audio artwork (1:1)",
@@ -5240,6 +5569,16 @@ class MainWindow(QWidget):
         )
         self.history_list.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self._history_list_delegate = RoundedRowDelegate(
+            self.history_list, top_radius=0.0, bottom_radius=15.0, selected_bg_key="surface_alt"
+        )
+        self.history_list.setItemDelegate(self._history_list_delegate)
+        self._rounded_row_delegates = (
+            self._format_list_delegate,
+            self._image_format_list_delegate,
+            self._subtitle_list_delegate,
+            self._history_list_delegate,
         )
         self.history_list.setToolTip("Click an item to play it")
         self.history_list.itemClicked.connect(self.on_history_item_activated)
@@ -5901,6 +6240,7 @@ class MainWindow(QWidget):
                 self.settings_toggles_grid.setColumnStretch(col, 0)
             toggles = (
                 self.incognito_checkbox,
+                self.embed_chapters_checkbox,
                 self.crop_artwork_checkbox,
                 self.force_ipv4_checkbox,
                 self.restrict_names_checkbox,
@@ -6970,6 +7310,10 @@ class MainWindow(QWidget):
                 meta_bits.append(dur_text)
             if self.summary.upload_date and self.summary.upload_date != "Unknown":
                 meta_bits.append(self.summary.upload_date)
+            chapters_list = (self.info or {}).get("chapters") if isinstance(self.info, dict) else None
+            if isinstance(chapters_list, list) and chapters_list:
+                ch_n = len(chapters_list)
+                meta_bits.append(f"{ch_n} {'chapter' if ch_n == 1 else 'chapters'}")
             self.meta_label.setText("  ·  ".join(meta_bits) if meta_bits else "Instagram / Web Media")
             self.show_thumbnail(thumbnail)
             self._clear_clip_range(resize=False)
@@ -7217,6 +7561,7 @@ class MainWindow(QWidget):
             self._sync_subtitle_visibility(resize=False)
 
         self._sync_clip_visibility(resize=False)
+        self._layout_options_sections(self._is_wide)
         self._refresh_ui_icons()
         self.update_download_button()
         self.fit_window()
@@ -7379,8 +7724,7 @@ class MainWindow(QWidget):
         self.clip_section.setVisible(self._should_show_clip_section())
         self._update_clip_feedback()
         if hasattr(self, "options"):
-            self._invalidate_layout_tree(self.format_section)
-            self._invalidate_layout_tree(self.options)
+            self._layout_options_sections(self._is_wide)
             if self.options.layout() is not None:
                 self.options.layout().activate()
             self.options.adjustSize()
@@ -7981,8 +8325,18 @@ class MainWindow(QWidget):
             return image_label(self.download_setting)
         return f"{audio_label(self.download_setting)}{clip_note}"
 
+    def _on_incognito_toggled(self, checked):
+        save_incognito_mode(checked)
+        if hasattr(self, "sidebar_incognito_pill"):
+            self.sidebar_incognito_pill.setVisible(bool(checked))
+        self.refresh_history()
+
     def _record_single_history(self, result):
         if result.file_path is None:
+            if result.status == "completed":
+                logging.getLogger("zardit").warning(
+                    "Completed download had no resolved file_path; skipping history record."
+                )
             return
 
         if result.status == "exists":
@@ -8429,6 +8783,8 @@ class MainWindow(QWidget):
             self.recent_rows_layout.addWidget(tile)
 
     def refresh_history(self):
+        if hasattr(self, "sidebar_incognito_pill"):
+            self.sidebar_incognito_pill.setVisible(get_incognito_mode())
         all_entries = load_history()
         self._refresh_recent_tiles(all_entries)
         total_count = len(all_entries)
@@ -8504,10 +8860,16 @@ class MainWindow(QWidget):
 
         if not total_count:
             self.history_empty_title.setText("No downloads yet")
-            self.history_empty_body.setText(
-                "Videos, audio tracks, and images you download will appear here "
-                "so you can play or manage them anytime."
-            )
+            if get_incognito_mode():
+                self.history_empty_body.setText(
+                    "Incognito mode is currently on in Settings, so new downloads "
+                    "are not being recorded in History."
+                )
+            else:
+                self.history_empty_body.setText(
+                    "Videos, audio tracks, and images you download will appear here "
+                    "so you can play or manage them anytime."
+                )
         elif not has_rows:
             self.history_empty_title.setText("No matching items")
             self.history_empty_body.setText(

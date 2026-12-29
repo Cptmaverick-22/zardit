@@ -171,6 +171,7 @@ data class MediaPreview(
     val sanitizedTitle: String = title,
     val subtitleTracks: List<SubtitleTrack> = emptyList(),
     val durationSeconds: Int? = null,
+    val chapterCount: Int = 0,
 ) {
     val hasMixedMedia: Boolean
         get() = carouselItems.any { it.isImage } && carouselItems.any { !it.isImage }

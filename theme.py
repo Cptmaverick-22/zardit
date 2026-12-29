@@ -1118,13 +1118,10 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
     }}
 
     QComboBox QAbstractItemView {{
-        background-color: {c["surface"]};
+        background: transparent;
         color: {c["text"]};
-        border: 1px solid {c["border_strong"]};
-        border-radius: 10px;
+        border: none;
         padding: 4px;
-        selection-background-color: {c["accent_soft"]};
-        selection-color: {c["accent"]};
         outline: none;
     }}
 
@@ -1368,39 +1365,22 @@ def build_qt_stylesheet(theme_name, accent=None, scale=1.0):
         background-color: {c["surface"]};
         border: 1px solid {c["border"]};
         border-radius: 10px;
-        padding: 2px;
+        padding: 0px;
         outline: none;
     }}
 
-    QListWidget#formatList::item, QListWidget#subtitleList::item {{
+    QListWidget#formatList::item, QListWidget#subtitleList::item, QListWidget#historyList::item {{
         background-color: transparent;
         border: none;
-        border-bottom: 1px solid {c["border"]};
         border-radius: 0px;
         margin: 0px;
         padding: 0px;
     }}
 
-    QListWidget#historyList::item {{
+    QListWidget#formatList::item:hover, QListWidget#subtitleList::item:hover, QListWidget#historyList::item:hover,
+    QListWidget#formatList::item:selected, QListWidget#subtitleList::item:selected, QListWidget#historyList::item:selected {{
         background-color: transparent;
         border: none;
-        border-bottom: 1px solid {c["border"]};
-        border-radius: 0px;
-        margin: 0px;
-        padding: 0px;
-    }}
-
-    QListWidget#formatList::item:hover, QListWidget#subtitleList::item:hover, QListWidget#historyList::item:hover {{
-        background-color: {c["surface_hover"]};
-    }}
-
-    QListWidget#formatList::item:selected, QListWidget#subtitleList::item:selected {{
-        background-color: {c["accent_soft"]};
-        border-bottom: 1px solid {c["border"]};
-    }}
-
-    QListWidget#historyList::item:selected {{
-        background-color: {c["surface_alt"]};
     }}
 
     QLabel#formatRadio {{

@@ -503,7 +503,9 @@ object AppUpdater {
         val prefs = ZarditPrefs(context)
         if (!prefs.isAppUpdateAutoCheckEnabled()) return null
         val now = System.currentTimeMillis()
-        if (now - prefs.getLastAppUpdateCheckMs() < CHECK_INTERVAL_MS) return null
+        if (!prefs.isCheckUpdatesEveryLaunchEnabled() && now - prefs.getLastAppUpdateCheckMs() < CHECK_INTERVAL_MS) {
+            return null
+        }
         return runCatching {
             val info = checkForUpdate(context, timeoutMs = 7000)
             if (!info.available) return null

@@ -175,6 +175,13 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
     }
 
+    fun isCheckUpdatesEveryLaunchEnabled(): Boolean =
+        prefs.getBoolean(KEY_CHECK_UPDATES_EVERY_LAUNCH, false)
+
+    fun setCheckUpdatesEveryLaunchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHECK_UPDATES_EVERY_LAUNCH, enabled).apply()
+    }
+
     fun getLastAppUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_APP_UPDATE_CHECK, 0L)
 
     fun setLastAppUpdateCheckMs(tsMs: Long) {
@@ -261,6 +268,12 @@ class ZarditPrefs(context: Context) {
         prefs.edit().putString(KEY_SPONSORBLOCK_MODE, safe).apply()
     }
 
+    fun isEmbedChaptersEnabled(): Boolean = prefs.getBoolean(KEY_EMBED_CHAPTERS, false)
+
+    fun setEmbedChaptersEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EMBED_CHAPTERS, enabled).apply()
+    }
+
     fun isOrganizeSubfoldersEnabled(): Boolean = prefs.getBoolean(KEY_ORGANIZE_SUBFOLDERS, false)
 
     fun setOrganizeSubfoldersEnabled(enabled: Boolean) {
@@ -286,6 +299,7 @@ class ZarditPrefs(context: Context) {
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_TREE_URI = "download_tree_uri"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_app_updates"
+        private const val KEY_CHECK_UPDATES_EVERY_LAUNCH = "check_updates_every_launch"
         private const val KEY_LAST_APP_UPDATE_CHECK = "last_app_update_check_ms"
         private const val KEY_INSTALLED_APK_SHA = "installed_apk_sha256"
         private const val KEY_DISMISSED_APK_SHA = "dismissed_apk_sha256"
@@ -307,6 +321,7 @@ class ZarditPrefs(context: Context) {
         private const val KEY_FORCE_IPV4 = "force_ipv4"
         private const val KEY_RESTRICT_FILENAMES = "restrict_filenames"
         private const val KEY_SPONSORBLOCK_MODE = "sponsorblock_mode"
+        private const val KEY_EMBED_CHAPTERS = "embed_chapters"
         private const val KEY_ORGANIZE_SUBFOLDERS = "organize_subfolders"
         const val MIN_FRAGMENT_CONCURRENCY = 2
         const val DEFAULT_FRAGMENT_CONCURRENCY = 4

@@ -76,6 +76,7 @@ data class MainUiState(
     val forceIpv4: Boolean = false,
     val restrictFilenames: Boolean = false,
     val sponsorBlockMode: String = "off",
+    val embedChapters: Boolean = false,
     val organizeSubfolders: Boolean = false,
     val folderDisplayName: String = "Downloads/Zardit",
     val hasCustomFolder: Boolean = false,
@@ -109,6 +110,7 @@ data class MainUiState(
     val isDownloadingApk: Boolean = false,
     val apkDownloadPct: Int = 0,
     val autoCheckUpdates: Boolean = true,
+    val checkUpdatesEveryLaunch: Boolean = false,
     val pendingInstallApkPath: String? = null,
     val needInstallPermissionPrompt: Boolean = false,
     val ffmpegInstalled: Boolean = false,
@@ -166,10 +168,12 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
             forceIpv4 = prefs.isForceIpv4Enabled(),
             restrictFilenames = prefs.isRestrictFilenamesEnabled(),
             sponsorBlockMode = prefs.getSponsorBlockMode(),
+            embedChapters = prefs.isEmbedChaptersEnabled(),
             organizeSubfolders = prefs.isOrganizeSubfoldersEnabled(),
             folderDisplayName = prefs.getFolderDisplayName(),
             hasCustomFolder = prefs.getTreeUri() != null,
             autoCheckUpdates = prefs.isAppUpdateAutoCheckEnabled(),
+            checkUpdatesEveryLaunch = prefs.isCheckUpdatesEveryLaunchEnabled(),
         ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -393,6 +397,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setSponsorBlockMode(mode: String) {
         prefs.setSponsorBlockMode(mode)
         _uiState.update { it.copy(sponsorBlockMode = prefs.getSponsorBlockMode()) }
+    }
+
+    fun setEmbedChapters(enabled: Boolean) {
+        prefs.setEmbedChaptersEnabled(enabled)
+        _uiState.update { it.copy(embedChapters = enabled) }
     }
 
     fun setOrganizeSubfolders(enabled: Boolean) {
@@ -1606,6 +1615,11 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun setAutoCheckUpdates(enabled: Boolean) {
         prefs.setAppUpdateAutoCheckEnabled(enabled)
         _uiState.update { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun setCheckUpdatesEveryLaunch(enabled: Boolean) {
+        prefs.setCheckUpdatesEveryLaunchEnabled(enabled)
+        _uiState.update { it.copy(checkUpdatesEveryLaunch = enabled) }
     }
 
     fun installFfmpegAddon() {

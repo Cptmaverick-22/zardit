@@ -839,7 +839,21 @@ def set_auto_check(enabled):
         pass
 
 
+def check_every_launch_enabled():
+    return load_settings().get("check_updates_every_launch", False) is True
+
+
+def set_check_every_launch(enabled):
+    try:
+        remember_setting("check_updates_every_launch", bool(enabled))
+    except OSError:
+        pass
+
+
 def check_due(now=None):
+    if check_every_launch_enabled():
+        return True
+
     checked = _read_state().get("checked")
 
     if not isinstance(checked, (int, float)):

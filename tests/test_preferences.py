@@ -54,6 +54,56 @@ class PreferenceConfigTests(unittest.TestCase):
         self.assertEqual(config.get_sponsorblock_mode(), "off")
         self.assertTrue(config.get_organize_subfolders())
 
+    def test_embed_chapters_preference_and_label(self):
+        self.assertFalse(config.get_embed_chapters())
+        self.assertTrue(config.save_embed_chapters(True))
+        self.assertTrue(config.get_embed_chapters())
+        self.assertFalse(config.save_embed_chapters(False))
+        self.assertEqual(config.sponsorblock_label("mark"), "Mark sponsors")
+        self.assertEqual(config.sponsorblock_label("remove"), "Remove segments")
+        self.assertEqual(config.sponsorblock_label("off"), "Off")
+
+    def test_check_updates_every_launch_bypasses_24h_throttle(self):
+        import time
+        import updater
+        from zardit_core import app_updater
+
+        now = time.time()
+        self.assertFalse(config.get_check_updates_every_launch())
+
+        # Default (False): recent check is NOT due
+        with mock.patch.object(updater, "_read_state", return_value={"checked": now}):
+            self.assertFalse(updater.check_due(now=now + 60))
+
+        # Enabled (True): always due even 1 second later
+        config.save_check_updates_every_launch(True)
+        with mock.patch.object(updater, "_read_state", return_value={"checked": now}):
+            self.assertTrue(updater.check_due(now=now + 1))
+
+        # app_updater respects every-launch toggle when auto-check is ON
+        fake_info = app_updater.AppUpdateInfo(
+            current_version="2.1.0",
+            latest_version="2.2.0",
+            tag_name="v2.2.0",
+            available=True,
+            same_tag_hotfix=False,
+            release_url="https://github.com/Cptmaverick-22/zardit/releases/tag/v2.2.0",
+            release_notes="",
+            asset=None,
+            install_mode="source",
+        )
+        with mock.patch.object(app_updater, "_read_state", return_value={"checked": now}), \
+                mock.patch.object(app_updater, "check_for_app_update", return_value=fake_info) as check_mock:
+            res = app_updater.background_check_app_update(now=now + 1)
+            self.assertIsNotNone(res)
+            check_mock.assert_called_once()
+
+        # Master switch OFF still disables background checks even if every-launch is ON
+        config.remember_setting("check_updates", False)
+        with mock.patch.object(app_updater, "check_for_app_update") as check_mock:
+            self.assertIsNone(app_updater.background_check_app_update(now=now + 1))
+            check_mock.assert_not_called()
+
     def test_incognito_blocks_history_and_playlist_selections(self):
         media = Path(self.tmp.name).resolve() / "song.mp3"
         media.write_bytes(b"data")
@@ -114,17 +164,71 @@ class FilenameAndNetworkOptionsTests(unittest.TestCase):
         yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         ig = "https://www.instagram.com/reel/ABC123/"
 
-        self.assertEqual(downloader._sponsorblock_postprocessors(yt, "off"), [])
-        self.assertEqual(downloader._sponsorblock_postprocessors(ig, "remove"), [])
+        # Embed chapters off
+        self.assertEqual(downloader._sponsorblock_postprocessors(yt, "off", embed_chapters=False), [])
+        self.assertEqual(downloader._sponsorblock_postprocessors(ig, "remove", embed_chapters=False), [])
+        self.assertEqual(downloader._sponsorblock_postprocessors(ig, "mark", embed_chapters=False), [])
 
-        rem = downloader._sponsorblock_postprocessors(yt, "remove")
+        # Embed chapters on (offline, works on any platform without SponsorBlock query)
+        yt_ch = downloader._sponsorblock_postprocessors(yt, "off", embed_chapters=True)
+        self.assertEqual([p["key"] for p in yt_ch], ["FFmpegMetadata"])
+        self.assertTrue(yt_ch[0]["add_chapters"])
+        ig_ch = downloader._sponsorblock_postprocessors(ig, "off", embed_chapters=True)
+        self.assertEqual([p["key"] for p in ig_ch], ["FFmpegMetadata"])
+        self.assertTrue(ig_ch[0]["add_chapters"])
+
+        # Non-YouTube with SponsorBlock enabled still skips SponsorBlock while keeping chapters
+        ig_sb_ch = downloader._sponsorblock_postprocessors(ig, "mark", embed_chapters=True)
+        self.assertEqual([p["key"] for p in ig_sb_ch], ["FFmpegMetadata"])
+
+        # Remove segments (with and without creator chapters)
+        rem = downloader._sponsorblock_postprocessors(yt, "remove", embed_chapters=False)
         self.assertEqual([p["key"] for p in rem], ["SponsorBlock", "ModifyChapters"])
-        self.assertTrue(rem[1]["remove_sponsor_segments"])
+        self.assertEqual(rem[1]["remove_sponsor_segments"], set(config.SPONSORBLOCK_CATEGORIES))
 
-        mark = downloader._sponsorblock_postprocessors(yt, "mark")
-        self.assertEqual([p["key"] for p in mark], ["SponsorBlock", "ModifyChapters", "FFmpegMetadata"])
-        self.assertEqual(mark[1]["remove_sponsor_segments"], set())
-        self.assertTrue(mark[2]["add_chapters"])
+        rem_ch = downloader._sponsorblock_postprocessors(yt, "remove", embed_chapters=True)
+        self.assertEqual([p["key"] for p in rem_ch], ["SponsorBlock", "ModifyChapters", "FFmpegMetadata"])
+        self.assertEqual(rem_ch[1]["remove_sponsor_segments"], set(config.SPONSORBLOCK_CATEGORIES))
+        self.assertTrue(rem_ch[2]["add_chapters"])
+
+        # Mark sponsors only (no creator chapters)
+        mark_only = downloader._sponsorblock_postprocessors(yt, "mark", embed_chapters=False)
+        self.assertEqual(
+            [p["key"] for p in mark_only],
+            ["SponsorBlock", "ModifyChapters", "FilterSponsorChapters", "FFmpegMetadata"],
+        )
+        self.assertEqual(mark_only[1]["remove_sponsor_segments"], set())
+        self.assertTrue(mark_only[3]["add_chapters"])
+
+        # Mark sponsors + embed creator chapters (both kept)
+        mark_both = downloader._sponsorblock_postprocessors(yt, "mark", embed_chapters=True)
+        self.assertEqual([p["key"] for p in mark_both], ["SponsorBlock", "ModifyChapters", "FFmpegMetadata"])
+        self.assertEqual(mark_both[1]["remove_sponsor_segments"], set())
+        self.assertTrue(mark_both[2]["add_chapters"])
+
+    def test_filter_sponsor_chapters_pp_keeps_only_sponsor_markers(self):
+        info = {
+            "duration": 200,
+            "chapters": [
+                {"start_time": 0, "end_time": 60, "title": "Intro"},
+                {"start_time": 60, "end_time": 120, "title": "[SponsorBlock]: Sponsor"},
+                {"start_time": 120, "end_time": 180, "title": "Main Topic"},
+                {"start_time": 180, "end_time": 195, "title": "[SponsorBlock]: Self Promotion"},
+            ],
+        }
+        pp = downloader._FilterSponsorChaptersPP()
+        pp.run(info)
+        titles = [c["title"] for c in info["chapters"]]
+        self.assertNotIn("Intro", titles)
+        self.assertNotIn("Main Topic", titles)
+        sponsor_only = [c for c in info["chapters"] if c["title"].startswith("[SponsorBlock]:")]
+        self.assertEqual(
+            [(c["start_time"], c["end_time"], c["title"]) for c in sponsor_only],
+            [(60.0, 120.0, "[SponsorBlock]: Sponsor"), (180.0, 195.0, "[SponsorBlock]: Self Promotion")],
+        )
+        # First chapter starts at 0.0 so MP4 muxers preserve exact timestamps
+        self.assertEqual(info["chapters"][0]["start_time"], 0.0)
+        self.assertEqual(info["chapters"][-1]["end_time"], 200.0)
 
     def test_square_cover_crop_pp_with_ffmpeg(self):
         ffmpeg = shutil.which("ffmpeg")
@@ -152,13 +256,16 @@ class FilenameAndNetworkOptionsTests(unittest.TestCase):
     def test_cli_parser_exposes_new_flags(self):
         parser = main.build_cli_parser()
         args = parser.parse_args(
-            ["--incognito", "--ipv4", "--rate-limit", "5", "--restrict-filenames", "--sponsorblock", "remove"]
+            ["--incognito", "--ipv4", "--rate-limit", "5", "--restrict-filenames", "--sponsorblock", "remove", "--embed-chapters"]
         )
         self.assertTrue(args.incognito)
         self.assertTrue(args.ipv4)
         self.assertEqual(args.rate_limit, 5)
         self.assertTrue(args.restrict_filenames)
         self.assertEqual(args.sponsorblock, "remove")
+        self.assertTrue(args.embed_chapters)
+        args_no = parser.parse_args(["--no-embed-chapters"])
+        self.assertFalse(args_no.embed_chapters)
 
 
 if __name__ == "__main__":

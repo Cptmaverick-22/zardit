@@ -28,7 +28,7 @@
 
 Zardit builds a complete application layer on top of [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) across **three interfaces**:
 
-- **Desktop App (`gui.py` / `Zardit`)** — Frameless PySide6 studio shell with a draggable `40px` title bar and `8px` edge resize, collapsible `220px` sidebar rail (`^1` / `^2` / `^3` shortcuts, live inline transfer progress card, collapsing to a compact top bar below `680px`), bundled `Plus Jakarta Sans` / `DM Sans` / `JetBrains Mono` variable fonts, **Auto / Light / Dark** themes + **7 curated accent colors**, split-scroll workspace (`>= 860px`), drag-and-drop URL/`.txt` dropzone, passive clipboard quick-detect, **IG / FB** private access (local browser cookies or offline page-source parser), visual **Clip Range** sliders & presets, multi-track **Subtitle** workflows, **Video & Photos** mixed carousels, aligned **History** table with **Reveal in Folder** & grayscale missing-file indicators, centered 2-column **Settings**, and unified **Updates**.
+- **Desktop App (`gui.py` / `Zardit`)** — PySide6 studio shell with native OS window chrome, collapsible `220px` sidebar rail (`^1` / `^2` / `^3` shortcuts, live inline transfer progress card, collapsing to a compact top bar below `680px`), bundled `Plus Jakarta Sans` / `DM Sans` / `JetBrains Mono` variable fonts (native ClearType fonts preferred on Windows), **Auto / Light / Dark** themes + **7 curated accent colors**, split-scroll workspace (`>= 860px`), antialiased rounded list tables and translucent rounded dropdown popups, drag-and-drop URL/`.txt` dropzone, passive clipboard quick-detect, **IG / FB** private access (local browser cookies or offline page-source parser), visual **Clip Range** sliders & presets, multi-track **Subtitle** workflows, **Video & Photos** mixed carousels, aligned **History** table with **Reveal in Folder**, grayscale missing-file indicators & Incognito hint, centered 2-column **Settings** (including **Embed chapters** & opt-in **SponsorBlock**), and unified **Updates**.
 - **Terminal App (`main.py` / `zardit-cli`)** — Themed Rich menu-driven CLI plus direct `--url` / `--urls-file` batch downloads, `--concurrency`, and `--start`/`--end` clip trimming, sharing settings, **IG / FB** access, multi-track subtitles (`.srt` / embedded MP4), app & `yt-dlp` updates, and searchable/filterable download history with the desktop app.
 - **Android App (`android/`)** — Redesigned Material 3 Jetpack Compose companion app (`arm64-v8a`) featuring bundled variable fonts, a single-row `52dp` top bar, unified morphing floating dock (**Frosted** default, **Solid**, and **Liquid Glass** via Haze `1.6.10` with embedded active transfer strip and collapsed pill), **Quick download** Android share-sheet target (instant background download or optional translucent overlay sheet, full playlist/carousel mode, FIFO queue), `cancelFetch` subprocess cancellation, LRU JSON + `HEAD` caches, 4-chunk ranged HTTP boost, parallel yt-dlp video+audio downloads, swipeable pinch-to-zoom lightbox, visual Material 3 clip `RangeSlider`, date-grouped **History** with async missing-file detection, symmetric `3×2` video quality grid in **Settings**, **7 accent colors**, optional slim **FFmpeg Addon** (MP3 + MP4 `mov_text` soft subtitles), native Media3 muxing/trimming, pure-Kotlin MP4 `covr` cover art, SHA-256 verified **Updates**, and local AES-256-GCM encrypted **IG / FB** sign-in.
 
@@ -57,7 +57,9 @@ Other websites supported by `yt-dlp` may also work, but are **best-effort** and 
   - **Video Only** — Standard MP4 download.
   - **Video + Subtitles** — Save **Separate `.srt`** sidecars, **Embed in MP4** (`mov_text` soft subtitles via FFmpeg), or **Both**.
   - **Subtitles Only** — Download `.srt` files directly without downloading or processing video (on Android, separate `.srt` and WebVTT-to-SRT conversion work without the FFmpeg addon).
-- **Audio** — Desktop supports **128, 192, 256, or 320 kbps MP3** (with embedded cover art and metadata tags) or original audio. Android saves **Original M4A** out of the box and supports **128–320 kbps MP3** via the optional slim **FFmpeg Addon**.
+- **Audio** — Desktop supports **128, 192, 256, or 320 kbps MP3** (with embedded cover art, optional **1:1 square crop**, and metadata tags) or original audio. Android saves **Original M4A** out of the box and supports **128–320 kbps MP3** via the optional slim **FFmpeg Addon**.
+- **Embed Chapters (Offline, Any Site)** — Toggle **Embed chapters** (*Off* by default) in **Settings** (or `--embed-chapters` / `--no-embed-chapters` on CLI) to embed native creator chapters from any supported site without making any external API request.
+- **SponsorBlock (YouTube, Opt-In)** — Choose **Off** (default), **Mark sponsors** (embeds `[SponsorBlock]: ...` markers only — gap-padded so MP4 seekbars preserve exact timestamps without leaking creator chapters unless **Embed chapters** is also on), or **Remove segments** (cuts `sponsor`, `selfpromo`, and `interaction` segments). Queries `sponsor.ajay.app` only for YouTube URLs when opted in.
 - **Images & Mixed Photo+Video Carousels** — Download native **Original** images or convert to **PNG**, **JPG**, or **WebP** across standalone photos, video thumbnails, playlists, and carousels. Mixed Instagram/Threads carousels preserve each slide's true media type under **Video & Photos** with independent video quality and image format controls (plus synced range input and quick filters on Android).
 - **Playlists & Smart Ranges** — Download everything, enter ranges like `1-3, 5, 8-10`, filter by title (desktop), or toggle individual items. Desktop GUI and Android automatically remember your last partial range and item selection per URL (hashed SHA-256 URL keys, 50-entry LRU) with one-tap reset.
 
@@ -198,13 +200,13 @@ python zardit_app.py
 
 ## 🖥️ Using the Desktop App
 
-The Desktop app features a frameless `40px` draggable title bar (double-click to maximize/restore, `8px` edge resize) and a `220px` left sidebar rail (`Downloader ^1`, `History ^2`, `Settings ^3`, live inline transfer card, and quick footer actions for **IG / FB Access**, **Updates**, and **Theme**). Below `680px`, the sidebar collapses automatically to a compact top navigation bar.
+The Desktop app uses native OS window chrome with a `220px` left sidebar rail (`Downloader ^1`, `History ^2`, `Settings ^3`, live inline transfer card, and quick footer actions for **IG / FB Access**, **Updates**, and **Theme**). Below `680px`, the sidebar collapses automatically to a compact top navigation bar.
 
 1. **Paste, Drop, or Quick-Detect:** Paste a link (`Ctrl+Shift+V` / **Paste & Fetch**), drag a URL or `.txt` batch file onto the dashed dropzone, click a **Quick launch** tile, or accept the passive clipboard banner (`Ctrl+L` focuses the URL input).
 2. **Split-Scroll Workspace (`>= 860px`):** Once fetched, the media card, save location, live progress, and status banner stay pinned on the left while format tabs (`Video (MP4)` / `Audio` / `Image`) and the primary action footer stay pinned on the right over an independently scrollable options list (stacks cleanly in a single scroll view below `860px`).
 3. **Ordered Video Options:** Inside **Video (MP4)**, controls appear in order: **Video formats → Subtitles** (**Video Only**, **Video + Subtitles** as `.srt` / embedded MP4 / both, or **Subtitles Only**) **→ Clip range** (dual-handle slider, quick presets, `MM:SS` / `HH:MM:SS`).
 4. **History Table (`Ctrl+2`):** Aligned `MEDIA / SIZE / SAVED / ACTIONS` table with thumbnails (grayscale + `"File missing from disk"` notice when moved/deleted), `All / Video / Audio / Image / Subs` filters, total saved storage summary, **Play**, **Folder** (Reveal in Folder), and **Remove**.
-5. **Settings (`Ctrl+3`):** Centered 2-column layout with full-width **Default audio format** & **Fragment streams** dropdowns, **Default video quality** & **Playlist downloads**, **Auto / Light / Dark** theme selector, **7 accent color swatches**, **Keyboard Shortcuts** card, and a 4-card utility row (**IG / FB**, **Updates**, **Open Logs**, **About**).
+5. **Settings (`Ctrl+3`):** Centered 2-column layout with full-width **Default audio format** & **Fragment streams** dropdowns, **Default video quality** & **Playlist downloads**, **Preferences & privacy** (**Speed limit**, opt-in **SponsorBlock**, **Incognito mode**, **Embed chapters**, **Crop audio artwork (1:1)**, **Force IPv4**, **ASCII-safe filenames**, and **Organize subfolders**), **Auto / Light / Dark** theme selector, **7 accent color swatches**, **Keyboard Shortcuts** card, and a 4-card utility row (**IG / FB**, **Updates**, **Open Logs**, **About**).
    - **IG / FB Option 1 — Browser Cookies:** Pick a signed-in browser (**Chrome, Firefox, Edge, Brave, Chromium, Opera, or Vivaldi**); only the browser name is stored in `settings.json`.
    - **IG / FB Option 2 — Paste Page Source (100% Offline):** Copy page source (`Ctrl+U` or `?__a=1&__d=dis`) and parse offline in memory.
 
@@ -215,7 +217,7 @@ The Desktop app features a frameless `40px` draggable title bar (double-click to
 Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.py`:
 
 ```text
-  ╭─ ▶ Zardit v2.1.0 ──────────────────────────────────────────────────────────╮
+  ╭─ ▶ Zardit v2.1.1 ──────────────────────────────────────────────────────────╮
   │                                                                            │
   │  Tagline       Blaze through videos, audio & playlists across every platf… │
   │  Save to       ~/Downloads/Zardit                                          │
@@ -243,6 +245,7 @@ Start it with `zardit-cli`, `./Zardit-*-x86_64.AppImage --cli`, or `python main.
 - Enter **`1`–`6`**, **`S`**, **`I`**, **`H`**, **`G`**, or **`T`** (`tc` to cycle themes, or launch with `--theme auto|light|dark`).
 - In **`[H] Download History`**, enter **`F <term|type>`** (e.g., `F subs` or `F audio`) to filter, **`R <#>`** to remove, **`C`** to clear, or a number to play.
 - Direct / batch CLI mode: `zardit-cli --url "<URL>" --kind video --quality 1080 --start 00:30 --end 01:15`, or `zardit-cli --urls-file urls.txt --kind audio --quality 320 --concurrency 2`.
+- Optional CLI flags: `--embed-chapters` / `--no-embed-chapters`, `--sponsorblock off|mark|remove`, `--incognito`, `--ipv4`, `--rate-limit <MB/s>`, and `--restrict-filenames`.
 - Press **`Q`** to go back, or **`Ctrl+C`** to cancel cleanly.
 
 ---
@@ -284,7 +287,7 @@ Configure it under **Settings → Quick download**:
 
 ## 🔄 Updating Zardit & `yt-dlp` / Extraction Engine
 
-- **Zardit App Updates:** Desktop (**Settings → Updates** / CLI **`[5]`**) and Android (**Updates** / **Settings**) check GitHub Releases for newer builds (including hotfixes on the same version tag), verify **SHA-256** hashes, and hand off to the installer/APK on confirmation.
+- **Zardit App Updates:** Desktop (**Settings → Updates** / CLI **`[5]`**) and Android (**Updates**) check GitHub Releases for newer builds (including hotfixes on the same version tag), verify **SHA-256** hashes, and hand off to the installer/APK on confirmation. Background checks run **once every 24 hours** by default; toggle **Check updates on every launch** inside the **Updates** dialog (Desktop & Android) to bypass the 24-hour cache on startup while keeping automatic checks enabled.
 - **`yt-dlp` / Engine Updates:** Desktop checks PyPI (`check_updates: false` in `settings.json` to disable daily checks), verifies **SHA-256** checksums, smoke-tests source updates, activates on restart, and lets you roll back to the built-in version anytime. Android updates the on-device extraction **Engine** directly from **Updates**.
 
 ---
@@ -318,7 +321,7 @@ Examples: `Loose Emotions EP 12 [720p] [ZG98zgaVIGg].mp4`, `Loose Emotions EP 12
 
 ## 🔒 Privacy
 
-- **Zero accounts or telemetry:** No analytics, tracking SDKs, or Zardit servers. Network requests go only to media sources and update endpoints (PyPI / GitHub Releases). Android enforces `network_security_config.xml` (`cleartextTrafficPermitted="false"`, system CAs only), `allowBackup="false"`, API 29+ scoped `xml-v29/file_paths.xml`, APK v2/v3 signing, signature-verified `FfmpegAddonProvider` IPC, hardened no-file-access WebViews, and strict cookie-domain + redirect-hop header stripping.
+- **Zero accounts or telemetry:** No analytics, tracking SDKs, or Zardit servers. Network requests go only to media sources, update endpoints (PyPI / GitHub Releases), and — strictly when opted in for YouTube — `sponsor.ajay.app` for **SponsorBlock**. Android enforces `network_security_config.xml` (`cleartextTrafficPermitted="false"`, system CAs only), `allowBackup="false"`, API 29+ scoped `xml-v29/file_paths.xml`, APK v2/v3 signing, signature-verified `FfmpegAddonProvider` IPC, hardened no-file-access WebViews, and strict cookie-domain + redirect-hop header stripping.
 - **Local-only private Instagram & Facebook handling:** Desktop saves only the selected browser name (or parses pasted page source offline). Android stores minimal session cookies encrypted with **Android Keystore (`AES/GCM/NoPadding`)**.
 - **Sanitized diagnostics:** Logs and diagnostic exports strip tracking parameters (`si=`, `utm_*`, etc.), mask your home path with `~`, and redact cookies, headers, and Bearer tokens.
 
@@ -332,7 +335,8 @@ Examples: `Loose Emotions EP 12 [720p] [ZG98zgaVIGg].mp4`, `Loose Emotions EP 12
 | HTTP `403` or `429` | Rate limit or temporary block — wait a few minutes instead of retrying rapidly. |
 | Private IG/FB failed in Chrome/Edge (Windows) | Windows Chrome/Edge (`v130+`) often lock/encrypt cookies while open; use **Firefox** or **IG / FB → Paste Page Source (100% Offline)**. |
 | Quick download not appearing in Android Share sheet | Confirm **Settings → Quick download → Show in Share sheet** is ON; some launchers cache share targets briefly after toggle. |
-| Android MP3 or MP4 soft-subtitle embedding unavailable | Install **FFmpeg Addon** in **Settings → Add-ons** (separate `.srt` subtitles work without it). |
+| New downloads don't appear in History | Check **Settings → Incognito mode** — when enabled, new downloads and playlist selections are intentionally not recorded (the empty History view also shows this hint). |
+| Android MP3 or MP4 soft-subtitle embedding unavailable | Install **FFmpeg Addon** in **Settings → Add-ons** (separate `.srt` subtitles work without it). Chapter embedding & SponsorBlock segment removal also require a companion addon built with `ffmetadata`/`concat` demuxers. |
 | "Could not load Qt platform plugin" (Linux) | Install `xcb-util-cursor` (Fedora) or `libxcb-cursor0` (Ubuntu/Debian). |
 | MP3 / cover art fails on Fedora | Replace `ffmpeg-free` with full `ffmpeg` from RPM Fusion (`dnf swap ffmpeg-free ffmpeg --allowerasing`). |
 | Garbled text in Windows CLI | Launch `zardit-cli.exe` in **Windows Terminal** instead of legacy `cmd.exe`. |
@@ -363,7 +367,7 @@ zardit/
 │   │   ├── QuickDownloadActivity.kt   # Transparent share-sheet target & overlay sheet
 │   │   ├── ZarditApp.kt               # Async engine init
 │   │   ├── data/                      # ZarditPrefs, HistoryStore, EncryptedCookieStore, IG/FB auth, DiagnosticLog
-│   │   ├── downloader/                # ZarditEngine, MediaTransfer, SubtitleDownloader, PlatformExtractors, ZarditParser, QuickDownloadResolver, NativeMuxer, Mp4CoverArt, AppUpdater, FfmpegAddonManager, MediaModels
+│   │   ├── downloader/                # ZarditEngine, MediaTransfer, SubtitleDownloader, PlatformExtractors, ZarditParser, QuickDownloadResolver, ChapterHelper, NativeMuxer, Mp4CoverArt, AppUpdater, FfmpegAddonManager, MediaModels
 │   │   ├── service/                   # DownloadService (FGS + FIFO Quick download queue)
 │   │   └── ui/                        # theme/ (Color, Type, Theme) & main/ (MainScreen, HomeTab, HistoryTab, SettingsTab, FloatingDock, ModalSheets, UpdatesDialog)
 │   ├── app/src/main/res/              # font/ (variable TTFs), xml/ & xml-v29/ (NSC, FileProvider, backup rules)

@@ -42,12 +42,16 @@ class FfmpegAddonProvider : ContentProvider() {
                     add("mp3")
                     add("mux")
                     if (supportsMovTextEncoder(bin)) add("embed_subtitles")
+                    if (supportsDemuxer(bin, "ffmetadata")) add("embed_chapters")
+                    if (supportsDemuxer(bin, "concat")) add("remove_segments")
                 }.joinToString(",")
                 putString(KEY_CAPABILITIES, caps)
             }
             METHOD_CONVERT_MP3 -> handleConvertMp3(ctx, bin, extras)
             METHOD_MUX_MP4 -> handleMuxMp4(ctx, bin, extras)
             METHOD_EMBED_SUBTITLES -> handleEmbedSubtitles(ctx, bin, extras)
+            METHOD_EMBED_CHAPTERS -> handleEmbedChapters(ctx, bin, extras)
+            METHOD_REMOVE_SEGMENTS -> handleRemoveSegments(ctx, bin, extras)
             else -> failure("Unsupported method: $method")
         }
     }
@@ -246,8 +250,144 @@ class FfmpegAddonProvider : ContentProvider() {
         }
     }
 
+    private fun handleEmbedChapters(ctx: Context, bin: File, extras: Bundle?): Bundle {
+        if (extras == null) return failure("Missing chapter embed arguments")
+        val mediaUri = readUri(extras, KEY_VIDEO_URI) ?: return failure("Missing video_uri")
+        val metaUri = readUri(extras, KEY_METADATA_URI) ?: return failure("Missing metadata_uri")
+        val outputUri = readUri(extras, KEY_OUTPUT_URI) ?: return failure("Missing output_uri")
+        val rawExt = extras.getString(KEY_MEDIA_EXT)?.trim()?.lowercase()?.ifBlank { "mp4" } ?: "mp4"
+        val safeExt = rawExt.replace(Regex("[^a-z0-9]"), "").ifBlank { "mp4" }
+        val isMp4Like = safeExt in setOf("mp4", "m4a", "m4v", "mov")
+
+        val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
+        return try {
+            val inFile = File(workDir, "input.$safeExt")
+            val metaFile = File(workDir, "chapters.ffmeta")
+            val outFile = File(workDir, "chaptered.$safeExt")
+            copyFromUri(ctx, mediaUri, inFile)
+            copyFromUri(ctx, metaUri, metaFile)
+
+            val cmd = buildList {
+                add(bin.absolutePath)
+                addAll(listOf("-y", "-i", inFile.absolutePath, "-f", "ffmetadata", "-i", metaFile.absolutePath))
+                addAll(listOf("-map", "0", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy"))
+                if (isMp4Like) addAll(listOf("-movflags", "+faststart"))
+                add(outFile.absolutePath)
+            }
+            val (exit, lastLog) = execFfmpeg(cmd)
+            val ok = exit == 0 && outFile.isFile && outFile.length() >= 1024L
+            if (!ok) {
+                return failure("FFmpeg chapter embed failed (exit=$exit): ${summarizeFfmpegError(lastLog)}")
+            }
+            copyToUri(ctx, outFile, outputUri)
+            Bundle().apply { putBoolean(KEY_OK, true) }
+        } catch (t: Throwable) {
+            failure(t.message ?: t::class.java.simpleName)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun handleRemoveSegments(ctx: Context, bin: File, extras: Bundle?): Bundle {
+        if (extras == null) return failure("Missing segment removal arguments")
+        val mediaUri = readUri(extras, KEY_VIDEO_URI) ?: return failure("Missing video_uri")
+        val outputUri = readUri(extras, KEY_OUTPUT_URI) ?: return failure("Missing output_uri")
+        val metaUri = readUri(extras, KEY_METADATA_URI)
+        val rawRanges = extras.getStringArrayList(KEY_KEEP_RANGES).orEmpty()
+        val rawExt = extras.getString(KEY_MEDIA_EXT)?.trim()?.lowercase()?.ifBlank { "mp4" } ?: "mp4"
+        val safeExt = rawExt.replace(Regex("[^a-z0-9]"), "").ifBlank { "mp4" }
+        val isMp4Like = safeExt in setOf("mp4", "m4a", "m4v", "mov")
+
+        val ranges = rawRanges.mapNotNull { entry ->
+            val parts = entry.split(',')
+            if (parts.size != 2) return@mapNotNull null
+            val s = parts[0].toDoubleOrNull() ?: return@mapNotNull null
+            val e = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+            if (s < 0.0 || e <= s) return@mapNotNull null
+            s to e
+        }
+        if (ranges.isEmpty()) return failure("No valid keep ranges supplied")
+
+        val workDir = File(ctx.cacheDir, "ffmpeg_work/${UUID.randomUUID()}").apply { mkdirs() }
+        return try {
+            val inFile = File(workDir, "input.$safeExt")
+            copyFromUri(ctx, mediaUri, inFile)
+
+            val segFiles = mutableListOf<File>()
+            ranges.forEachIndexed { idx, (startSec, endSec) ->
+                val segFile = File(workDir, "seg_$idx.$safeExt")
+                val cutCmd = listOf(
+                    bin.absolutePath, "-y",
+                    "-ss", "%.3f".format(java.util.Locale.US, startSec),
+                    "-to", "%.3f".format(java.util.Locale.US, endSec),
+                    "-i", inFile.absolutePath,
+                    "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero",
+                    segFile.absolutePath,
+                )
+                val (exit, log) = execFfmpeg(cutCmd)
+                if (exit != 0 || !segFile.isFile || segFile.length() < 512L) {
+                    return failure("FFmpeg segment cut failed (exit=$exit): ${summarizeFfmpegError(log)}")
+                }
+                segFiles += segFile
+            }
+
+            val concatList = File(workDir, "concat.txt")
+            concatList.writeText(
+                segFiles.joinToString("\n") { seg ->
+                    "file '${seg.absolutePath.replace("'", "'\\''")}'"
+                },
+                Charsets.UTF_8,
+            )
+
+            val outFile = File(workDir, "trimmed.$safeExt")
+            val metaFile = if (metaUri != null) {
+                File(workDir, "chapters.ffmeta").also { dst ->
+                    runCatching { copyFromUri(ctx, metaUri, dst) }
+                }.takeIf { it.isFile && it.length() > 0L }
+            } else {
+                null
+            }
+
+            val concatCmd = buildList {
+                add(bin.absolutePath)
+                addAll(listOf("-y", "-f", "concat", "-safe", "0", "-i", concatList.absolutePath))
+                if (metaFile != null) {
+                    addAll(listOf("-f", "ffmetadata", "-i", metaFile.absolutePath))
+                    addAll(listOf("-map", "0", "-map_metadata", "0", "-map_chapters", "1"))
+                } else {
+                    addAll(listOf("-map", "0"))
+                }
+                addAll(listOf("-c", "copy"))
+                if (isMp4Like) addAll(listOf("-movflags", "+faststart"))
+                add(outFile.absolutePath)
+            }
+            val (exit, log) = execFfmpeg(concatCmd)
+            val ok = exit == 0 && outFile.isFile && outFile.length() >= 1024L
+            if (!ok) {
+                return failure("FFmpeg segment concat failed (exit=$exit): ${summarizeFfmpegError(log)}")
+            }
+            copyToUri(ctx, outFile, outputUri)
+            Bundle().apply { putBoolean(KEY_OK, true) }
+        } catch (t: Throwable) {
+            failure(t.message ?: t::class.java.simpleName)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun ffmpegBinary(ctx: Context): File =
         File(ctx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+
+    private fun supportsDemuxer(bin: File, name: String): Boolean {
+        cachedDemuxers[name]?.let { return it }
+        val supported = runCatching {
+            val (exit, out) = execFfmpeg(listOf(bin.absolutePath, "-hide_banner", "-demuxers"))
+            val rx = Regex("""(?m)^\s*D\S*\s+${Regex.escape(name)}\b""")
+            exit == 0 && rx.containsMatchIn(out)
+        }.getOrDefault(false)
+        cachedDemuxers[name] = supported
+        return supported
+    }
 
     private fun supportsMovTextEncoder(bin: File): Boolean {
         cachedSupportsMovText?.let { return it }
@@ -358,6 +498,8 @@ class FfmpegAddonProvider : ContentProvider() {
         const val METHOD_CONVERT_MP3 = "convert_mp3"
         const val METHOD_MUX_MP4 = "mux_mp4"
         const val METHOD_EMBED_SUBTITLES = "embed_subtitles"
+        const val METHOD_EMBED_CHAPTERS = "embed_chapters"
+        const val METHOD_REMOVE_SEGMENTS = "remove_segments"
 
         const val KEY_OK = "ok"
         const val KEY_ERROR = "error"
@@ -368,6 +510,9 @@ class FfmpegAddonProvider : ContentProvider() {
         const val KEY_OUTPUT_URI = "output_uri"
         const val KEY_VIDEO_URI = "video_uri"
         const val KEY_AUDIO_URI = "audio_uri"
+        const val KEY_METADATA_URI = "metadata_uri"
+        const val KEY_MEDIA_EXT = "media_ext"
+        const val KEY_KEEP_RANGES = "keep_ranges"
         const val KEY_BITRATE_KBPS = "bitrate_kbps"
         const val KEY_TITLE = "title"
         const val KEY_ARTIST = "artist"
@@ -385,5 +530,7 @@ class FfmpegAddonProvider : ContentProvider() {
 
         @Volatile
         private var cachedSupportsMovText: Boolean? = null
+
+        private val cachedDemuxers = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     }
 }

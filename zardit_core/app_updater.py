@@ -202,6 +202,14 @@ def set_auto_check(enabled: bool) -> None:
     config.remember_setting("check_updates", bool(enabled))
 
 
+def check_every_launch_enabled() -> bool:
+    return config.load_settings().get("check_updates_every_launch", False) is True
+
+
+def set_check_every_launch(enabled: bool) -> None:
+    config.remember_setting("check_updates_every_launch", bool(enabled))
+
+
 def parse_app_version(version_text: str) -> tuple[int, ...]:
     cleaned = str(version_text or "").strip().lstrip("vV")
     parts = [int(p) for p in re.findall(r"\d+", cleaned)]
@@ -733,7 +741,11 @@ def background_check_app_update(now: float | None = None) -> AppUpdateInfo | Non
         state = _read_state()
         checked = state.get("checked")
         current_time = now if now is not None else time.time()
-        due = not isinstance(checked, (int, float)) or (current_time - checked >= CHECK_INTERVAL)
+        due = (
+            check_every_launch_enabled()
+            or not isinstance(checked, (int, float))
+            or (current_time - checked >= CHECK_INTERVAL)
+        )
 
         if due:
             info = check_for_app_update(timeout=QUIET_TIMEOUT, check_same_tag_commit=True)

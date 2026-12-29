@@ -504,6 +504,7 @@ object ZarditEngine {
         }
         val cleanTitle = ZarditParser.sanitizeTitle(displayTitle, fallback = platform)
         val subtitleTracks = if (isPureImage) emptyList() else extractSubtitleTracksFromJson(info)
+        val chapterCount = if (isPureImage) 0 else ChapterHelper.parseChaptersJson(info.optJSONArray("chapters")).size
 
         return MediaPreview(
             mediaId = infoId.ifBlank { cleanUrl.hashCode().toString() },
@@ -519,6 +520,7 @@ object ZarditEngine {
             sanitizedTitle = cleanTitle,
             subtitleTracks = subtitleTracks,
             durationSeconds = durationSec.takeIf { it > 0 },
+            chapterCount = chapterCount,
         )
     }
 
@@ -1511,22 +1513,140 @@ object ZarditEngine {
                 onProgress = onProgress,
             )
 
+            fun applyChaptersAndSponsorBlock(targetFile: File): File {
+                val prefs = ZarditPrefs(context)
+                val embedChapters = prefs.isEmbedChaptersEnabled()
+                val sbMode = prefs.getSponsorBlockMode()
+                if (!embedChapters && sbMode == "off") return targetFile
+                if (!FfmpegAddonManager.isInstalled(context)) {
+                    DiagnosticLog.log("Chapters", "Skipped chapters/SponsorBlock: FFmpeg Addon not installed")
+                    onProgress(95f, "95% · Chapters/SponsorBlock skipped (install FFmpeg Addon)")
+                    return targetFile
+                }
+
+                val canClipConflict = clipRange != null
+                val effectiveSbMode = if (canClipConflict) "off" else sbMode
+                val ytId = ChapterHelper.extractYouTubeVideoId(url)
+                val sponsorSegments = if (ytId != null && effectiveSbMode in setOf("mark", "remove")) {
+                    onProgress(94f, "94% · Checking SponsorBlock segments…")
+                    ChapterHelper.fetchSponsorSegments(ytId)
+                } else {
+                    emptyList()
+                }
+
+                val cachedInfoJson = infoMemoryCache[infoCacheKey(url)]?.json
+                    ?: loadCachedYtDlpJson(context, url)?.let { file ->
+                        runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
+                    }
+                val creatorChapters = if (embedChapters && !canClipConflict) {
+                    ChapterHelper.parseChaptersJson(cachedInfoJson?.optJSONArray("chapters"))
+                } else {
+                    emptyList()
+                }
+                val durationSec = cachedInfoJson?.optDouble("duration", 0.0)?.takeIf { it > 0.0 }
+                    ?: runCatching {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(targetFile.absolutePath)
+                            val ms = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            ms / 1000.0
+                        } finally {
+                            retriever.release()
+                        }
+                    }.getOrDefault(0.0)
+
+                if (effectiveSbMode == "remove" && sponsorSegments.isNotEmpty() && durationSec > 0.0) {
+                    if (!FfmpegAddonManager.supportsSegmentRemoval(context)) {
+                        DiagnosticLog.log("SponsorBlock", "Skipped segment removal: installed FFmpeg Addon lacks concat demuxer")
+                        onProgress(95f, "95% · SponsorBlock removal skipped (update FFmpeg Addon)")
+                        return targetFile
+                    }
+                    val keepRanges = ChapterHelper.computeKeepRanges(durationSec, sponsorSegments)
+                    val coversAll = keepRanges.size == 1 &&
+                        keepRanges[0].startSec <= 0.25 &&
+                        kotlin.math.abs(durationSec - keepRanges[0].endSec) <= 0.25
+                    if (keepRanges.isNotEmpty() && !coversAll) {
+                        onProgress(96f, "96% · Removing SponsorBlock segments…")
+                        val shiftedChapters = if (embedChapters && creatorChapters.isNotEmpty() && FfmpegAddonManager.supportsChapterEmbedding(context)) {
+                            ChapterHelper.shiftChaptersForKeepRanges(creatorChapters, keepRanges)
+                        } else {
+                            emptyList()
+                        }
+                        val shiftedMeta = shiftedChapters.takeIf { it.isNotEmpty() }?.let(ChapterHelper::buildFfmetadata)
+                        val ext = targetFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
+                        val trimmedOut = File(workDir, "${targetFile.nameWithoutExtension}.sb_trimmed.$ext")
+                        val res = FfmpegAddonManager.removeSegmentsFromMedia(
+                            context = context,
+                            mediaFile = targetFile,
+                            keepRanges = keepRanges,
+                            outputFile = trimmedOut,
+                            shiftedFfmetadata = shiftedMeta,
+                        )
+                        if (res.ok && trimmedOut.isFile && trimmedOut.length() > 1024L) {
+                            val dest = File(workDir, targetFile.name)
+                            if (trimmedOut.renameTo(dest) || runCatching { trimmedOut.copyTo(dest, overwrite = true); trimmedOut.delete(); true }.getOrDefault(false)) {
+                                return dest
+                            }
+                            return trimmedOut
+                        }
+                        DiagnosticLog.log("SponsorBlock", "Segment removal failed, keeping original file: ${res.error}")
+                        trimmedOut.delete()
+                    }
+                    return targetFile
+                }
+
+                val finalChapters = ChapterHelper.buildFinalChapters(
+                    creatorChapters = creatorChapters,
+                    sponsorSegments = sponsorSegments,
+                    embedChapters = embedChapters && !canClipConflict,
+                    sponsorMode = effectiveSbMode,
+                    durationSec = durationSec,
+                )
+                if (finalChapters.isEmpty()) return targetFile
+                if (!FfmpegAddonManager.supportsChapterEmbedding(context)) {
+                    DiagnosticLog.log("Chapters", "Skipped chapter embedding: installed FFmpeg Addon lacks ffmetadata demuxer")
+                    onProgress(95f, "95% · Chapters skipped (update FFmpeg Addon)")
+                    return targetFile
+                }
+                onProgress(96f, "96% · Embedding chapters…")
+                val meta = ChapterHelper.buildFfmetadata(finalChapters)
+                val ext = targetFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
+                val chapteredOut = File(workDir, "${targetFile.nameWithoutExtension}.chapters.$ext")
+                val res = FfmpegAddonManager.embedChaptersInMedia(
+                    context = context,
+                    mediaFile = targetFile,
+                    ffmetadata = meta,
+                    outputFile = chapteredOut,
+                )
+                if (res.ok && chapteredOut.isFile && chapteredOut.length() > 1024L) {
+                    val dest = File(workDir, targetFile.name)
+                    if (chapteredOut.renameTo(dest) || runCatching { chapteredOut.copyTo(dest, overwrite = true); chapteredOut.delete(); true }.getOrDefault(false)) {
+                        return dest
+                    }
+                    return chapteredOut
+                }
+                DiagnosticLog.log("Chapters", "Chapter embed failed, keeping original file: ${res.error}")
+                chapteredOut.delete()
+                return targetFile
+            }
+
             fun saveMediaWithCoverArt(targetFile: File): SaveResult {
-                val ext = targetFile.extension.lowercase(Locale.US)
+                val processedFile = applyChaptersAndSponsorBlock(targetFile)
+                val ext = processedFile.extension.lowercase(Locale.US)
                 if (ext in setOf("mp4", "m4a", "m4v", "mov") && !coverUrl.isNullOrBlank()) {
                     runCatching {
                         val cropSquare = mode == DownloadMode.AUDIO && ZarditPrefs(context).isCropAudioArtworkEnabled()
                         val coverFile = MediaTransfer.prepareCoverArtFile(workDir, coverUrl, cropSquare = cropSquare)
                         if (coverFile == null) {
-                            DiagnosticLog.log("CoverArt", "Cover download/decode skipped for ${targetFile.name}")
-                        } else if (!Mp4CoverArt.embedCover(targetFile, coverFile)) {
-                            DiagnosticLog.log("CoverArt", "MP4 covr embed skipped for ${targetFile.name}")
+                            DiagnosticLog.log("CoverArt", "Cover download/decode skipped for ${processedFile.name}")
+                        } else if (!Mp4CoverArt.embedCover(processedFile, coverFile)) {
+                            DiagnosticLog.log("CoverArt", "MP4 covr embed skipped for ${processedFile.name}")
                         }
                     }.onFailure { err ->
                         DiagnosticLog.log("CoverArt", "Cover embed error: ${err.message ?: err::class.java.simpleName}")
                     }
                 }
-                return MediaTransfer.saveOutputFile(context, targetFile, mode, treeUri)
+                return MediaTransfer.saveOutputFile(context, processedFile, mode, treeUri)
             }
 
             if (mode == DownloadMode.VIDEO && resolvedSubtitles.isNotEmpty()) {

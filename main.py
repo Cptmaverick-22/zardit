@@ -2274,7 +2274,13 @@ def build_cli_parser():
         "--sponsorblock",
         choices=SPONSORBLOCK_MODES,
         default=None,
-        help="Opt-in YouTube SponsorBlock mode (queries sponsor.ajay.app).",
+        help="Opt-in YouTube SponsorBlock mode: off, mark (sponsors only), or remove (queries sponsor.ajay.app).",
+    )
+    parser.add_argument(
+        "--embed-chapters",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Embed native media chapters into downloaded video/audio when available (offline, any site).",
     )
     return parser
 
@@ -2526,6 +2532,8 @@ def run(argv=None):
         overrides["restrict_filenames"] = bool(args.restrict_filenames)
     if args.sponsorblock is not None:
         overrides["sponsorblock_mode"] = args.sponsorblock
+    if args.embed_chapters is not None:
+        overrides["embed_chapters"] = bool(args.embed_chapters)
 
     _CLI_INCOGNITO = bool(args.incognito)
     _CLI_DOWNLOAD_OVERRIDES = overrides

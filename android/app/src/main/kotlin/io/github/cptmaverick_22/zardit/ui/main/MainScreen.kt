@@ -220,6 +220,22 @@ fun MainScreen(
                                 modifier = Modifier.size(14.dp),
                             )
                         }
+                        if (ui.incognitoMode) {
+                            Surface(
+                                shape = CircleShape,
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.border),
+                            ) {
+                                Text(
+                                    text = "Incognito",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -554,6 +570,7 @@ fun MainScreen(
                                 onForceIpv4Changed = viewModel::setForceIpv4,
                                 onRestrictFilenamesChanged = viewModel::setRestrictFilenames,
                                 onSponsorBlockModeSelected = viewModel::setSponsorBlockMode,
+                                onEmbedChaptersChanged = viewModel::setEmbedChapters,
                                 onOrganizeSubfoldersChanged = viewModel::setOrganizeSubfolders,
                                 onThemeModeSelected = viewModel::onThemeModeSelected,
                                 onAccentColorSelected = viewModel::onAccentColorSelected,
@@ -732,6 +749,7 @@ fun MainScreen(
             apkDownloadPct = ui.apkDownloadPct,
             isUpdatingYtDlp = ui.isUpdatingYtDlp,
             autoCheckUpdates = ui.autoCheckUpdates,
+            checkUpdatesEveryLaunch = ui.checkUpdatesEveryLaunch,
             onDismiss = { showUpdatesSheet = false },
             onCheckApp = { viewModel.checkAppUpdateNow() },
             onInstallApp = { viewModel.downloadAndInstallAppUpdate() },
@@ -740,6 +758,7 @@ fun MainScreen(
                 viewModel.updateYtDlp()
             },
             onAutoCheckUpdatesChanged = { viewModel.setAutoCheckUpdates(it) },
+            onCheckUpdatesEveryLaunchChanged = { viewModel.setCheckUpdatesEveryLaunch(it) },
             onCopyDiagnostics = {
                 @Suppress("DEPRECATION")
                 clipboard.setText(AnnotatedString(viewModel.buildDiagnosticReport()))

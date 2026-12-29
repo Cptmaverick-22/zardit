@@ -145,8 +145,8 @@ pushd "$SRC_DIR/FFmpeg-${FFMPEG_VERSION}" >/dev/null
   --enable-libmp3lame \
   --enable-zlib \
   --enable-protocol=file,pipe \
-  --enable-demuxer=mov,matroska,ogg,aac,mp3,mpegts,flac,wav,image2,image_jpeg_pipe,image_png_pipe,image_webp_pipe,srt,webvtt,ass \
-  --enable-muxer=mp3,mp4,mov,srt,webvtt \
+  --enable-demuxer=mov,matroska,ogg,aac,mp3,mpegts,flac,wav,image2,image_jpeg_pipe,image_png_pipe,image_webp_pipe,srt,webvtt,ass,ffmetadata,concat \
+  --enable-muxer=mp3,mp4,mov,srt,webvtt,ffmetadata \
   --enable-decoder=aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,mjpeg,png,webp,bmp,srt,subrip,webvtt,ass,text,movtext \
   --enable-encoder=libmp3lame,aac,mjpeg,movtext,srt,webvtt \
   --enable-parser=aac,aac_latm,mpegaudio,opus,vorbis,h264,hevc,vp9,av1,mjpeg,png,webp \
@@ -158,6 +158,12 @@ pushd "$SRC_DIR/FFmpeg-${FFMPEG_VERSION}" >/dev/null
 grep -q "^#define CONFIG_MOVTEXT_ENCODER 1$" config_components.h &&
   grep -q "ff_movtext_encoder" libavcodec/codec_list.c || {
   echo "ERROR: CONFIG_MOVTEXT_ENCODER was not enabled by FFmpeg configure." >&2
+  exit 1
+}
+
+grep -q "^#define CONFIG_FFMETADATA_DEMUXER 1$" config_components.h &&
+  grep -q "^#define CONFIG_CONCAT_DEMUXER 1$" config_components.h || {
+  echo "ERROR: ffmetadata/concat demuxers were not enabled by FFmpeg configure." >&2
   exit 1
 }
 

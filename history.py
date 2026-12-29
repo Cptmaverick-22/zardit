@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -13,6 +14,7 @@ import config
 MAX_HISTORY_ENTRIES = 500
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
 _HISTORY_LOCK = threading.RLock()
+log = logging.getLogger("zardit")
 
 
 def history_file():
@@ -167,7 +169,8 @@ def add_history_entry(
 
         try:
             _write_history(entries)
-        except OSError:
+        except OSError as err:
+            log.warning("Could not write download history: %s", err)
             if created_thumb:
                 _delete_thumbnail_file(saved_thumb)
             return None

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
@@ -115,6 +116,7 @@ internal fun SettingsTab(
     onForceIpv4Changed: (Boolean) -> Unit,
     onRestrictFilenamesChanged: (Boolean) -> Unit,
     onSponsorBlockModeSelected: (String) -> Unit,
+    onEmbedChaptersChanged: (Boolean) -> Unit,
     onOrganizeSubfoldersChanged: (Boolean) -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onAccentColorSelected: (AccentColor) -> Unit,
@@ -975,6 +977,32 @@ internal fun SettingsTab(
 
             SettingsDivider()
 
+            // Embed chapters (offline, any site with chapters)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.Bookmarks, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Embed chapters", style = MaterialTheme.typography.titleSmall, color = c.text)
+                    Text(
+                        text = if (ui.ffmpegInstalled) {
+                            "Offline: embeds creator chapters when available"
+                        } else {
+                            "Offline: embeds creator chapters (needs FFmpeg Addon)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
+                ZarditToggleSwitch(checked = ui.embedChapters, onCheckedChange = onEmbedChaptersChanged)
+            }
+
+            SettingsDivider()
+
             // SponsorBlock (opt-in, YouTube)
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -983,7 +1011,7 @@ internal fun SettingsTab(
                 Text("SponsorBlock (YouTube)", style = MaterialTheme.typography.titleSmall, color = c.text)
                 Text(
                     text = if (ui.ffmpegInstalled) {
-                        "Opt-in: queries sponsor.ajay.app"
+                        "Opt-in: queries sponsor.ajay.app (sponsor, self-promo, interaction; cuts are keyframe-aligned)"
                     } else {
                         "Opt-in: queries sponsor.ajay.app (needs FFmpeg Addon)"
                     },
@@ -999,11 +1027,15 @@ internal fun SettingsTab(
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    listOf("off" to "Off", "remove" to "Remove", "mark" to "Mark").forEach { (id, label) ->
+                    listOf(
+                        Triple("off", "Off", 0.75f),
+                        Triple("mark", "Mark sponsors", 1.35f),
+                        Triple("remove", "Remove", 0.95f),
+                    ).forEach { (id, label, w) ->
                         val active = ui.sponsorBlockMode == id
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(w)
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) c.accentSoft else Color.Transparent)
@@ -1021,6 +1053,8 @@ internal fun SettingsTab(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (active) c.accent else c.textSecondary,
                                 maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

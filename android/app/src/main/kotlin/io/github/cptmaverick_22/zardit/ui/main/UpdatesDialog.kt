@@ -64,11 +64,13 @@ fun UpdatesDialog(
     apkDownloadPct: Int,
     isUpdatingYtDlp: Boolean,
     autoCheckUpdates: Boolean,
+    checkUpdatesEveryLaunch: Boolean = false,
     onDismiss: () -> Unit,
     onCheckApp: () -> Unit,
     onInstallApp: () -> Unit,
     onUpdateYtDlp: () -> Unit,
     onAutoCheckUpdatesChanged: (Boolean) -> Unit,
+    onCheckUpdatesEveryLaunchChanged: (Boolean) -> Unit = {},
     onCopyDiagnostics: () -> Unit,
 ) {
     val c = ZarditThemeTokens.colors
@@ -386,6 +388,37 @@ fun UpdatesDialog(
                             ZarditToggleSwitch(
                                 checked = autoCheckUpdates,
                                 onCheckedChange = onAutoCheckUpdatesChanged,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Check updates on every launch",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (autoCheckUpdates) c.text else c.textSecondary,
+                                )
+                                Text(
+                                    text = if (autoCheckUpdates) {
+                                        "Bypass the 24-hour cache when opening Zardit"
+                                    } else {
+                                        "Enable daily update checks above first"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            ZarditToggleSwitch(
+                                checked = checkUpdatesEveryLaunch,
+                                onCheckedChange = { if (autoCheckUpdates) onCheckUpdatesEveryLaunchChanged(it) },
                             )
                         }
 

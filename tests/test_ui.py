@@ -2886,6 +2886,226 @@ class GuiInterfaceTests(unittest.TestCase):
         self.assertTrue(self.window.subtitle_drawer.isHidden())
         self.assertEqual(self.window.height(), tall_height)
 
+    def test_audio_tab_spacing_has_no_stale_video_height_gap(self):
+        self.window.resize(1120, 720)
+        self.window.show()
+        self.app.processEvents()
+
+        info = {
+            "id": "gapTest1",
+            "title": "Long Video Title With Subtitles And Many Formats",
+            "uploader": "Creator",
+            "duration": 2041,
+            "upload_date": "20261229",
+            "subtitles": {"en": [{"ext": "srt", "name": "English"}]},
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "avc1", "acodec": "mp4a", "filesize": 30_000_000},
+                {"format_id": "22", "ext": "mp4", "height": 720, "vcodec": "avc1", "acodec": "mp4a", "filesize": 90_000_000},
+                {"format_id": "137", "ext": "mp4", "height": 1080, "vcodec": "avc1", "acodec": "none", "filesize": 200_000_000},
+                {"format_id": "399", "ext": "mp4", "height": 1080, "vcodec": "av01", "acodec": "none", "filesize": 160_000_000},
+                {"format_id": "400", "ext": "mp4", "height": 1440, "vcodec": "av01", "acodec": "none", "filesize": 320_000_000},
+                {"format_id": "401", "ext": "mp4", "height": 2160, "vcodec": "av01", "acodec": "none", "filesize": 650_000_000},
+                {"format_id": "140", "ext": "m4a", "abr": 128, "vcodec": "none", "acodec": "mp4a", "filesize": 31_500_000},
+            ],
+        }
+        summary = downloader.summarize_video(info)
+        vid_opts = downloader.video_format_options(info)
+        info["_zardit_audio_options"] = downloader.audio_format_options(info)
+        self.window.url = "https://youtu.be/gapTest1"
+        self.window.on_fetched(("video", info, summary, vid_opts, None))
+        self.app.processEvents()
+
+        def assert_audio_gaps_compact():
+            self.app.processEvents()
+            w = self.window
+            gap_top = w.quality_label.geometry().top()
+            gap_mid = w.format_list.geometry().top() - w.quality_label.geometry().bottom() - 1
+            gap_bot = w.clip_section.geometry().top() - w.format_list.geometry().bottom() - 1
+            self.assertEqual(w.options_grid.totalSizeHint().height(), w.options_grid.sizeHint().height())
+            self.assertEqual(gap_top, 0)
+            self.assertLessEqual(gap_mid, 16)
+            self.assertLessEqual(gap_bot, 20)
+
+        self.window.audio_radio.setChecked(True)
+        assert_audio_gaps_compact()
+
+        self.window.video_radio.setChecked(True)
+        self.app.processEvents()
+        self.window.audio_radio.setChecked(True)
+        assert_audio_gaps_compact()
+
+        self.window.image_radio.setChecked(True)
+        self.app.processEvents()
+        self.window.audio_radio.setChecked(True)
+        assert_audio_gaps_compact()
+
+        # Verify tall window and subtitle drawer -> Audio reset cleanly too
+        self.window.resize(1440, 1000)
+        self.window.video_radio.setChecked(True)
+        self.window._set_subtitle_workflow_mode(gui.SUBTITLE_MODE_VIDEO_WITH_SUBS, resize=False)
+        self.window._set_subtitle_drawer_open(True, resize=False)
+        self.app.processEvents()
+        self.window.audio_radio.setChecked(True)
+        assert_audio_gaps_compact()
+
+    def test_rounded_row_delegates_clip_corners_and_sync_theme(self):
+        w = self.window
+        for list_w in (w.format_list, w.image_format_list, w.subtitle_list, w.history_list):
+            self.assertIsInstance(list_w.itemDelegate(), gui.RoundedRowDelegate)
+
+        # Ensure history list keeps flat top edge flush under historyTableHeader
+        self.assertEqual(w.history_list.itemDelegate()._top_radius, 0.0)
+        self.assertGreater(w.history_list.itemDelegate()._bottom_radius, 0.0)
+
+        # Ensure theme/accent updates propagate into delegates
+        w.set_theme_mode("light")
+        w.set_accent_mode("teal")
+        expected_teal = gui._parse_qss_color(theme.get_gui_palette("light", accent="teal")["accent_soft"])
+        self.assertEqual(w.format_list.itemDelegate()._selected_color, expected_teal)
+        w.set_accent_mode("red")
+
+        # Ensure QSS leaves item fills transparent so the antialiased delegate owns them
+        qss = theme.build_qt_stylesheet("dark")
+        self.assertIn("QListWidget#formatList::item:hover", qss)
+        self.assertNotIn("QListWidget#formatList::item:selected {\n        background-color: rgba(", qss)
+
+        # Offscreen corner pixel check: row 0 / last row selected must not bleed past rounded border
+        w.resize(1120, 720)
+        w.show()
+        info = {
+            "id": "roundTest1",
+            "title": "Corner Clip Test",
+            "uploader": "Creator",
+            "duration": 300,
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "avc1", "acodec": "mp4a"},
+                {"format_id": "140", "ext": "m4a", "abr": 128, "vcodec": "none", "acodec": "mp4a"},
+            ],
+        }
+        w.url = "https://youtu.be/roundTest1"
+        w.on_fetched(("video", info, downloader.summarize_video(info), downloader.video_format_options(info), None))
+        w.audio_radio.setChecked(True)
+        w.format_list.setCurrentRow(0)
+        self.app.processEvents()
+
+        card_bg = gui._parse_qss_color(theme.get_gui_palette("light")["surface"]).name()
+        fl = w.format_list
+        fl_pos = fl.mapTo(w.right_options_card, fl.rect().topLeft())
+        img_top = w.right_options_card.grab().toImage()
+        self.assertEqual(img_top.pixelColor(fl_pos.x(), fl_pos.y()).name(), card_bg)
+        self.assertEqual(img_top.pixelColor(fl_pos.x() + 2, fl_pos.y() + 2).name(), card_bg)
+
+        fl.setCurrentRow(fl.count() - 1)
+        self.app.processEvents()
+        img_bot = w.right_options_card.grab().toImage()
+        self.assertEqual(
+            img_bot.pixelColor(fl_pos.x() + fl.width() - 1, fl_pos.y() + fl.height() - 1).name(),
+            card_bg,
+        )
+
+    def test_combo_popups_are_frameless_translucent_with_rounded_items(self):
+        dlg = gui.InstagramAccessDialog(self.window)
+        self.assertIsInstance(dlg.browser_combo, gui.ThemedComboBox)
+        combos = list(self.window._themed_combos) + [dlg.browser_combo]
+        self.assertGreaterEqual(len(combos), 7)
+
+        for combo in combos:
+            self.assertIsInstance(combo.itemDelegate(), gui.RoundedComboItemDelegate)
+            container = combo.view().parentWidget()
+            self.assertIsNotNone(container)
+            self.assertEqual(container.objectName(), "comboPopupContainer")
+            self.assertEqual(combo.view().objectName(), "comboPopupView")
+            flags = container.windowFlags()
+            self.assertTrue(bool(flags & gui.Qt.WindowType.FramelessWindowHint))
+            self.assertTrue(bool(flags & gui.Qt.WindowType.NoDropShadowWindowHint))
+            self.assertTrue(container.testAttribute(gui.Qt.WidgetAttribute.WA_TranslucentBackground))
+            self.assertFalse(container.testAttribute(gui.Qt.WidgetAttribute.WA_NoSystemBackground))
+            self.assertEqual(container.frameShape(), gui.QFrame.Shape.NoFrame)
+            qss_c = container.styleSheet()
+            self.assertIn("QFrame#comboPopupContainer", qss_c)
+            self.assertIn("QListView#comboPopupView", qss_c)
+            self.assertNotIn("background: transparent; border: none;", qss_c)
+        dlg.close()
+
+        # Verify actual rendered popup has transparent outer corners and solid rounded body
+        self.window.set_theme_mode("light")
+        self.window.resize(1120, 720)
+        self.window.show()
+        self.window.show_page("settings")
+        self.app.processEvents()
+        c = self.window.rate_limit_combo
+        cont = c.view().parentWidget()
+        c.showPopup()
+        self.app.processEvents()
+        img = cont.grab().toImage()
+        self.assertEqual(img.pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(img.pixelColor(img.width() - 1, img.height() - 1).alpha(), 0)
+        mid = img.pixelColor(img.width() // 2, img.height() // 2)
+        self.assertEqual(mid.alpha(), 255)
+        self.assertEqual(mid.name(), theme.get_gui_palette("light")["surface"].lower())
+        c.hidePopup()
+
+        self.window.set_theme_mode("dark")
+        self.app.processEvents()
+        c.showPopup()
+        self.app.processEvents()
+        img_d = cont.grab().toImage()
+        self.assertEqual(img_d.pixelColor(0, 0).alpha(), 0)
+        mid_d = img_d.pixelColor(img_d.width() // 2, img_d.height() // 2)
+        self.assertEqual(mid_d.alpha(), 255)
+        self.assertEqual(mid_d.name(), theme.get_gui_palette("dark")["surface"].lower())
+        c.hidePopup()
+
+    def test_embed_chapters_toggle_and_incognito_history_hint(self):
+        w = self.window
+        self.assertTrue(hasattr(w, "embed_chapters_checkbox"))
+        self.assertFalse(w.embed_chapters_checkbox.isChecked())
+        self.assertFalse(hasattr(w, "check_every_launch_checkbox"))
+        self.assertEqual(w.sponsorblock_combo.itemText(w.sponsorblock_combo.findData("mark")), "Mark sponsors")
+
+        # Verify every-launch update toggle lives inside UpdatesDialog (and follows daily_check)
+        upd_dlg = gui.UpdatesDialog(w)
+        self.assertTrue(hasattr(upd_dlg, "every_launch_check"))
+        self.assertFalse(upd_dlg.every_launch_check.isChecked())
+        upd_dlg.daily_check.setChecked(False)
+        self.assertFalse(upd_dlg.every_launch_check.isEnabled())
+        upd_dlg.daily_check.setChecked(True)
+        self.assertTrue(upd_dlg.every_launch_check.isEnabled())
+        upd_dlg.close()
+
+        with mock.patch.object(gui, "load_history", return_value=[]), \
+                mock.patch.object(gui, "get_incognito_mode", return_value=True):
+            w.refresh_history()
+            self.assertIn("Incognito mode", w.history_empty_body.text())
+            self.assertFalse(w.sidebar_incognito_pill.isHidden())
+
+        with mock.patch.object(gui, "load_history", return_value=[]), \
+                mock.patch.object(gui, "get_incognito_mode", return_value=False):
+            w.refresh_history()
+            self.assertNotIn("Incognito mode", w.history_empty_body.text())
+            self.assertTrue(w.sidebar_incognito_pill.isHidden())
+
+        # Single-video preview displays chapter count badge when native chapters exist
+        info = {
+            "id": "chBadge1",
+            "title": "Chaptered Video",
+            "uploader": "Creator",
+            "duration": 180,
+            "chapters": [
+                {"start_time": 0, "end_time": 60, "title": "Intro"},
+                {"start_time": 60, "end_time": 180, "title": "Body"},
+            ],
+            "formats": [{"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "h264", "acodec": "aac"}],
+        }
+        w.url = "https://youtu.be/chBadge1"
+        w.on_fetched(("video", info, downloader.summarize_video(info), downloader.video_format_options(info), None))
+        self.assertIn("2 chapters", w.meta_label.text())
+
+        # Missing file_path on completed download logs a warning
+        with self.assertLogs("zardit", level="WARNING") as cm:
+            w._record_single_history(downloader.DownloadResult("completed", Path("."), None, None))
+        self.assertTrue(any("file_path" in line for line in cm.output))
+
 
 class TerminalUiTests(unittest.TestCase):
     def setUp(self):
