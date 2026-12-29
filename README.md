@@ -12,7 +12,7 @@
 [![Linux CI](https://img.shields.io/github/actions/workflow/status/Cptmaverick-22/zardit/ci-linux.yml?branch=main&label=Linux%20CI&style=for-the-badge)](https://github.com/Cptmaverick-22/zardit/actions/workflows/ci-linux.yml)
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/Cptmaverick-22/zardit/ci-windows.yml?branch=main&label=Windows%20CI&style=for-the-badge)](https://github.com/Cptmaverick-22/zardit/actions/workflows/ci-windows.yml)
 [![Android CI](https://img.shields.io/github/actions/workflow/status/Cptmaverick-22/zardit/ci-android.yml?branch=main&label=Android%20CI&style=for-the-badge)](https://github.com/Cptmaverick-22/zardit/actions/workflows/ci-android.yml)
-[![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.15-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(arm64)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Cptmaverick-22/zardit/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -120,7 +120,7 @@ chmod +x Zardit-*-x86_64.AppImage
 <summary><strong>Install from Source (Linux, Windows, macOS)</strong></summary>
 
 #### Requirements
-- **Python 3.11 – 3.15**
+- **Python 3.11 – 3.13** *(CI-tested matrix; releases built on 3.13)*
 - **FFmpeg** (merges video/audio, converts MP3/images, embeds cover art & `mov_text` soft subtitles)
 - **Deno** (solves YouTube JavaScript extraction challenges)
 
@@ -379,9 +379,9 @@ zardit/
 
 ### Run Tests & Lint Locally
 ```bash
-# Desktop Python lint & full test suite
+# Linux / macOS — Desktop Python lint & full test suite
 pip install -r requirements-dev.txt
-python -m pyflakes config.py desktop.py downloader.py gui.py history.py logs.py main.py theme.py updater.py zardit_app.py zardit_core/*.py tests/*.py
+python -m pyflakes config.py desktop.py downloader.py gui.py history.py logs.py main.py theme.py updater.py zardit_app.py zardit_core tests
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Android JVM tests, debug APKs & lint
@@ -389,10 +389,22 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --no-daemon
 ```
 
+```powershell
+# Windows PowerShell — Desktop Python lint & full test suite
+pip install -r requirements-dev.txt
+python -m pyflakes config.py desktop.py downloader.py gui.py history.py logs.py main.py theme.py updater.py zardit_app.py zardit_core tests
+$env:QT_QPA_PLATFORM = "offscreen"
+python -m unittest discover -s tests -v
+
+# Android JVM tests, debug APKs & lint
+cd android
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --no-daemon
+```
+
 ### Build Packages Locally
 - **Linux AppImage:** `pip install pyinstaller && ./packaging/linux/build_appimage.sh`
 - **Windows x64 Installer & Portable ZIP:** `pip install pyinstaller && powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1`
-- **Android APKs (`arm64-v8a`):** `cd android && ./gradlew :app:assembleRelease :ffmpeg-addon:assembleRelease --no-daemon`
+- **Android APKs (`arm64-v8a`):** `cd android && ./gradlew :app:assembleRelease :ffmpeg-addon:assembleRelease --no-daemon` *(Windows: `.\gradlew.bat`)*
 
 ---
 

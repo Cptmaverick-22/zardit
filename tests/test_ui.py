@@ -3034,7 +3034,8 @@ class TerminalUiTests(unittest.TestCase):
         # Invalid --start / --end returns exit code 2 before fetching
         buf = io.StringIO()
         c = Console(file=buf, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
-        with mock.patch.object(main, "console", c):
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "console", c):
             rc = main.run(["--url", "https://youtu.be/abc123", "--start", "00:30", "--end", "00:10"])
         self.assertEqual(rc, 2)
         self.assertIn("greater than", buf.getvalue())
@@ -3051,14 +3052,16 @@ class TerminalUiTests(unittest.TestCase):
         }
         buf2 = io.StringIO()
         c2 = Console(file=buf2, theme=Theme(theme.TERMINAL_PALETTES["dark"]), force_terminal=False, width=80)
-        with mock.patch.object(main, "console", c2), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "console", c2), \
                 mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "fetch_video_info", return_value=info):
             rc_oob = main.run(["--url", "https://youtu.be/cliClip1", "--start", "00:10", "--end", "01:30"])
         self.assertEqual(rc_oob, 2)
         self.assertIn("exceeds duration", buf2.getvalue())
 
-        with mock.patch.object(main, "console", c2), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "console", c2), \
                 mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "fetch_video_info", return_value=info), \
                 mock.patch.object(main, "run_download", return_value=True) as run_dl:
@@ -3069,7 +3072,8 @@ class TerminalUiTests(unittest.TestCase):
         self.assertEqual(run_dl.call_args.kwargs["end_time"], "00:25")
 
         # Omitting clip args preserves normal full download
-        with mock.patch.object(main, "console", c2), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "console", c2), \
                 mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "fetch_video_info", return_value=info), \
                 mock.patch.object(main, "run_download", return_value=True) as run_full:
@@ -3354,23 +3358,27 @@ class LauncherAndPackagingTests(unittest.TestCase):
 
         bad_file = root / "bad.txt"
         bad_file.write_text("http://127.0.0.1/secret\n", encoding="utf-8")
-        with mock.patch.object(main, "check_requirements"), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "console", test_console):
             self.assertEqual(main.run(["--urls-file", str(bad_file)]), 2)
 
-        with mock.patch.object(main, "check_requirements"), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "console", test_console), \
                 mock.patch.object(main, "run_direct_cli", return_value=0) as direct_mock:
             self.assertEqual(main.run(["--urls-file", str(good_file), "--kind", "audio"]), 0)
             self.assertEqual(direct_mock.call_count, 2)
 
-        with mock.patch.object(main, "check_requirements"), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "console", test_console):
             self.assertEqual(main.run(["--urls-file", str(good_file), "--concurrency", "0"]), 2)
 
         saved_paths = []
         sample_info = {"id": "b1", "title": "Batch Video", "duration": 30, "formats": []}
-        with mock.patch.object(main, "check_requirements"), \
+        with mock.patch.object(main, "setup_logging"), \
+                mock.patch.object(main, "check_requirements"), \
                 mock.patch.object(main, "console", test_console), \
                 mock.patch.object(main, "fetch_video_info", return_value=sample_info), \
                 mock.patch.object(main, "video_format_options", return_value=[downloader.FormatOption(value=720, label="720p", badge="HD", details="MP4", size=100)]), \

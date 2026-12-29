@@ -46,7 +46,6 @@ Thumbs.db
 fixes/
 
 # Private or generated files
-development.txt
 development.md
 Diagnostics.txt
 build_info.json

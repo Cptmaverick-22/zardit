@@ -11,13 +11,15 @@ description: >-
 Follow these steps whenever pushing to `main` or publishing/re-issuing a `v*` release tag:
 
 ## 1. Local Cross-Platform Parity Pre-Check
-1. Run Python static analysis (`pyflakes`) and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`.
+1. Run Python static analysis (`pyflakes`) and the full unit suite:
+   - Linux/macOS: `.venv/bin/python -m pyflakes config.py desktop.py downloader.py gui.py history.py logs.py main.py theme.py updater.py zardit_app.py zardit_core tests` and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`.
+   - Windows PowerShell: `.venv\Scripts\python.exe -m pyflakes config.py desktop.py downloader.py gui.py history.py logs.py main.py theme.py updater.py zardit_app.py zardit_core tests` and `$env:QT_QPA_PLATFORM = "offscreen"; .venv\Scripts\python.exe -m unittest discover -s tests -v`.
 2. When Qt layouts or responsive sizing changed, verify `settings_page` / `scroll_content` `minimumSizeHint().width()` with a long no-space directory path (simulating Windows runner temp paths) and a wide font before committing.
-3. If `.sh` scripts or `.github/workflows/*.yml` changed, run `bash -n <script>` cleanly.
-4. When Android files changed, run `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline`.
+3. If `.sh` scripts changed, run `bash -n <script>` cleanly (via Git Bash / WSL on Windows).
+4. When Android files changed, run `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline` (Linux/macOS) or `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline` (Windows PowerShell) from `android/`.
 
 ## 2. Stage 1 — Push `main` and Verify CI Green First
-1. Check `git status --short`, `git diff --check`, and `git diff --stat`. Never stage untracked local files (`development.txt`, `downloads/`, `.venv/`).
+1. Check `git status --short`, `git diff --check`, and `git diff --stat`. Never stage untracked local files (`development.md`, `Migration.md`, `downloads/`, `.venv/`).
 2. Commit and `git push origin main` **without** pushing any `v*` tag yet.
 3. Inspect triggered workflow runs (`gh run list --limit 5 --json databaseId,workflowName,headBranch,status,conclusion`) and watch `CI (Linux)`, `CI (Windows)`, and `CI (Android)` (`gh run watch <run-id> --exit-status`).
 4. If any matrix job fails, fetch logs with `gh run view <run-id> --log-failed`, fix the root cause locally, verify tests, and re-push `main` until all CI workflows are `success`.

@@ -20,14 +20,14 @@ Follow these document roles and boundaries:
 
 - **`AGENTS.md`:** Permanent repository engineering rules and workflow policy for human contributors and AI agents. Do not turn this file into a roadmap or feature log.
 - **`README.md`:** Public-facing documentation covering features, installation, developer layout, and troubleshooting.
-- **`development.txt` *(optional, local-only, git-ignored)*:** Internal engineering tracker for roadmap items, technical decisions, limitations, and verification history.
+- **`development.md` *(optional, local-only, git-ignored)*:** Internal engineering tracker for roadmap items, technical decisions, limitations, and verification history.
 - **`docs/release-notes/`:** Curated per-version release notes created or updated only when a release is explicitly requested.
 
-Rules for `development.txt`:
+Rules for `development.md`:
 
-- Read `development.txt` **only when it exists** in the working tree. Do not assume it is present on fresh checkouts, and **never create or recreate `development.txt` (or separate progress files such as `document.txt`) without explicit permission**.
-- Update `development.txt` when it exists and implementation status, technical decisions, known limitations, or verification results change.
-- Never stage, commit, or push `development.txt`. Do not duplicate the README or internal history inside `AGENTS.md`.
+- Read `development.md` **only when it exists** in the working tree. Do not assume it is present on fresh checkouts, and **never create or recreate `development.md` (or separate progress files such as `document.txt`) without explicit permission**.
+- Update `development.md` when it exists and implementation status, technical decisions, known limitations, or verification results change.
+- Never stage, commit, or push `development.md`. Do not duplicate the README or internal history inside `AGENTS.md`.
 
 ---
 
@@ -35,7 +35,7 @@ Rules for `development.txt`:
 
 Before editing code or documentation:
 
-1. Read `AGENTS.md`, relevant sections of `README.md`, and `development.txt` (if present).
+1. Read `AGENTS.md`, relevant sections of `README.md`, and `development.md` (if present).
 2. Check Git state (`git status --short`, current branch, `HEAD`, recent commits) so existing uncommitted work is preserved and understood.
 3. Inspect the actual source files, callers across Desktop/CLI/Android, CI workflows (`.github/workflows/`), and existing tests before making assumptions.
 4. Locate reusable helpers in `zardit_core/`, `downloader.py`, `android/.../downloader/`, and `android/.../data/` before writing new utilities.
@@ -51,7 +51,7 @@ Follow this sequence for every change:
 1. **Plan:** Define expected behaviour, affected Desktop/CLI/Android components, failure/cancellation/cleanup edge cases, and required tests. Keep scope strictly limited to the requested task; share a brief plan before large or multi-platform changes.
 2. **Implement:** Make small, focused edits consistent with existing conventions. Preserve existing functionality unless a change explicitly modifies it, and avoid unrelated refactoring or speculative rewrites.
 3. **Verify:** Run relevant unit tests, static analysis, lint checks, and platform builds after the final edit. For media-processing changes, verify outputs using real media fixtures and `ffmpeg`/`ffprobe` where available.
-4. **Document:** If `development.txt` exists and project state changed, record what changed, key technical decisions, exact verification commands/results, and remaining limitations.
+4. **Document:** If `development.md` exists and project state changed, record what changed, key technical decisions, exact verification commands/results, and remaining limitations.
 5. **Review & Report:** Inspect `git status --short`, `git diff --check`, and `git diff --stat`. Report only files read/edited and checks actually executed; explicitly distinguish verified checks from unverified behaviour (such as physical Android device runtime tests).
 
 ---
@@ -67,7 +67,7 @@ Follow this sequence for every change:
 ### Cross-Platform Consistency
 
 - Keep Desktop GUI, CLI, and Android aligned in URL/input validation, format selection, duplicate detection, error messages, cancellation, and cleanup behaviour.
-- Prefer equivalent user-facing behaviour over forced identical APIs when native platform capabilities differ (for example, desktop FFmpeg vs. Android Media3/`MediaMuxer`), and document unavoidable platform differences in `development.txt` when present.
+- Prefer equivalent user-facing behaviour over forced identical APIs when native platform capabilities differ (for example, desktop FFmpeg vs. Android Media3/`MediaMuxer`), and document unavoidable platform differences in `development.md` when present.
 - Align shared Python and Kotlin parsing/formatting rules with matching fixtures in `tests/` and `android/app/src/test/`.
 
 ### Media & Subtitle Safety Invariants
@@ -107,18 +107,33 @@ Every meaningful change must include targeted regression tests covering normal f
 Verify with the repository's standard commands after final edits:
 
 ```bash
-# Python static analysis and full unit suite
+# Linux / macOS — Python static analysis and full unit suite
 .venv/bin/python -m pyflakes \
   config.py desktop.py downloader.py gui.py history.py logs.py \
-  main.py theme.py updater.py zardit_app.py zardit_core/*.py tests/*.py
+  main.py theme.py updater.py zardit_app.py zardit_core tests
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
+```
+
+```powershell
+# Windows PowerShell — Python static analysis and full unit suite
+.venv\Scripts\python.exe -m pyflakes `
+  config.py desktop.py downloader.py gui.py history.py logs.py `
+  main.py theme.py updater.py zardit_app.py zardit_core tests
+$env:QT_QPA_PLATFORM = "offscreen"
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ```bash
 # Android JVM unit tests, debug APKs, and lint (use --offline in offline environments)
+# Linux / macOS
 cd android
 ./gradlew :app:testDebugUnitTest --offline
 ./gradlew :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline
+
+# Windows PowerShell
+cd android
+.\gradlew.bat :app:testDebugUnitTest --offline
+.\gradlew.bat :app:assembleDebug :app:lintDebug :ffmpeg-addon:assembleDebug --offline
 ```
 
 Use `--no-daemon` when mirroring CI outside offline local caches. Never report tests, lint, or builds as passing unless actually executed after the last edit with zero failures.
@@ -157,7 +172,7 @@ Unless explicitly requested by the user:
 
 Never stage or commit:
 
-- `development.txt`, `Diagnostics.txt`, `fixes/`
+- `development.md`, `Diagnostics.txt`, `fixes/`, `Migration.md`
 - `downloads/`, `settings.json`, `history.json`, `.venv/`
 - Credentials, cookie files, temporary media, or build outputs (`dist/`, `build/`, `AppDir/`, `*.AppImage`, `packaging/cache/`)
 
@@ -176,5 +191,5 @@ A task is complete only when:
 - The requested behaviour is implemented accurately across applicable platforms without breaking existing functionality or adding unintended edits.
 - Appropriate tests have been added or updated, and relevant unit tests, static analysis, lint, and builds passed after the final edit.
 - Failure paths, security/privacy checks, cancellation, and temporary-file cleanup are handled cleanly.
-- `development.txt` is updated if it exists and project status changed (while remaining untracked).
+- `development.md` is updated if it exists and project status changed (while remaining untracked).
 - `git status --short` and `git diff` contain only intended changes, and all unverified behaviour or environment limitations are reported honestly.
